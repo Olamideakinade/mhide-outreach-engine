@@ -25,11 +25,15 @@ services:
         value: gemini
       - key: LLM_MODEL
         value: gemini-3-flash-preview
+      - key: SEARCH_API_PROVIDER
+        value: brave
+      - key: DATABASE_URL
+        value: sqlite:///./data/outreach.db
       - key: SMTP_PASSWORD
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      - key: DASHBOARD_PASSWORD
+      - key: SEARCH_API_KEY
         sync: false
-      - key: DATABASE_URL
+      - key: DASHBOARD_PASSWORD
         sync: false

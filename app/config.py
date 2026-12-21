@@ -87,6 +87,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_safety_windows(self) -> "Settings":
+        # Normalize blank or legacy postgres:// URLs for cloud hosts (Render/Neon/Supabase)
+        raw_db = (self.database_url or "").strip()
+        if not raw_db:
+            self.database_url = "sqlite:///./data/outreach.db"
+        elif raw_db.startswith("postgres://"):
+            self.database_url = "postgresql+psycopg2://" + raw_db[len("postgres://") :]
+        elif raw_db.startswith("postgresql://"):
+            self.database_url = "postgresql+psycopg2://" + raw_db[len("postgresql://") :]
+
         if self.min_send_delay_seconds > self.max_send_delay_seconds:
             raise ValueError(
                 "MIN_SEND_DELAY_SECONDS must be <= MAX_SEND_DELAY_SECONDS"
