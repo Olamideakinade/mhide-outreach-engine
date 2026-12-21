@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     dashboard_password: str = ""
+    public_base_url: str = "https://mhide-outreach-engine.onrender.com"
+
+    # Optional Telegram notifications & automatic 2-way cloud sync
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    cloud_sync_url: str = ""
+    cloud_sync_password: str = ""
 
     # Database
     database_url: str = "sqlite:///./data/outreach.db"

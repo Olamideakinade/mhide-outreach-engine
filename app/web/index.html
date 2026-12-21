@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261221u" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261221v" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -549,31 +549,57 @@
             </div>
           </div>
 
-          <div class="card">
-            <h2>☁️ Cloud Sync (PC ↔ Render Cloud)</h2>
-            <p class="muted" style="margin-top:0;font-size:12.5px;">
-              Push all your PC campaigns, leads, audits, verified emails, and sequences straight to your Render cloud dashboard (or pull cloud replies/sends back down) in one click. Zero duplicates — already-sent emails are never sent twice!
-            </p>
-            <div style="display:grid;gap:10px;margin-bottom:10px;">
-              <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px;">
+          <div class="grid-2">
+            <div class="card">
+              <h2>🔔 Telegram Real-Time Client Alerts</h2>
+              <p class="muted" style="margin-top:0;font-size:12.5px;">
+                Get instant push alerts on your phone the second a prospect replies, opens their live homepage mockup preview, or when Autopilot dispatches an email.
+              </p>
+              <ol class="reasons-list" style="margin:0 0 12px;color:var(--muted);line-height:1.6;">
+                <li>Open <a href="https://t.me/client_finder101_bot" target="_blank" rel="noopener"><strong>@client_finder101_bot</strong> on Telegram</a> and tap <strong>Start</strong>.</li>
+                <li>Click <strong>Detect Chat &amp; Send Test</strong> below — your chat links automatically.</li>
+              </ol>
+              <form id="telegram-config-form" style="display:grid;gap:9px;margin-bottom:10px;">
+                <label class="field">Bot Token (already saved if configured — leave blank to keep current)
+                  <input id="tg-bot-token" type="password" placeholder="123456:ABC-DEF…" autocomplete="off" />
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-tg-connect">🔔 Detect Chat &amp; Send Test</button>
+                  <a class="btn btn-sm" href="https://t.me/client_finder101_bot" target="_blank" rel="noopener">↗ Open Bot in Telegram</a>
+                </div>
+              </form>
+              <pre id="tg-status-out" class="mono" style="background:rgba(20,29,49,0.92);padding:10px;border-radius:9px;border:1px solid var(--border);margin:0;white-space:pre-wrap;min-height:44px;">Checking Telegram status…</pre>
+            </div>
+
+            <div class="card">
+              <h2>☁️ Cloud Auto-Sync (PC ↔ Render Cloud)</h2>
+              <p class="muted" style="margin-top:0;font-size:12.5px;">
+                Save your Render URL &amp; passcode once to enable automatic background 2-way sync (every 60s + instant pull whenever you turn your PC back on), or sync manually anytime.
+              </p>
+              <div style="display:grid;gap:9px;margin-bottom:10px;">
                 <label class="field">Cloud Dashboard URL
                   <input id="sync-cloud-url" value="https://mhide-outreach-engine.onrender.com" placeholder="https://mhide-outreach-engine.onrender.com" />
                 </label>
                 <label class="field">Cloud Passcode (DASHBOARD_PASSWORD)
                   <input id="sync-cloud-pw" type="password" placeholder="Your Render passcode…" autocomplete="off" />
                 </label>
+                <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);cursor:pointer;">
+                  <input type="checkbox" class="checkbox" id="sync-auto-enabled" checked style="width:16px;height:16px;" />
+                  <span>Auto-sync every 60s when PC is on + auto-pull cloud changes on PC boot</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);cursor:pointer;">
+                  <input type="checkbox" class="checkbox" id="sync-pause-local" checked style="width:16px;height:16px;" />
+                  <span>Pause local Mac Autopilot after manual push (prevents PC &amp; Cloud duplicates)</span>
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-ok btn-sm" id="btn-sync-save">💾 Enable Auto-Sync</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-sync-push">☁️ Push Now</button>
+                  <button type="button" class="btn btn-sm" id="btn-sync-pull">⬇ Pull Now</button>
+                  <a class="btn btn-sm" href="/sync/export" download="mhide_outreach_backup.json">📦 JSON Backup</a>
+                </div>
               </div>
-              <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);cursor:pointer;">
-                <input type="checkbox" class="checkbox" id="sync-pause-local" checked style="width:16px;height:16px;" />
-                <span>Pause local Mac Autopilot after pushing (prevents PC &amp; Cloud from sending duplicates)</span>
-              </label>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-primary btn-sm" id="btn-sync-push">☁️ Push PC Data to Cloud</button>
-                <button type="button" class="btn btn-sm" id="btn-sync-pull">⬇ Pull Cloud Data to PC</button>
-                <a class="btn btn-sm" href="/sync/export" download="mhide_outreach_backup.json">📦 Download JSON Backup</a>
-              </div>
+              <pre id="sync-status-out" class="mono" style="background:rgba(20,29,49,0.92);padding:10px;border-radius:9px;border:1px solid var(--border);margin:0;white-space:pre-wrap;min-height:44px;">Enter your Render passcode above and click Enable Auto-Sync or Push Now.</pre>
             </div>
-            <pre id="sync-status-out" class="mono" style="background:rgba(20,29,49,0.92);padding:10px;border-radius:9px;border:1px solid var(--border);margin:0;white-space:pre-wrap;min-height:44px;">Ready. Enter your Render passcode above and click Push PC Data to Cloud.</pre>
           </div>
 
           <div class="card">
@@ -666,6 +692,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261221u"></script>
+  <script src="/static/app.js?v=20261221v"></script>
 </body>
 </html>

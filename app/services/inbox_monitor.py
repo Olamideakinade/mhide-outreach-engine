@@ -17,6 +17,7 @@ from app.config import Settings, get_settings
 from app.models import Contact, Lead, Message, SendLog, Sequence, SuppressionEntry
 from app.services.normalization import normalize_email
 from app.services.scheduler import set_runtime_setting
+from app.services.telegram_notifier import format_reply_alert, send_telegram_alert
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +225,11 @@ def evaluate_bounce_circuit_breaker(
         )
         db.commit()
         logger.error(reason)
+        send_telegram_alert(
+            f"⚠️ <b>BOUNCE CIRCUIT BREAKER TRIPPED</b>\n{reason}\nCheck Settings & Safety on {cfg.public_base_url}",
+            db=db,
+            settings=cfg,
+        )
         return True, rate
 
     return False, rate
@@ -358,6 +364,20 @@ def process_inbound_messages(
         )
         summary.replies_matched += 1
         db.commit()
+        if sentiment in ("positive", "question", "unknown", "not_interested"):
+            cfg = settings or get_settings()
+            send_telegram_alert(
+                format_reply_alert(
+                    business_name=lead.business_name,
+                    from_email=incoming.from_email,
+                    sentiment=sentiment,
+                    subject=incoming.subject or "(no subject)",
+                    snippet=incoming.body or "",
+                    dashboard_url=cfg.public_base_url,
+                ),
+                db=db,
+                settings=cfg,
+            )
 
     tripped, rate = evaluate_bounce_circuit_breaker(db, settings=settings)
     summary.circuit_breaker_tripped = tripped

@@ -34,6 +34,8 @@ from app.services.scheduler import (
     run_scheduler_tick,
     set_runtime_setting,
 )
+from app.services.sync_store import pull_snapshot_from_cloud, push_snapshot_to_cloud
+from app.services.telegram_notifier import detect_and_save_chat_id
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +187,36 @@ async def run_autopilot_cycle(
     dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
     result = AutopilotCycleResult(ran_at=now.isoformat(), dry_run=dry_run)
 
+    # 0a. Auto-link Telegram chat_id once user taps /start on the bot
+    if (
+        cfg.app_env != "test"
+        and cfg.telegram_bot_token.strip()
+        and not (cfg.telegram_chat_id or "").strip()
+        and not str(get_runtime_setting(db, "telegram_chat_id", "")).strip()
+    ):
+        try:
+            detect_and_save_chat_id(db, settings=cfg)
+        except Exception as exc:
+            logger.debug("Telegram auto-detect skipped: %s", exc)
+
+    # 0b. Pull latest cloud state first on local PC so cloud sends/replies merge in cleanly
+    auto_sync_active = (
+        cfg.app_env != "production"
+        and cfg.app_env != "test"
+        and bool(cfg.cloud_sync_url.strip())
+        and bool(get_runtime_setting(db, "autopilot_auto_sync", True))
+    )
+    if auto_sync_active:
+        try:
+            await pull_snapshot_from_cloud(
+                db,
+                cloud_url=cfg.cloud_sync_url.strip(),
+                password=cfg.cloud_sync_password.strip(),
+                sync_settings=False,
+            )
+        except Exception as exc:
+            logger.debug("Autopilot pre-cycle cloud pull skipped: %s", exc)
+
     # 1. Poll mailbox for replies / bounces / unsubscribes first (if credentials configured)
     mailer = GmailSMTPAdapter(settings=cfg)
     if mailer.is_configured:
@@ -334,6 +366,19 @@ async def run_autopilot_cycle(
         )
     )
     db.commit()
+
+    # 5. Push updated local changes back to cloud when auto-sync is enabled
+    if auto_sync_active:
+        try:
+            await push_snapshot_to_cloud(
+                db,
+                cloud_url=cfg.cloud_sync_url.strip(),
+                password=cfg.cloud_sync_password.strip(),
+                sync_settings=False,
+            )
+        except Exception as exc:
+            logger.debug("Autopilot post-cycle cloud push skipped: %s", exc)
+
     return result
 
 
@@ -364,12 +409,32 @@ class AutopilotLoop:
     async def _run_forever(self) -> None:
         assert self._stop_event is not None
         SessionFactory = make_session_factory()
+
+        # On Mac startup, pull any new leads/sends/replies that happened on Render while PC was off
+        try:
+            cfg = get_settings()
+            if cfg.app_env not in ("production", "test") and cfg.cloud_sync_url.strip():
+                with SessionFactory() as boot_db:
+                    if bool(get_runtime_setting(boot_db, "autopilot_auto_sync", True)):
+                        logger.info("Pulling latest cloud snapshot on startup…")
+                        await pull_snapshot_from_cloud(
+                            boot_db,
+                            cloud_url=cfg.cloud_sync_url.strip(),
+                            password=cfg.cloud_sync_password.strip(),
+                            sync_settings=False,
+                        )
+        except Exception as exc:
+            logger.debug("Startup cloud pull skipped: %s", exc)
+
+        last_sync_at: datetime | None = None
         while not self._stop_event.is_set():
             sleep_seconds = 60.0
             try:
+                cfg = get_settings()
                 with SessionFactory() as db:
-                    status = get_autopilot_status(db)
-                    sleep_seconds = float(status["interval_minutes"]) * 60.0
+                    status = get_autopilot_status(db, settings=cfg)
+                    interval_sec = float(status["interval_minutes"]) * 60.0
+                    ran_cycle = False
                     if status["enabled"] and not status["global_pause"] and not status["circuit_breaker_tripped"]:
                         # Respect configured interval since last run
                         last_iso = status.get("last_run_at")
@@ -378,15 +443,44 @@ class AutopilotLoop:
                             try:
                                 last_dt = datetime.fromisoformat(last_iso)
                                 elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
-                                due = elapsed >= sleep_seconds - 5
+                                due = elapsed >= interval_sec - 5
                             except ValueError:
                                 due = True
                         if due:
                             logger.info("Autopilot executing scheduled cycle…")
-                            await run_autopilot_cycle(db)
-                            sleep_seconds = max(120.0, float(status["interval_minutes"]) * 60.0)
-                        else:
-                            sleep_seconds = 30.0
+                            await run_autopilot_cycle(db, settings=cfg)
+                            ran_cycle = True
+                            last_sync_at = datetime.now(timezone.utc)
+
+                    # Fast 60-second background 2-way sync between full Autopilot cycles
+                    auto_sync = (
+                        cfg.app_env not in ("production", "test")
+                        and bool(cfg.cloud_sync_url.strip())
+                        and bool(get_runtime_setting(db, "autopilot_auto_sync", True))
+                    )
+                    if auto_sync:
+                        now_utc = datetime.now(timezone.utc)
+                        if not ran_cycle and (
+                            last_sync_at is None
+                            or (now_utc - last_sync_at).total_seconds() >= 55
+                        ):
+                            try:
+                                await pull_snapshot_from_cloud(
+                                    db,
+                                    cloud_url=cfg.cloud_sync_url.strip(),
+                                    password=cfg.cloud_sync_password.strip(),
+                                    sync_settings=False,
+                                )
+                                await push_snapshot_to_cloud(
+                                    db,
+                                    cloud_url=cfg.cloud_sync_url.strip(),
+                                    password=cfg.cloud_sync_password.strip(),
+                                    sync_settings=False,
+                                )
+                                last_sync_at = now_utc
+                            except Exception as sync_exc:
+                                logger.debug("Background auto-sync skipped: %s", sync_exc)
+                        sleep_seconds = 60.0
                     else:
                         sleep_seconds = 30.0
             except asyncio.CancelledError:

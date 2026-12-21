@@ -438,5 +438,20 @@ def run_scheduler_tick(
             summary.details.append(f"failed seq={seq.id} step={msg.step}: {result.error}")
 
         db.commit()
+        if result.success and not result.dry_run:
+            from app.services.telegram_notifier import format_sent_alert, send_telegram_alert
+
+            send_telegram_alert(
+                format_sent_alert(
+                    business_name=lead.business_name,
+                    city=lead.city,
+                    to_email=contact.email,
+                    step=msg.step,
+                    sent_today=summary.sent_today,
+                    daily_cap=daily_cap,
+                ),
+                db=db,
+                settings=cfg,
+            )
 
     return summary

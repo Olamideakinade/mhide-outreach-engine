@@ -27,6 +27,8 @@ services:
         value: gemini-3-flash-preview
       - key: SEARCH_API_PROVIDER
         value: brave
+      - key: PUBLIC_BASE_URL
+        value: https://mhide-outreach-engine.onrender.com
       - key: DATABASE_URL
         value: sqlite:///./data/outreach.db
       - key: SMTP_PASSWORD
@@ -36,4 +38,8 @@ services:
       - key: SEARCH_API_KEY
         sync: false
       - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
         sync: false

@@ -30,6 +30,7 @@ _SYNCABLE_SETTING_KEYS = {
     "dry_run",
     "review_mode",
     "global_pause",
+    "telegram_chat_id",
 }
 
 _SEQ_STATE_RANK = {
@@ -373,7 +374,14 @@ def import_full_snapshot(
             if l_data.get("need_score") is not None and lead.need_score is None:
                 lead.need_score = l_data["need_score"]
                 lead.need_bucket = str(l_data.get("need_bucket") or lead.need_bucket)
-            merged_meta = {**(lead.metadata_json or {}), **(l_data.get("metadata_json") or {})}
+            local_meta = dict(lead.metadata_json or {})
+            inc_meta = dict(l_data.get("metadata_json") or {})
+            merged_meta = {**local_meta, **inc_meta}
+            if "mockup_views" in local_meta or "mockup_views" in inc_meta:
+                merged_meta["mockup_views"] = max(
+                    int(local_meta.get("mockup_views") or 0),
+                    int(inc_meta.get("mockup_views") or 0),
+                )
             lead.metadata_json = merged_meta
             stats["leads_updated"] += 1
 

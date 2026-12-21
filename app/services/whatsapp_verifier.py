@@ -210,7 +210,9 @@ def classify_phone_for_whatsapp(
     dial = COUNTRY_DIAL_CODES.get(cc, "")
     national = e164[len(dial) :] if (dial and e164.startswith(dial)) else e164
 
-    # 1. North America (US / CA) — mobile and landline share area codes, block toll-free & fake 555
+    # 1. North America (US / CA) — mobile and office landlines share area codes and most
+    # US/CA local businesses use office VoIP lines rather than WhatsApp. Never falsely mark
+    # an unverified +1 number as WhatsApp-ready unless an explicit wa.me link was verified!
     if cc in ("US", "CA") or e164.startswith("1"):
         nanp = e164[1:] if e164.startswith("1") else e164
         if len(nanp) != 10:
@@ -220,7 +222,7 @@ def classify_phone_for_whatsapp(
                 whatsapp_capable=False,
                 reason="Invalid 10-digit North American number",
             )
-        area, exch = nanp[:3], nanp[3:6]
+        area = nanp[:3]
         if area in _TOLL_FREE_NANP or area.startswith("900"):
             return WhatsAppVerification(
                 e164_digits=e164,
@@ -230,10 +232,9 @@ def classify_phone_for_whatsapp(
             )
         return WhatsAppVerification(
             e164_digits=e164,
-            status="whatsapp_ready",
-            whatsapp_capable=True,
-            wa_url=f"https://wa.me/{e164}",
-            reason="Valid local/mobile number (WhatsApp-formatted)",
+            status="us_ca_office_unverified",
+            whatsapp_capable=False,
+            reason="US/CA office line (no verified wa.me link — use Email or Instagram/Facebook DM)",
         )
 
     # 2. International toll-free / freephone prefixes
@@ -318,8 +319,9 @@ def evaluate_lead_free_channels(lead: Lead) -> dict[str, Any]:
     meta["whatsapp_url"] = ver.wa_url if ver.whatsapp_capable else None
     meta["whatsapp_reason"] = ver.reason
 
-    # Drop non-WhatsApp landline / toll-free numbers so no international cold-call numbers remain
-    if lead.phone and not ver.whatsapp_capable:
+    # Drop strict non-WhatsApp fixed landlines and toll-free numbers so no cold-call numbers remain.
+    # (Keep US/CA office numbers in lead.phone for reference, but whatsapp_capable stays False.)
+    if lead.phone and ver.status in ("landline_no_whatsapp", "toll_free_invalid"):
         meta["dropped_non_whatsapp_phone"] = lead.phone
         lead.phone = None
         lead.normalized_phone = None

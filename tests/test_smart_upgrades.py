@@ -695,9 +695,15 @@ def test_whatsapp_verifier_and_business_specialty() -> None:
     ae_landline = classify_phone_for_whatsapp("+971 4 333 1122", "AE")
     assert ae_landline.whatsapp_capable is False
 
-    # 4. US toll-free rejected; US local accepted
+    # 4. US toll-free rejected; unverified US +1 office line is NOT falsely marked WhatsApp-capable
     assert classify_phone_for_whatsapp("1-800-555-1212", "US").whatsapp_capable is False
-    assert classify_phone_for_whatsapp("(512) 480-9911", "US").whatsapp_capable is True
+    us_unverified = classify_phone_for_whatsapp("(512) 480-9911", "US")
+    assert us_unverified.whatsapp_capable is False
+    assert us_unverified.status == "us_ca_office_unverified"
+    # Explicit verified wa.me link for a US number IS confirmed WhatsApp-capable
+    us_verified = classify_phone_for_whatsapp("(512) 480-9911", "US", explicit_wa_digits="15124809911")
+    assert us_verified.whatsapp_capable is True
+    assert us_verified.status == "verified_link"
 
     # 5. Non-WhatsApp landline number is dropped from lead.phone automatically
     lead_landline = Lead(
@@ -960,6 +966,120 @@ def test_two_way_cloud_sync_snapshot_merge(tmp_path: Path) -> None:
         assert r2["leads_added"] == 0
         assert r2["contacts_added"] == 0
         assert r2["messages_synced"] == 0
+
+
+def test_public_mockup_preview_tracking_and_telegram_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from fastapi.testclient import TestClient
+    from sqlalchemy.orm import Session, sessionmaker
+
+    import app.db as app_db
+    import app.main as app_main
+    from app.config import Settings, get_settings
+    from app.db import create_db_engine, init_db
+    from app.models import Campaign, Lead
+    from app.services.telegram_notifier import detect_and_save_chat_id, send_telegram_alert
+
+    db_url = f"sqlite:///{tmp_path / 'mockup_tg.db'}"
+    eng = create_db_engine(db_url)
+    init_db(target_engine=eng, settings=Settings(_env_file=None, database_url=db_url, app_env="test"))
+    SessionCls = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
+
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "supersecret123")
+    get_settings.cache_clear()
+
+    def _override_db():
+        with SessionCls() as s:
+            yield s
+
+    with SessionCls() as db:
+        camp = Campaign(
+            name="Austin — Fitness",
+            country_code="US",
+            city="Austin",
+            city_preset_key="us_austin",
+            timezone="America/Chicago",
+            niche_key="gym_fitness",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            business_name="Fire Athlete Boot Camp",
+            normalized_name="fire athlete boot camp",
+            niche_key="gym_fitness",
+            city="Austin",
+            country_code="US",
+            timezone="America/Chicago",
+            source="overpass",
+            source_ref="node/mockup-1",
+            status="qualified",
+            need_score=85,
+            need_bucket="hot",
+        )
+        db.add(lead)
+        db.commit()
+        lead_id = lead.id
+
+    test_app = app_main.create_app()
+    test_app.dependency_overrides[app_db.get_db] = _override_db
+
+    with TestClient(test_app) as client:
+        # Dashboard itself is protected by DASHBOARD_PASSWORD
+        assert client.get("/overview").status_code == 401
+
+        # Public mockup preview loads WITHOUT password and skips view count for ?preview_owner=1
+        owner_resp = client.get(f"/p/{lead_id}-fire-athlete-boot-camp?preview_owner=1")
+        assert owner_resp.status_code == 200
+        assert "Fire Athlete Boot Camp" in owner_resp.text
+        assert "mhidedev.netlify.app" in owner_resp.text
+
+        with SessionCls() as db:
+            assert int((db.get(Lead, lead_id).metadata_json or {}).get("mockup_views") or 0) == 0
+
+        # Real prospect click increments mockup_views
+        prospect_resp = client.get(f"/p/{lead_id}-fire-athlete-boot-camp")
+        assert prospect_resp.status_code == 200
+        with SessionCls() as db:
+            assert int((db.get(Lead, lead_id).metadata_json or {}).get("mockup_views") or 0) == 1
+
+    # Mocked Telegram detect_and_save_chat_id + send_telegram_alert
+    sent_payloads: list[dict] = []
+
+    def _mock_tg(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/getMe"):
+            return httpx.Response(200, json={"ok": True, "result": {"username": "client_finder101_bot"}})
+        if request.url.path.endswith("/getUpdates"):
+            return httpx.Response(
+                200,
+                json={"ok": True, "result": [{"message": {"chat": {"id": 987654321, "first_name": "Mhide"}}}]},
+            )
+        if request.url.path.endswith("/sendMessage"):
+            import json as _json
+
+            sent_payloads.append(_json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(_mock_tg)
+    tg_cfg = Settings(_env_file=None, app_env="test", telegram_bot_token="12345:FAKE_TOKEN")
+    with SessionCls() as db:
+        det = detect_and_save_chat_id(db, settings=tg_cfg, transport=transport)
+        assert det["ok"] is True
+        assert det["chat_id"] == "987654321"
+        assert det["bot_username"] == "client_finder101_bot"
+
+        ok = send_telegram_alert("<b>Test Alert</b>", db=db, settings=tg_cfg, transport=transport)
+        assert ok is True
+        assert len(sent_payloads) == 1
+        assert sent_payloads[0]["chat_id"] == "987654321"
+
 
 
 

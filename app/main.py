@@ -77,6 +77,18 @@ from app.services.scanner import (
     get_lead_quality_flags,
     run_campaign_scan,
 )
+from app.services.mockup_generator import (
+    build_lead_preview_slug,
+    build_lead_preview_url,
+    generate_mockup_spec,
+    render_mockup_html,
+)
+from app.services.telegram_notifier import (
+    detect_and_save_chat_id,
+    format_mockup_view_alert,
+    format_sent_alert,
+    send_telegram_alert,
+)
 from app.services.whatsapp_verifier import (
     build_whatsapp_send_url,
     classify_phone_for_whatsapp,
@@ -271,6 +283,23 @@ class CloudSyncRequest(BaseModel):
     pause_local_after_push: bool = False
 
 
+class CloudSyncConfigRequest(BaseModel):
+    """Persist PC <-> Cloud auto-sync credentials into .env and runtime settings."""
+
+    cloud_url: str = Field(default="", max_length=300)
+    password: str = Field(default="", max_length=200)
+    auto_sync_enabled: bool = True
+
+
+class TelegramConfigRequest(BaseModel):
+    """Configure real-time Telegram alerts bot token & auto-detect chat_id."""
+
+    bot_token: str = Field(default="", max_length=200)
+    chat_id: str = Field(default="", max_length=64)
+    auto_detect: bool = True
+    send_test: bool = True
+
+
 def _detect_lan_ip() -> str | None:
     """Return this machine's local Wi-Fi/LAN IPv4 address for same-network phone access."""
     import socket
@@ -339,6 +368,10 @@ def _serialize_sequence_review(seq: Sequence, db: Session) -> dict[str, Any]:
         "google_review_count": meta.get("google_review_count"),
         "google_maps_url": meta.get("google_maps_url"),
         "google_search_url": build_google_search_url(lead),
+        "preview_url": build_lead_preview_url(lead),
+        "preview_path": f"/p/{build_lead_preview_slug(lead)}",
+        "mockup_views": int(meta.get("mockup_views") or 0),
+        "last_mockup_view_at": meta.get("last_mockup_view_at"),
         "outreach_brief": meta.get("outreach_brief"),
         "audit_reasons": lead.audit.reasons_json if lead.audit else [],
         "current_step": seq.current_step,
@@ -463,6 +496,10 @@ def _serialize_lead(lead: Lead, primary_email: str | None = None) -> dict[str, A
         "whatsapp_status": wa_status,
         "whatsapp_e164": wa_e164,
         "whatsapp_url": wa_url,
+        "preview_url": build_lead_preview_url(lead),
+        "preview_path": f"/p/{build_lead_preview_slug(lead)}",
+        "mockup_views": int(meta.get("mockup_views") or 0),
+        "last_mockup_view_at": meta.get("last_mockup_view_at"),
         "call_dm_only": lead.call_dm_only,
         "created_at": lead.created_at.isoformat() if lead.created_at else None,
     }
@@ -513,7 +550,12 @@ def create_app() -> FastAPI:
         if not pw:
             return await call_next(request)
         path = request.url.path
-        if path in ("/health", "/auth/login", "/auth/logout") or path.startswith("/static/"):
+        if (
+            path in ("/health", "/auth/login", "/auth/logout")
+            or path.startswith("/static/")
+            or path.startswith("/p/")
+            or path.startswith("/preview/")
+        ):
             return await call_next(request)
         cookie_val = request.cookies.get("mhide_auth", "")
         if cookie_val == _auth_token(pw):
@@ -580,6 +622,108 @@ def create_app() -> FastAPI:
         if not index_path.exists():
             raise HTTPException(status_code=404, detail="Dashboard UI not built.")
         return FileResponse(str(index_path))
+
+    async def _render_lead_mockup_response(
+        lead_id: int,
+        preview_owner: str,
+        db: Session,
+    ) -> HTMLResponse:
+        from datetime import datetime, timedelta, timezone
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail="Homepage preview not found.")
+
+        cfg = get_settings()
+        spec = await generate_mockup_spec(lead, settings=cfg)
+        html_body = render_mockup_html(lead, spec, settings=cfg)
+
+        if preview_owner != "1":
+            now = datetime.now(timezone.utc)
+            meta = dict(lead.metadata_json or {})
+            views = int(meta.get("mockup_views") or 0) + 1
+            meta["mockup_views"] = views
+            meta["last_mockup_view_at"] = now.isoformat()
+
+            should_notify = True
+            last_tg_raw = meta.get("last_mockup_tg_at")
+            if last_tg_raw:
+                try:
+                    last_tg = datetime.fromisoformat(str(last_tg_raw))
+                    if last_tg.tzinfo is None:
+                        last_tg = last_tg.replace(tzinfo=timezone.utc)
+                    if now - last_tg < timedelta(minutes=15):
+                        should_notify = False
+                except ValueError:
+                    pass
+            if should_notify:
+                meta["last_mockup_tg_at"] = now.isoformat()
+
+            lead.metadata_json = meta
+            db.add(
+                SendLog(
+                    log_date=now.strftime("%Y-%m-%d"),
+                    event_type="mockup_view",
+                    campaign_id=lead.campaign_id,
+                    lead_id=lead.id,
+                    detail=f"views={views} {lead.business_name} ({lead.city})",
+                )
+            )
+            db.commit()
+            if should_notify:
+                send_telegram_alert(
+                    format_mockup_view_alert(
+                        business_name=lead.business_name,
+                        city=lead.city,
+                        view_count=views,
+                        preview_url=build_lead_preview_url(lead, settings=cfg),
+                    ),
+                    db=db,
+                    settings=cfg,
+                )
+        else:
+            db.commit()
+
+        return HTMLResponse(content=html_body)
+
+    @app.get("/p/{slug_or_id}", include_in_schema=False)
+    async def public_lead_mockup_slug(
+        slug_or_id: str,
+        preview_owner: str = Query(default="0"),
+        db: Session = Depends(get_db),
+    ) -> HTMLResponse:
+        import re
+
+        match = re.match(r"^(\d+)", slug_or_id.strip())
+        if not match:
+            raise HTTPException(status_code=404, detail="Invalid preview link.")
+        return await _render_lead_mockup_response(int(match.group(1)), preview_owner, db)
+
+    @app.get("/preview/{lead_id}", include_in_schema=False)
+    async def public_lead_mockup_id(
+        lead_id: int,
+        preview_owner: str = Query(default="0"),
+        db: Session = Depends(get_db),
+    ) -> HTMLResponse:
+        return await _render_lead_mockup_response(lead_id, preview_owner, db)
+
+    @app.post("/leads/{lead_id}/mockup/regenerate", tags=["leads"])
+    async def regenerate_lead_mockup(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        cfg = get_settings()
+        spec = await generate_mockup_spec(lead, settings=cfg, force_regenerate=True)
+        db.commit()
+        return {
+            "lead_id": lead.id,
+            "preview_url": build_lead_preview_url(lead, settings=cfg),
+            "preview_path": f"/p/{build_lead_preview_slug(lead)}",
+            "headline": spec.get("headline"),
+            "ai_generated": bool(spec.get("ai_generated", False)),
+        }
 
     @app.get("/overview", tags=["dashboard"])
     def dashboard_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
@@ -704,6 +848,17 @@ def create_app() -> FastAPI:
                 "gemini_configured": bool(cfg.gemini_api_key.strip()),
                 "places_api_configured": bool(cfg.google_places_api_key.strip()),
                 "search_api_configured": SearchAPIAdapter(settings=cfg).is_configured,
+                "telegram_configured": bool(cfg.telegram_bot_token.strip()),
+                "telegram_chat_linked": bool(
+                    (cfg.telegram_chat_id or "").strip()
+                    or str(get_runtime_setting(db, "telegram_chat_id", "")).strip()
+                ),
+                "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
+                "cloud_sync_url": cfg.cloud_sync_url.strip(),
+                "autopilot_auto_sync": bool(
+                    get_runtime_setting(db, "autopilot_auto_sync", True)
+                ),
+                "public_base_url": cfg.public_base_url,
                 "phone_url": (
                     f"http://{lan_ip}:{cfg.port}"
                     if cfg.app_env != "production" and (lan_ip := _detect_lan_ip())
@@ -1685,6 +1840,19 @@ def create_app() -> FastAPI:
                 )
             )
             db.commit()
+            if not result.dry_run:
+                send_telegram_alert(
+                    format_sent_alert(
+                        business_name=lead.business_name,
+                        city=lead.city,
+                        to_email=contact.email,
+                        step=msg.step,
+                        sent_today=sent_today + 1,
+                        daily_cap=daily_cap,
+                    ),
+                    db=db,
+                    settings=cfg,
+                )
             return {
                 "success": True,
                 "dry_run": result.dry_run,
@@ -1972,6 +2140,17 @@ def create_app() -> FastAPI:
             "llm_model": cfg.llm_model or ("gemini-2.5-flash" if cfg.llm_provider == "gemini" else ""),
             "gemini_configured": bool(cfg.gemini_api_key.strip()),
             "places_api_configured": bool(cfg.google_places_api_key.strip()),
+            "telegram_configured": bool(cfg.telegram_bot_token.strip()),
+            "telegram_chat_linked": bool(
+                (cfg.telegram_chat_id or "").strip()
+                or str(get_runtime_setting(db, "telegram_chat_id", "")).strip()
+            ),
+            "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
+            "cloud_sync_url": cfg.cloud_sync_url.strip(),
+            "autopilot_auto_sync": bool(
+                get_runtime_setting(db, "autopilot_auto_sync", True)
+            ),
+            "public_base_url": cfg.public_base_url,
         }
 
     @app.patch("/settings/runtime", tags=["outreach"])
@@ -2189,6 +2368,8 @@ def create_app() -> FastAPI:
             "whatsapp_e164": ch["whatsapp_e164"],
             "whatsapp_send_url": wa_send_url,
             "whatsapp_reason": ch["whatsapp_reason"],
+            "preview_url": build_lead_preview_url(lead),
+            "preview_path": f"/p/{build_lead_preview_slug(lead)}",
         }
 
     @app.get(
@@ -2499,6 +2680,87 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Cloud pull failed: {exc}") from exc
+
+    @app.post("/settings/telegram", tags=["safety"])
+    def save_telegram_settings(
+        payload: TelegramConfigRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Save Telegram bot token, auto-detect user chat_id after /start, and send test alert."""
+        from app.services.env_store import update_env_values
+
+        cfg_before = get_settings()
+        token = payload.bot_token.strip() or cfg_before.telegram_bot_token.strip()
+        chat_id = payload.chat_id.strip()
+
+        env_updates: dict[str, str] = {}
+        if payload.bot_token.strip():
+            env_updates["TELEGRAM_BOT_TOKEN"] = payload.bot_token.strip()
+        if chat_id:
+            env_updates["TELEGRAM_CHAT_ID"] = chat_id
+            set_runtime_setting(db, "telegram_chat_id", chat_id)
+        if env_updates and cfg_before.app_env != "test":
+            update_env_values(env_updates)
+            get_settings.cache_clear()
+
+        cfg = get_settings()
+        detected: dict[str, Any] = {
+            "ok": bool(chat_id),
+            "chat_id": chat_id or str(get_runtime_setting(db, "telegram_chat_id", "")).strip() or None,
+            "bot_username": None,
+            "error": None,
+        }
+        if token and (payload.auto_detect or not detected["chat_id"]):
+            detected = detect_and_save_chat_id(db, token_override=token, settings=cfg)
+
+        test_sent = False
+        if payload.send_test and detected.get("chat_id"):
+            test_sent = send_telegram_alert(
+                "🚀 <b>Mhide Outreach Engine Connected!</b>\n"
+                "You'll now receive instant real-time alerts here whenever:\n"
+                "• A client replies to your email\n"
+                "• A business owner opens their live homepage mockup preview\n"
+                "• Autopilot sends a real scheduled email\n\n"
+                f"Dashboard: {cfg.public_base_url}",
+                db=db,
+                settings=cfg,
+            )
+
+        return {
+            "saved": True,
+            "telegram_configured": bool(token),
+            "chat_id": detected.get("chat_id"),
+            "bot_username": detected.get("bot_username"),
+            "test_sent": test_sent,
+            "error": detected.get("error"),
+        }
+
+    @app.post("/settings/cloud-sync", tags=["sync"])
+    def save_cloud_sync_config(
+        payload: CloudSyncConfigRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Save Render cloud URL + passcode for automatic PC <-> Cloud background sync."""
+        from app.services.env_store import update_env_values
+
+        cfg_before = get_settings()
+        clean_url = payload.cloud_url.strip().rstrip("/")
+        if clean_url and not clean_url.startswith(("http://", "https://")):
+            raise HTTPException(
+                status_code=400, detail="Cloud URL must start with http:// or https://"
+            )
+        env_updates: dict[str, str] = {"CLOUD_SYNC_URL": clean_url}
+        if payload.password.strip():
+            env_updates["CLOUD_SYNC_PASSWORD"] = payload.password.strip()
+        if cfg_before.app_env != "test":
+            update_env_values(env_updates)
+            get_settings.cache_clear()
+        set_runtime_setting(db, "autopilot_auto_sync", bool(payload.auto_sync_enabled))
+        cfg = get_settings()
+        return {
+            "saved": True,
+            "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
+            "cloud_sync_url": cfg.cloud_sync_url.strip(),
+            "autopilot_auto_sync": bool(payload.auto_sync_enabled),
+        }
 
     @app.post("/mail/send-test", tags=["safety"])
     def send_test_to_self(db: Session = Depends(get_db)) -> dict[str, Any]:

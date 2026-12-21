@@ -523,6 +523,7 @@ function formatActivityLog(log) {
   if (type === "dry_run_sent") return { label: "Test Send", badge: "info", text: raw };
   if (type === "sent") return { label: "Email Sent", badge: "ok", text: raw };
   if (type === "reply") return { label: "Client Reply", badge: "ok", text: raw };
+  if (type === "mockup_view") return { label: "👀 Mockup Click!", badge: "ok", text: raw };
   if (type === "hard_bounce" || type === "circuit_breaker" || type === "send_failed") {
     return { label: type.replaceAll("_", " "), badge: "danger", text: raw };
   }
@@ -831,6 +832,10 @@ async function openLeadDrawer(leadId) {
         ${d.google_rating ? `<span class="badge rating-gold">★ ${esc(d.google_rating)} (${esc(d.google_review_count ?? 0)} reviews)</span>` : ""}
         <span class="badge ${esc(d.status)}">${esc(d.status)}</span>
         ${dm.whatsapp_capable ? `<span class="badge ok">💬 WhatsApp Ready (+${esc(dm.whatsapp_e164 || "")})</span>` : ""}
+        ${d.mockup_views > 0 ? `<span class="badge ok">👀 ${d.mockup_views} Mockup View${d.mockup_views === 1 ? "" : "s"}</span>` : ""}
+        ${d.preview_path ? `<a class="btn btn-primary btn-sm" href="${esc(d.preview_path)}?preview_owner=1" target="_blank" rel="noopener">🎨 Preview Mockup</a>` : ""}
+        ${d.preview_url ? `<button class="btn btn-sm" type="button" onclick="copyText('${esc(d.preview_url)}', 'Client mockup link copied!')">📋 Copy Client Link</button>` : ""}
+        <button class="btn btn-sm" type="button" onclick="regenerateLeadMockup(${d.id})">✨ Rebuild Mockup</button>
         ${d.google_maps_url ? `<a class="btn btn-sm" href="${esc(d.google_maps_url)}" target="_blank" rel="noopener">📍 Google Maps</a>` : ""}
         <a class="btn btn-sm" href="${esc(dm.search_url)}" target="_blank" rel="noopener">⌕ Google Lookup</a>
       </div>
@@ -891,6 +896,20 @@ function openWhatsAppWithScript(e164Digits) {
   const txt = (document.getElementById("dm-script-text")?.value || "").trim();
   const url = `https://wa.me/${e164Digits}${txt ? `?text=${encodeURIComponent(txt)}` : ""}`;
   window.open(url, "_blank", "noopener");
+}
+
+async function regenerateLeadMockup(leadId) {
+  openLoader({ title: "Building Custom Homepage Mockup…", stage: "Crafting tailored design & copy", detail: "Generating bespoke responsive homepage preview", percent: 50 });
+  try {
+    const res = await api(`/leads/${leadId}/mockup/regenerate`, { method: "POST" });
+    setRingPercent(100);
+    setTimeout(closeLoader, 350);
+    toast(`Mockup rebuilt (${res.ai_generated ? "AI-crafted" : "tailored preset"})!`, "ok");
+    window.open(`${res.preview_path}?preview_owner=1`, "_blank", "noopener");
+  } catch (e) {
+    closeLoader();
+    toast(`Mockup build failed: ${e.message}`, "err");
+  }
 }
 
 async function saveLeadFields(leadId) {
@@ -1061,6 +1080,9 @@ function renderDrafts() {
             </div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${seq.mockup_views > 0 ? `<span class="badge ok">👀 ${seq.mockup_views} view${seq.mockup_views === 1 ? "" : "s"}</span>` : ""}
+            ${seq.preview_path ? `<a class="btn btn-primary btn-sm" href="${esc(seq.preview_path)}?preview_owner=1" target="_blank" rel="noopener">🎨 Preview Mockup</a>` : ""}
+            ${seq.preview_url ? `<button class="btn btn-sm" type="button" onclick="copyText('${esc(seq.preview_url)}', 'Client mockup link copied!')">📋 Mockup Link</button>` : ""}
             ${seq.website_url ? `<a class="btn btn-sm" href="${esc(seq.website_url)}" target="_blank" rel="noopener">↗ Visit Website</a>` : ""}
             ${seq.social_url ? `<a class="btn btn-sm" href="${esc(seq.social_url)}" target="_blank" rel="noopener">Social</a>` : ""}
             ${seq.google_search_url ? `<a class="btn btn-sm" href="${esc(seq.google_search_url)}" target="_blank" rel="noopener">⌕ Google Search</a>` : ""}
@@ -1347,6 +1369,28 @@ async function loadSettings() {
       placesOut.textContent = st.places_api_configured
         ? "✅ Google Places API (New) connected — star ratings & review counts enabled."
         : "No Places key saved yet (Brave Search snippet fallback active if Brave is connected).";
+    }
+
+    const tgOut = document.getElementById("tg-status-out");
+    if (tgOut) {
+      if (st.telegram_configured && st.telegram_chat_linked) {
+        tgOut.textContent = "✅ Telegram Live Alerts ACTIVE! You'll get instant phone pings for replies, mockup views & sends.";
+      } else if (st.telegram_configured) {
+        tgOut.textContent = "⏳ Bot token saved — tap /start in @client_finder101_bot on Telegram, then click 'Detect Chat & Send Test' above.";
+      } else {
+        tgOut.textContent = "Paste your Telegram bot token above, tap /start on the bot, and click Detect Chat & Send Test.";
+      }
+    }
+
+    const syncUrlEl = document.getElementById("sync-cloud-url");
+    const syncAutoEl = document.getElementById("sync-auto-enabled");
+    const syncOut = document.getElementById("sync-status-out");
+    if (syncUrlEl && st.cloud_sync_url) syncUrlEl.value = st.cloud_sync_url;
+    if (syncAutoEl && st.autopilot_auto_sync !== undefined) syncAutoEl.checked = !!st.autopilot_auto_sync;
+    if (syncOut && st.cloud_sync_configured) {
+      syncOut.textContent = st.autopilot_auto_sync
+        ? `✅ Auto-Sync ACTIVE with ${st.cloud_sync_url} (syncs every 60s + pulls automatically on PC boot).`
+        : `Cloud URL saved (${st.cloud_sync_url}), Auto-Sync paused. Use Push/Pull buttons above anytime.`;
     }
 
     const sup = await api("/suppression");
@@ -1878,6 +1922,73 @@ document.getElementById("search-api-form").addEventListener("submit", async (e) 
     toast(`Search API save failed: ${err.message}`, "err");
   }
 });
+
+const tgForm = document.getElementById("telegram-config-form");
+if (tgForm) {
+  tgForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = document.getElementById("tg-status-out");
+    const token = document.getElementById("tg-bot-token").value.trim();
+    openLoader({
+      title: "Connecting Telegram Bot…",
+      stage: "Detecting your private chat ID",
+      detail: "Checking @client_finder101_bot updates & sending test alert",
+      percent: 55,
+    });
+    try {
+      const res = await api("/settings/telegram", {
+        method: "POST",
+        body: JSON.stringify({ bot_token: token, auto_detect: true, send_test: true }),
+      });
+      setRingPercent(100);
+      setTimeout(closeLoader, 350);
+      document.getElementById("tg-bot-token").value = "";
+      if (res.test_sent) {
+        out.textContent = `✅ Connected to @${res.bot_username || "client_finder101_bot"} (chat_id: ${res.chat_id}) — test alert sent to your phone!`;
+        toast("Telegram connected — check your phone!", "ok");
+      } else if (res.chat_id) {
+        out.textContent = `✅ Chat linked (${res.chat_id}), test alert skipped or failed.`;
+        toast("Telegram chat linked!", "ok");
+      } else {
+        out.textContent = `⏳ ${res.error || "Open @client_finder101_bot on Telegram, tap Start, then click Detect again."}`;
+        toast("Tap /start on @client_finder101_bot first, then retry!", "info");
+      }
+      loadSettings();
+    } catch (err) {
+      closeLoader();
+      out.textContent = `❌ Telegram error: ${err.message}`;
+      toast(`Telegram error: ${err.message}`, "err");
+    }
+  });
+}
+
+const btnSyncSave = document.getElementById("btn-sync-save");
+if (btnSyncSave) {
+  btnSyncSave.addEventListener("click", async () => {
+    const cloudUrl = document.getElementById("sync-cloud-url").value.trim();
+    const password = document.getElementById("sync-cloud-pw").value.trim();
+    const autoEnabled = document.getElementById("sync-auto-enabled").checked;
+    const out = document.getElementById("sync-status-out");
+    try {
+      const res = await api("/settings/cloud-sync", {
+        method: "POST",
+        body: JSON.stringify({
+          cloud_url: cloudUrl,
+          password,
+          auto_sync_enabled: autoEnabled,
+        }),
+      });
+      out.textContent = res.autopilot_auto_sync && res.cloud_sync_configured
+        ? `✅ Auto-Sync SAVED & ACTIVE with ${res.cloud_sync_url} (60s background sync + PC startup pull)!`
+        : "Auto-Sync settings saved.";
+      toast("Auto-Sync configuration saved!", "ok");
+      loadSettings();
+    } catch (err) {
+      out.textContent = `❌ Save failed: ${err.message}`;
+      toast(`Save failed: ${err.message}`, "err");
+    }
+  });
+}
 
 const btnSyncPush = document.getElementById("btn-sync-push");
 if (btnSyncPush) {
