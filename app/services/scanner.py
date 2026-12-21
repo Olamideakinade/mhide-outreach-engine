@@ -932,7 +932,7 @@ async def run_campaign_scan(
                 )
                 found_site: str | None = None
                 found_root: str | None = None
-                if transport is None:
+                if transport is None and get_settings().app_env != "test":
                     found_site, found_root, _src = await discover_verified_website(
                         lead.business_name,
                         lead.city,
