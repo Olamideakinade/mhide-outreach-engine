@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261221s" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261221u" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -188,31 +188,58 @@
           </div>
 
           <div class="card">
-            <h2>New International Campaign(s)</h2>
-            <form id="create-campaign-form">
-              <div class="form-row">
-                <label class="field">
-                  Target Country &amp; City (Hold ⌘/Ctrl for multiple)
-                  <input id="camp-city-filter" type="search" placeholder="Filter by country or city (e.g. UK, UAE, Germany, South Africa…)" style="margin-bottom:6px;" />
-                  <select id="camp-city" multiple size="5" required></select>
-                </label>
-                <label class="field">
-                  High-Ticket Niche (Hold ⌘/Ctrl to select multiple)
-                  <select id="camp-niche" multiple size="6" required></select>
-                </label>
-                <label class="field">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+              <div>
+                <h2 style="margin:0;">New International Campaign(s)</h2>
+                <div class="muted" style="font-size:12px;margin-top:2px;">Tap one or more cities and niches — no ⌘/Ctrl needed.</div>
+              </div>
+              <span class="badge info" id="camp-selection-summary">0 cities · 0 niches</span>
+            </div>
+            <form id="create-campaign-form" style="display:grid;gap:16px;">
+              <div class="picker-section">
+                <div class="picker-head">
+                  <span class="picker-title">1. Target Countries &amp; Cities</span>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <input id="camp-city-filter" type="search" placeholder="Search city or country (e.g. London, Dubai, US, Germany…)" style="max-width:300px;" />
+                    <button type="button" class="btn btn-sm" id="btn-clear-cities">Clear</button>
+                  </div>
+                </div>
+                <div class="pill-tabs" id="camp-region-pills" style="margin-bottom:10px;">
+                  <button type="button" data-region="popular" class="active">⭐ Popular</button>
+                  <button type="button" data-region="US">🇺🇸 United States</button>
+                  <button type="button" data-region="GB">🇬🇧 UK</button>
+                  <button type="button" data-region="EU">🇪🇺 Europe</button>
+                  <button type="button" data-region="ME">🇦🇪 Middle East</button>
+                  <button type="button" data-region="CAAU">🇨🇦/🇦🇺 CA &amp; AU</button>
+                  <button type="button" data-region="GLOBAL">🌍 Africa · Asia · LatAm</button>
+                  <button type="button" data-region="ALL">All Cities</button>
+                </div>
+                <div id="camp-selected-cities" class="selected-chips" style="display:none;"></div>
+                <div id="camp-city-grid" class="chip-grid"></div>
+              </div>
+
+              <div class="picker-section">
+                <div class="picker-head">
+                  <span class="picker-title">2. High-Ticket Niches</span>
+                  <button type="button" class="btn btn-sm" id="btn-clear-niches">Clear</button>
+                </div>
+                <div id="camp-niche-grid" class="niche-grid"></div>
+              </div>
+
+              <div class="camp-footer-bar">
+                <label class="field" style="min-width:160px;">
                   Daily Cap (clamped safely)
                   <input id="camp-cap" type="number" min="1" max="50" value="15" />
                 </label>
-                <label class="field">
+                <label class="field" style="min-width:210px;">
                   Review Mode
                   <select id="camp-review">
                     <option value="true" selected>ON (approve before send)</option>
                     <option value="false">OFF (auto-queue approved)</option>
                   </select>
                 </label>
-                <div>
-                  <button type="submit" class="btn btn-primary" style="width:100%;">+ Create Campaign(s)</button>
+                <div style="margin-left:auto;">
+                  <button type="submit" class="btn btn-primary" id="btn-create-campaigns" style="min-width:200px;">+ Create Campaign(s)</button>
                 </div>
               </div>
             </form>
@@ -639,6 +666,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261221s"></script>
+  <script src="/static/app.js?v=20261221u"></script>
 </body>
 </html>

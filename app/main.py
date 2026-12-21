@@ -706,7 +706,7 @@ def create_app() -> FastAPI:
                 "search_api_configured": SearchAPIAdapter(settings=cfg).is_configured,
                 "phone_url": (
                     f"http://{lan_ip}:{cfg.port}"
-                    if (lan_ip := _detect_lan_ip())
+                    if cfg.app_env != "production" and (lan_ip := _detect_lan_ip())
                     else None
                 ),
             },
@@ -1204,6 +1204,8 @@ def create_app() -> FastAPI:
 
     @app.get("/health", tags=["system"])
     def health() -> dict[str, Any]:
+        from app.adapters.search_api import SearchAPIAdapter
+
         cfg = get_settings()
         db_info = get_db_diagnostics()
         return {
@@ -1218,6 +1220,8 @@ def create_app() -> FastAPI:
             "hard_daily_ceiling": cfg.hard_daily_ceiling,
             "mail_provider": cfg.mail_provider,
             "llm_provider": cfg.llm_provider,
+            "search_api_configured": SearchAPIAdapter(settings=cfg).is_configured,
+            "sync_supported": True,
             "database": db_info,
         }
 

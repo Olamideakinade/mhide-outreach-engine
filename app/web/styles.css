@@ -1132,6 +1132,122 @@ tr.clickable:hover td {
   gap: 8px;
 }
 
+/* Modern interactive campaign city & niche pill pickers */
+.picker-section {
+  background: rgba(13, 20, 36, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.picker-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+
+.selected-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  background: rgba(91, 140, 255, 0.1);
+  border: 1px solid rgba(91, 140, 255, 0.3);
+}
+
+.sel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(91, 140, 255, 0.24);
+  border: 1px solid rgba(115, 157, 255, 0.55);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sel-chip:hover {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.chip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+  max-height: 235px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.niche-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.pick-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(20, 29, 49, 0.85);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pick-chip:hover {
+  border-color: var(--border-strong);
+  background: rgba(34, 48, 79, 0.95);
+}
+
+.pick-chip.active {
+  background: linear-gradient(135deg, rgba(91, 140, 255, 0.26), rgba(139, 92, 246, 0.2));
+  border-color: rgba(91, 140, 255, 0.72);
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(91, 140, 255, 0.28);
+}
+
+.pick-chip .chip-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.pick-chip.active .chip-sub {
+  color: #c7d9ff;
+}
+
+.camp-footer-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 /* Prevent CSS grid/flex children from blowing out mobile viewport width */
 .layout > *,
 .content-shell > *,
@@ -1289,6 +1405,23 @@ tr.clickable:hover td {
   }
   .form-row {
     grid-template-columns: 1fr;
+  }
+  .chip-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-height: 210px;
+  }
+  .niche-grid {
+    grid-template-columns: 1fr;
+  }
+  .camp-footer-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .camp-footer-bar > div {
+    margin-left: 0 !important;
+  }
+  .camp-footer-bar .btn {
+    width: 100%;
   }
   .btn {
     min-height: 40px;

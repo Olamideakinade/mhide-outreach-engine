@@ -199,6 +199,30 @@ async def run_discovery(
             logger.exception("Fallback Nominatim adapter failed for campaign %s", campaign.id)
             summary.errors.append(f"nominatim: {exc}")
 
+    # Secondary cloud fallback: if OSM sources returned 0 results (e.g. cloud IP rate-limited),
+    # try configured SearchAPIAdapter (Brave / Google CSE) even if not originally listed.
+    if (
+        adapters is None
+        and not raw_batch
+        and not any(a.name == "search_api" for a in active_adapters)
+    ):
+        search_fallback = SearchAPIAdapter()
+        if search_fallback.is_configured:
+            try:
+                found = await search_fallback.discover(
+                    city=campaign.city,
+                    country_code=campaign.country_code,
+                    timezone=campaign.timezone,
+                    niche_key=campaign.niche_key,
+                    bbox=bbox,
+                    limit=fetch_limit,
+                )
+                raw_batch.extend(found)
+                summary.sources_used.append("search_api (fallback)")
+            except Exception as exc:
+                logger.exception("Fallback Search API failed for campaign %s", campaign.id)
+                summary.errors.append(f"search_api: {exc}")
+
     # Sort raw leads so businesses WITH a website or email are processed first
     raw_batch.sort(
         key=lambda r: (

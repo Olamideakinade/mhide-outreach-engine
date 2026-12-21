@@ -9,6 +9,9 @@ const state = {
   drafts: [],
   draftActiveStep: {},
   selectedDraftIds: new Set(),
+  selectedCityKeys: new Set(["us_austin"]),
+  selectedNicheKeys: new Set(["dentist"]),
+  activeCityRegion: "popular",
   leadWhatsappOnly: false,
   overview: null,
   activeJobId: null,
@@ -330,33 +333,133 @@ async function runGlobalSearch(query) {
 }
 
 /* ---------- DATA LOADERS ---------- */
-function renderCityOptions(filterText = "") {
-  const citySel = document.getElementById("camp-city");
-  const selectedValues = new Set(Array.from(citySel.selectedOptions).map((o) => o.value));
-  const needle = (filterText || "").trim().toLowerCase();
-  const byCountry = new Map();
-  for (const c of state.presets.cities) {
-    const hay = `${c.city} ${c.country_name} ${c.country_code} ${c.region} ${c.timezone}`.toLowerCase();
-    if (needle && !hay.includes(needle)) continue;
-    const label = `${c.country_name} (${c.country_code})`;
-    if (!byCountry.has(label)) byCountry.set(label, []);
-    byCountry.get(label).push(c);
+const POPULAR_CITY_KEYS = new Set([
+  "us_austin", "us_new_york", "us_miami", "us_los_angeles", "us_chicago", "us_dallas",
+  "gb_london", "gb_manchester", "gb_edinburgh",
+  "ae_dubai", "ae_abudhabi",
+  "ca_toronto", "ca_vancouver",
+  "au_sydney", "au_melbourne", "au_brisbane",
+  "nl_amsterdam", "de_berlin", "de_munich", "ch_zurich", "ie_dublin", "fr_paris", "sg_singapore", "za_cape_town",
+]);
+
+const EU_CODES = new Set([
+  "NL", "IE", "CH", "DE", "FR", "ES", "IT", "PT", "BE", "AT", "SE", "DK", "NO", "LU",
+  "PL", "CZ", "FI", "GR", "HU", "RO", "TR",
+]);
+const ME_CODES = new Set(["AE", "SA", "QA", "IL"]);
+const CAAU_CODES = new Set(["CA", "AU", "NZ"]);
+
+const NICHE_ICONS = {
+  dentist: "🦷",
+  med_spa: "✨",
+  law_firm: "⚖️",
+  accountant: "📊",
+  roofer_contractor: "🏠",
+  plumber: "🔧",
+  hvac: "❄️",
+  real_estate: "🏢",
+  boutique_hotel: "🏨",
+  salon_spa: "💇",
+  interior_design: "🎨",
+  clinic: "🩺",
+  restaurant: "🍽️",
+  gym_fitness: "💪",
+};
+
+function updateCampaignPickerSummary() {
+  const cCount = state.selectedCityKeys.size;
+  const nCount = state.selectedNicheKeys.size;
+  const total = cCount * nCount;
+  const sumEl = document.getElementById("camp-selection-summary");
+  if (sumEl) sumEl.textContent = `${cCount} cit${cCount === 1 ? "y" : "ies"} · ${nCount} niche${nCount === 1 ? "" : "s"}`;
+  const btn = document.getElementById("btn-create-campaigns");
+  if (btn) btn.textContent = total > 0 ? `+ Create ${total} Campaign${total === 1 ? "" : "s"}` : "+ Create Campaign(s)";
+
+  const selBox = document.getElementById("camp-selected-cities");
+  if (selBox) {
+    if (!cCount) {
+      selBox.style.display = "none";
+      selBox.innerHTML = "";
+    } else {
+      const byKey = new Map(state.presets.cities.map((c) => [c.key, c]));
+      selBox.style.display = "flex";
+      selBox.innerHTML = Array.from(state.selectedCityKeys)
+        .map((k) => {
+          const c = byKey.get(k);
+          if (!c) return "";
+          return `<button type="button" class="sel-chip" onclick="toggleCityKey('${esc(k)}')" title="Click to remove">${esc(c.city)}, ${esc(c.country_code)} <span>×</span></button>`;
+        })
+        .join("");
+    }
   }
-  const sortedCountries = Array.from(byCountry.keys()).sort((a, b) => a.localeCompare(b));
-  if (!sortedCountries.length) {
-    citySel.innerHTML = `<option disabled>No matching countries/cities</option>`;
+}
+
+function toggleCityKey(key) {
+  if (state.selectedCityKeys.has(key)) state.selectedCityKeys.delete(key);
+  else state.selectedCityKeys.add(key);
+  renderCityOptions(document.getElementById("camp-city-filter")?.value || "");
+  updateCampaignPickerSummary();
+}
+
+function toggleNicheKey(key) {
+  if (state.selectedNicheKeys.has(key)) state.selectedNicheKeys.delete(key);
+  else state.selectedNicheKeys.add(key);
+  renderNichePicker();
+  updateCampaignPickerSummary();
+}
+
+function renderCityOptions(filterText = "") {
+  const grid = document.getElementById("camp-city-grid");
+  if (!grid) return;
+  const needle = (filterText || "").trim().toLowerCase();
+  const region = state.activeCityRegion || "popular";
+
+  const filtered = state.presets.cities
+    .filter((c) => {
+      if (needle) {
+        const hay = `${c.city} ${c.country_name} ${c.country_code} ${c.region} ${c.timezone}`.toLowerCase();
+        return hay.includes(needle);
+      }
+      if (region === "popular") return POPULAR_CITY_KEYS.has(c.key);
+      if (region === "US") return c.country_code === "US";
+      if (region === "GB") return c.country_code === "GB";
+      if (region === "EU") return EU_CODES.has(c.country_code);
+      if (region === "ME") return ME_CODES.has(c.country_code);
+      if (region === "CAAU") return CAAU_CODES.has(c.country_code);
+      if (region === "GLOBAL") {
+        return !["US", "GB"].includes(c.country_code) && !EU_CODES.has(c.country_code) && !ME_CODES.has(c.country_code) && !CAAU_CODES.has(c.country_code);
+      }
+      return true;
+    })
+    .sort((a, b) => a.city.localeCompare(b.city));
+
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1;padding:16px;">No matching cities found.</div>`;
     return;
   }
-  citySel.innerHTML = sortedCountries
-    .map((countryLabel) => {
-      const cities = byCountry.get(countryLabel).sort((a, b) => a.city.localeCompare(b.city));
-      const opts = cities
-        .map(
-          (c) =>
-            `<option value="${esc(c.key)}" ${selectedValues.has(c.key) ? "selected" : ""}>${esc(c.city)}${c.region && c.region !== c.city ? `, ${esc(c.region)}` : ""} (${esc(c.timezone)})</option>`
-        )
-        .join("");
-      return `<optgroup label="${esc(countryLabel)} — ${cities.length}">${opts}</optgroup>`;
+
+  grid.innerHTML = filtered
+    .map((c) => {
+      const active = state.selectedCityKeys.has(c.key);
+      return `<button type="button" class="pick-chip ${active ? "active" : ""}" onclick="toggleCityKey('${esc(c.key)}')">
+        <span><strong>${esc(c.city)}</strong><div class="chip-sub">${esc(c.country_name)}</div></span>
+        <span class="chip-sub">${active ? "✓" : esc(c.country_code)}</span>
+      </button>`;
+    })
+    .join("");
+}
+
+function renderNichePicker() {
+  const grid = document.getElementById("camp-niche-grid");
+  if (!grid) return;
+  grid.innerHTML = state.presets.niches
+    .map((n) => {
+      const active = state.selectedNicheKeys.has(n.key);
+      const ico = NICHE_ICONS[n.key] || "◎";
+      return `<button type="button" class="pick-chip ${active ? "active" : ""}" onclick="toggleNicheKey('${esc(n.key)}')">
+        <span>${ico} ${esc(n.label)}</span>
+        <span class="chip-sub">${active ? "✓" : "+"}</span>
+      </button>`;
     })
     .join("");
 }
@@ -365,10 +468,8 @@ async function loadPresets() {
   try {
     state.presets = await api("/presets");
     renderCityOptions("");
-    const nicheSel = document.getElementById("camp-niche");
-    nicheSel.innerHTML = state.presets.niches
-      .map((n) => `<option value="${esc(n.key)}">${esc(n.label)}</option>`)
-      .join("");
+    renderNichePicker();
+    updateCampaignPickerSummary();
   } catch (e) {
     toast(`Failed loading presets: ${e.message}`, "err");
   }
@@ -1429,10 +1530,10 @@ document.getElementById("filter-lead-q").addEventListener("input", () => {
 
 document.getElementById("create-campaign-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const selectedCities = Array.from(document.getElementById("camp-city").selectedOptions).map((o) => o.value);
-  const selectedNiches = Array.from(document.getElementById("camp-niche").selectedOptions).map((o) => o.value);
+  const selectedCities = Array.from(state.selectedCityKeys);
+  const selectedNiches = Array.from(state.selectedNicheKeys);
   if (!selectedCities.length || !selectedNiches.length) {
-    toast("Select at least one city and one niche.", "err");
+    toast("Tap at least one city and one niche first.", "err");
     return;
   }
   const dailyCap = Number(document.getElementById("camp-cap").value) || 15;
@@ -1461,6 +1562,32 @@ document.getElementById("create-campaign-form").addEventListener("submit", async
     toast(`Create failed: ${err.message}`, "err");
   }
 });
+
+document.querySelectorAll("#camp-region-pills button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#camp-region-pills button").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.activeCityRegion = btn.dataset.region;
+    document.getElementById("camp-city-filter").value = "";
+    renderCityOptions("");
+  });
+});
+const btnClearCities = document.getElementById("btn-clear-cities");
+if (btnClearCities) {
+  btnClearCities.addEventListener("click", () => {
+    state.selectedCityKeys.clear();
+    renderCityOptions(document.getElementById("camp-city-filter")?.value || "");
+    updateCampaignPickerSummary();
+  });
+}
+const btnClearNiches = document.getElementById("btn-clear-niches");
+if (btnClearNiches) {
+  btnClearNiches.addEventListener("click", () => {
+    state.selectedNicheKeys.clear();
+    renderNichePicker();
+    updateCampaignPickerSummary();
+  });
+}
 
 document.getElementById("btn-refresh-campaigns").addEventListener("click", loadCampaigns);
 document.getElementById("btn-refresh-leads").addEventListener("click", loadLeads);
