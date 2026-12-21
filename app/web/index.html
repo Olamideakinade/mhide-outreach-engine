@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#070b14" />
+  <title>Mhide Client Acquisition Engine</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261221w" />
+</head>
+<body>
+  <!-- SVG gradient definition for radial progress ring -->
+  <svg width="0" height="0" style="position:absolute;">
+    <defs>
+      <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#5b8cff" />
+        <stop offset="100%" stop-color="#a855f7" />
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">M</div>
+        <div>
+          <div class="brand-title">Mhide Outreach</div>
+          <div class="brand-sub">Autonomous Client Engine</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="sidebar-nav">
+        <button data-view="overview" class="active">
+          <span class="nav-left"><span class="nav-ico">◈</span><span>Overview</span></span>
+        </button>
+        <button data-view="campaigns">
+          <span class="nav-left"><span class="nav-ico">◎</span><span>Campaigns</span></span>
+          <span class="nav-count" id="nav-campaigns-count">0</span>
+        </button>
+        <button data-view="leads">
+          <span class="nav-left"><span class="nav-ico">☰</span><span>Leads Explorer</span></span>
+          <span class="nav-count" id="nav-leads-count">0</span>
+        </button>
+        <button data-view="drafts">
+          <span class="nav-left"><span class="nav-ico">✎</span><span>Approval Queue</span></span>
+          <span class="nav-count" id="nav-drafts-count">0</span>
+        </button>
+        <button data-view="inbox">
+          <span class="nav-left"><span class="nav-ico">✉</span><span>Inbox &amp; Replies</span></span>
+          <span class="nav-count" id="nav-inbox-count">0</span>
+        </button>
+        <button data-view="settings">
+          <span class="nav-left"><span class="nav-ico">⚙</span><span>Settings &amp; Safety</span></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div style="display:flex;align-items:center;gap:7px;margin-bottom:5px;">
+          <span class="pulse-dot" id="sidebar-pulse"></span>
+          <span class="muted" style="font-size:11px;font-weight:600;">ACTIVE INBOX</span>
+        </div>
+        <div class="mono" id="sidebar-sender" style="word-break:break-all;">loading…</div>
+        <div style="margin-top:9px;display:flex;gap:6px;flex-wrap:wrap;" id="sidebar-badges"></div>
+      </div>
+    </aside>
+
+    <div class="content-shell">
+      <!-- STICKY GLOBAL SEARCH HEADER -->
+      <header class="global-bar">
+        <div class="search-wrap">
+          <span class="search-ico">⌕</span>
+          <input id="global-search-input" type="search" placeholder="Search brands, emails, cities, domains, phones, replies…" autocomplete="off" />
+          <span class="search-kbd">⌘K</span>
+          <div class="search-results" id="global-search-results"></div>
+        </div>
+        <div class="bar-meta">
+          <span class="badge info" id="bar-autopilot-badge">Autopilot OFF</span>
+          <button class="btn btn-sm" id="btn-bar-refresh" title="Refresh active view">↻ Refresh</button>
+        </div>
+      </header>
+
+      <main class="main">
+        <!-- OVERVIEW -->
+        <section id="view-overview" class="view active">
+          <div class="topbar">
+            <div>
+              <h1>Overview</h1>
+              <div class="topbar-sub">International website client discovery, auditing, verification &amp; outreach command center.</div>
+            </div>
+            <div class="topbar-actions">
+              <button class="btn" id="btn-poll-inbox">Poll Inbox</button>
+              <button class="btn" id="btn-run-tick">Run Scheduler Tick</button>
+              <button class="btn btn-danger" id="btn-toggle-pause">Pause All</button>
+            </div>
+          </div>
+
+          <div id="overview-banner" class="banner ok" style="display:none;"></div>
+
+          <div class="grid-2">
+            <div class="card" style="margin-bottom:0;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <div class="stat-label" style="margin:0;">Daily Send Meter (Safe Warm-Up Ramp)</div>
+                  <div style="font-size:22px;font-weight:750;margin-top:2px;" id="meter-text">0 / 15 sent today</div>
+                </div>
+                <span class="badge ok" id="warmup-stage-badge">Week 1–2</span>
+              </div>
+              <div class="progress"><div class="progress-fill" id="meter-bar" style="width:0%"></div></div>
+              <div class="muted" style="font-size:12px;" id="meter-sub">Bounce rate: 0.0% · Ceiling: 30/day (@gmail.com)</div>
+              <div class="muted" style="font-size:12px;margin-top:6px;" id="warmup-tip"></div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="autopilot-box">
+                <div>
+                  <div class="stat-label" style="margin:0;display:flex;align-items:center;gap:7px;">
+                    <span class="pulse-dot off" id="ap-pulse"></span>
+                    Autonomous Autopilot
+                  </div>
+                  <div style="font-size:16px;font-weight:700;margin-top:3px;" id="ap-headline">Standby (Manual Mode)</div>
+                  <div class="muted" style="font-size:12px;margin-top:3px;" id="ap-sub">Polls replies, replenishes low campaigns &amp; dispatches paced timezone emails automatically.</div>
+                </div>
+                <label class="switch" title="Enable/Disable Autopilot">
+                  <input type="checkbox" id="ap-toggle" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px;">
+                <select id="ap-interval" style="width:auto;min-width:125px;">
+                  <option value="5">Every 5 min</option>
+                  <option value="10" selected>Every 10 min</option>
+                  <option value="15">Every 15 min</option>
+                  <option value="30">Every 30 min</option>
+                  <option value="60">Every 60 min</option>
+                </select>
+                <button class="btn btn-primary btn-sm" id="btn-ap-run-now">Run Autonomous Cycle Now</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-4" id="funnel-cards"></div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>Recent Activity</h2>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Event</th><th>Detail</th><th>Time (UTC)</th></tr>
+                  </thead>
+                  <tbody id="recent-logs-body">
+                    <tr><td colspan="3" class="empty">No activity yet. Create a campaign to start discovering clients.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <h2>Recent Background Jobs</h2>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Job</th><th>Progress</th><th>Status</th></tr>
+                  </thead>
+                  <tbody id="recent-jobs-body">
+                    <tr><td colspan="3" class="empty">No background jobs run yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- CAMPAIGNS -->
+        <section id="view-campaigns" class="view">
+          <div class="topbar">
+            <div>
+              <h1>Campaigns</h1>
+              <div class="topbar-sub">Target high-ticket international cities &amp; niches — zero Apollo, zero CSV uploads.</div>
+            </div>
+            <div class="topbar-actions">
+              <button class="btn" id="btn-refresh-campaigns">Refresh</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>New International Campaign(s)</h2>
+            <form id="create-campaign-form">
+              <div class="form-row">
+                <label class="field">
+                  Target Country &amp; City (Hold ⌘/Ctrl for multiple)
+                  <input id="camp-city-filter" type="search" placeholder="Filter by country or city (e.g. UK, UAE, Germany, South Africa…)" style="margin-bottom:6px;" />
+                  <select id="camp-city" multiple size="5" required></select>
+                </label>
+                <label class="field">
+                  High-Ticket Niche (Hold ⌘/Ctrl to select multiple)
+                  <select id="camp-niche" multiple size="6" required></select>
+                </label>
+                <label class="field">
+                  Daily Cap (clamped safely)
+                  <input id="camp-cap" type="number" min="1" max="50" value="15" />
+                </label>
+                <label class="field">
+                  Review Mode
+                  <select id="camp-review">
+                    <option value="true" selected>ON (approve before send)</option>
+                    <option value="false">OFF (auto-queue approved)</option>
+                  </select>
+                </label>
+                <div>
+                  <button type="submit" class="btn btn-primary" style="width:100%;">+ Create Campaign(s)</button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Active Campaigns</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Campaign</th>
+                    <th>Market &amp; TZ</th>
+                    <th>Leads</th>
+                    <th>Cap / Mode</th>
+                    <th>Pipeline Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="campaigns-body">
+                  <tr><td colspan="5" class="empty">No campaigns yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- LEADS EXPLORER -->
+        <section id="view-leads" class="view">
+          <div class="topbar">
+            <div>
+              <h1>Leads Explorer</h1>
+              <div class="topbar-sub">Inspect audit scores, verified emails, edit contacts, or copy ready-to-send IG/WhatsApp DM scripts.</div>
+            </div>
+            <div class="topbar-actions">
+              <a class="btn" href="/export/leads.csv">Export CSV Backup</a>
+              <button class="btn" id="btn-refresh-leads">Refresh</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="pill-tabs" id="lead-quick-pills">
+              <button data-preset="all" class="active">All Leads</button>
+              <button data-preset="hot">Hot (75–100)</button>
+              <button data-preset="warm">Warm (45–74)</button>
+              <button data-preset="has_email">Has Email</button>
+              <button data-preset="whatsapp">💬 WhatsApp Verified</button>
+              <button data-preset="call_dm">📸 WhatsApp / IG DM</button>
+              <button data-preset="replied">Replied</button>
+              <button data-preset="won">Won Deals</button>
+            </div>
+
+            <div class="filter-bar">
+              <input id="filter-lead-q" type="search" placeholder="Filter by brand, city, domain, email…" style="min-width:240px;flex:1;" />
+              <select id="filter-lead-campaign"><option value="">All Campaigns</option></select>
+              <select id="filter-lead-bucket">
+                <option value="">All Buckets</option>
+                <option value="hot">Hot (75–100)</option>
+                <option value="warm">Warm (45–74)</option>
+                <option value="skip">Skipped (&lt;45)</option>
+                <option value="unscored">Unscored</option>
+              </select>
+              <select id="filter-lead-status">
+                <option value="">All Statuses</option>
+                <option value="qualified">Qualified</option>
+                <option value="warm">Warm</option>
+                <option value="no_email">No Email (Call/DM)</option>
+                <option value="queued">Queued</option>
+                <option value="sent">Sent</option>
+                <option value="replied">Replied</option>
+                <option value="won">Won</option>
+                <option value="bounced">Bounced</option>
+                <option value="skipped">Skipped</option>
+              </select>
+              <select id="filter-lead-email">
+                <option value="">Email: Any</option>
+                <option value="true">Has Email</option>
+                <option value="false">No Email (Call/DM)</option>
+              </select>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Business</th>
+                    <th>City</th>
+                    <th>Score &amp; Situation</th>
+                    <th>Website</th>
+                    <th>Primary Email</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="leads-body">
+                  <tr><td colspan="6" class="empty">No leads found yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- APPROVAL QUEUE -->
+        <section id="view-drafts" class="view">
+          <div class="topbar">
+            <div>
+              <h1>Approval Queue</h1>
+              <div class="topbar-sub">Color-coded by status &amp; situation. Approve, edit, or click <strong>Send Now</strong> directly on any sequence.</div>
+            </div>
+            <div class="topbar-actions">
+              <button class="btn btn-ok btn-sm" id="btn-approve-all-drafts" title="Approve all clean drafts that pass lint and have no risk warnings">✓ Approve All Clean Drafts</button>
+              <button class="btn btn-sm" id="btn-refresh-drafts">↻ Refresh</button>
+            </div>
+          </div>
+
+          <div class="card" style="padding:14px 16px;">
+            <div class="pill-tabs" id="draft-state-pills" style="margin-bottom:10px;">
+              <button data-state="all_open" class="active">All Open <span class="tab-cnt" id="cnt-all_open">0</span></button>
+              <button data-state="draft">🟡 Drafts (Review) <span class="tab-cnt" id="cnt-draft">0</span></button>
+              <button data-state="approved">🟢 Approved (Ready) <span class="tab-cnt" id="cnt-approved">0</span></button>
+              <button data-state="active">🔵 Active / Sent <span class="tab-cnt" id="cnt-active">0</span></button>
+              <button data-state="replied">🟣 Replied <span class="tab-cnt" id="cnt-replied">0</span></button>
+              <button data-state="stopped">⚪ Stopped / Discarded <span class="tab-cnt" id="cnt-stopped">0</span></button>
+            </div>
+            <div class="filter-bar" style="margin-bottom:10px;">
+              <input id="filter-draft-q" type="search" placeholder="Filter queue by business name, city, email, or situation…" style="flex:1;min-width:220px;" />
+              <select id="filter-draft-situation" style="width:auto;">
+                <option value="">All Situations</option>
+                <option value="no_website">No Website</option>
+                <option value="social_only">Social Only</option>
+                <option value="http_insecure">Not Secure (HTTP)</option>
+                <option value="outdated">Outdated Site</option>
+                <option value="broken_parked">Broken / Parked</option>
+                <option value="slow_mobile">Mobile / Speed</option>
+                <option value="existing_site">Existing Site</option>
+              </select>
+              <input type="hidden" id="filter-draft-state" value="all_open" />
+            </div>
+            <div class="bulk-bar" id="draft-bulk-bar">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:600;">
+                <input type="checkbox" class="checkbox" id="draft-select-all" />
+                <span>Select All Visible</span>
+              </label>
+              <span class="badge info" id="draft-selected-count">0 selected</span>
+              <button class="btn btn-sm" id="btn-select-flagged" type="button">Select Flagged / Skip</button>
+              <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-ok btn-sm" id="btn-bulk-approve" type="button" disabled>✓ Approve Selected</button>
+                <button class="btn btn-danger btn-sm" id="btn-bulk-delete" type="button" disabled>🗑 Delete Selected</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="drafts-container"></div>
+        </section>
+
+        <!-- INBOX & REPLIES -->
+        <section id="view-inbox" class="view">
+          <div class="topbar">
+            <div>
+              <h1>Inbox &amp; Replies</h1>
+              <div class="topbar-sub">Follow-ups stop instantly on reply, unsubscribe, or bounce — with ready-to-copy reply suggestions.</div>
+            </div>
+            <div class="topbar-actions">
+              <select id="filter-inbox-sentiment" style="width:auto;">
+                <option value="">All Sentiments</option>
+                <option value="positive">Positive</option>
+                <option value="question">Question</option>
+                <option value="not_interested">Not Interested</option>
+                <option value="unsubscribe">Unsubscribe</option>
+                <option value="ooo">Out of Office</option>
+              </select>
+              <button class="btn btn-primary" id="btn-inbox-poll-now">Poll Mailbox Now</button>
+            </div>
+          </div>
+
+          <div id="inbox-container"></div>
+        </section>
+
+        <!-- SETTINGS & SAFETY -->
+        <section id="view-settings" class="view">
+          <div class="topbar">
+            <div>
+              <h1>Settings &amp; Safety</h1>
+              <div class="topbar-sub">Guardrails protecting <span class="mono" id="settings-sender-head">mhide.dev@gmail.com</span> until you upgrade to a custom domain.</div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>Runtime Safety Controls</h2>
+              <div class="toggle-line">
+                <div>
+                  <strong>DRY_RUN Mode</strong>
+                  <div class="muted" style="font-size:12px;">Simulates sends locally — no real emails leave Gmail.</div>
+                </div>
+                <input type="checkbox" class="checkbox" id="set-dry-run" />
+              </div>
+              <div class="toggle-line">
+                <div>
+                  <strong>Review Mode</strong>
+                  <div class="muted" style="font-size:12px;">Require manual approval before new drafts queue to send.</div>
+                </div>
+                <input type="checkbox" class="checkbox" id="set-review-mode" />
+              </div>
+              <div class="toggle-line">
+                <div>
+                  <strong>Global Pause</strong>
+                  <div class="muted" style="font-size:12px;">Immediately halt all outbound sends across campaigns.</div>
+                </div>
+                <input type="checkbox" class="checkbox" id="set-global-pause" />
+              </div>
+              <div class="toggle-line">
+                <div>
+                  <strong>Daily Send Cap</strong>
+                  <div class="muted" style="font-size:12px;" id="set-cap-hint">Clamped safely for your inbox type.</div>
+                </div>
+                <input type="number" id="set-daily-cap" min="1" max="50" style="width:90px;" />
+              </div>
+              <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary" id="btn-save-settings">Save Controls</button>
+                <button class="btn btn-ok" id="btn-reset-cb" style="display:none;">Reset Circuit Breaker</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Connect Your Gmail (4 Quick Steps)</h2>
+              <ol class="reasons-list" style="margin:0 0 12px;color:var(--muted);line-height:1.65;">
+                <li>Turn on <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">Google 2-Step Verification</a> on <span class="mono">mhide.dev@gmail.com</span>.</li>
+                <li>Open <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">Google App Passwords</a>, name it <strong>Mhide Outreach</strong>, and copy the 16-character code.</li>
+                <li>Paste it below and click <strong>Connect &amp; Verify Gmail</strong> (stored only in your local private <span class="mono">.env</span>).</li>
+                <li>Click <strong>Send Test Email to Self</strong>, review drafts, then turn <strong>DRY_RUN</strong> off when ready!</li>
+              </ol>
+              <form id="mail-creds-form" style="display:grid;gap:9px;margin-bottom:12px;">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;">
+                  <label class="field">Sender Email<input id="mc-email" type="email" value="mhide.dev@gmail.com" required /></label>
+                  <label class="field">Your Name<input id="mc-name" value="Mhide" required /></label>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;">
+                  <label class="field">Title / Role<input id="mc-title" value="Web Developer" /></label>
+                  <label class="field">Portfolio URL (optional)<input id="mc-portfolio" placeholder="https://…" /></label>
+                </div>
+                <label class="field">
+                  16-Character Google App Password (spaces ignored automatically)
+                  <input id="mc-password" type="password" placeholder="xxxx xxxx xxxx xxxx" autocomplete="new-password" required />
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="submit" class="btn btn-primary btn-sm">Connect &amp; Verify Gmail</button>
+                  <button type="button" class="btn btn-sm" id="btn-test-conn">Test SMTP &amp; IMAP</button>
+                  <button type="button" class="btn btn-sm" id="btn-send-test">Send Test Email to Self</button>
+                </div>
+              </form>
+              <pre id="diag-output" class="mono" style="background:rgba(20,29,49,0.92);padding:11px;border-radius:9px;border:1px solid var(--border);margin:0;white-space:pre-wrap;min-height:64px;">Ready. Paste your App Password above to connect Gmail.</pre>
+              <span id="diag-sender" style="display:none;"></span>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2>Google AI (Gemini) Human Copywriter</h2>
+              <p class="muted" style="margin-top:0;font-size:12.5px;">
+                Connect your Google AI Studio API key so Gemini reads each business's real website audit and writes 100% bespoke, non-template human emails.
+                Get your key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.
+              </p>
+              <form id="llm-config-form" style="display:grid;gap:9px;margin-bottom:10px;">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;">
+                  <label class="field">Copywriter Engine
+                    <select id="llm-provider">
+                      <option value="gemini">Google Gemini (Recommended)</option>
+                      <option value="template">Built-in Template (Offline Free)</option>
+                      <option value="openai">OpenAI</option>
+                    </select>
+                  </label>
+                  <label class="field">Model
+                    <select id="llm-model">
+                      <option value="gemini-3-flash-preview">gemini-3-flash-preview (Fast &amp; Sharp)</option>
+                      <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Highest Quality)</option>
+                      <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Ultra-Fast)</option>
+                      <option value="gemini-flash-latest">gemini-flash-latest</option>
+                      <option value="gpt-4o-mini">gpt-4o-mini (OpenAI)</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field">API Key (stored privately in local <span class="mono">.env</span>)
+                  <input id="llm-api-key" type="password" placeholder="AIza…" autocomplete="new-password" />
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="submit" class="btn btn-primary btn-sm">Connect &amp; Verify Gemini</button>
+                  <button type="button" class="btn btn-ok btn-sm" id="btn-regen-all-gemini">✨ Rewrite Open Drafts with Gemini</button>
+                </div>
+              </form>
+              <pre id="llm-status-out" class="mono" style="background:rgba(20,29,49,0.92);padding:10px;border-radius:9px;border:1px solid var(--border);margin:0;white-space:pre-wrap;min-height:44px;">Ready. Paste your Google AI Studio API key above.</pre>
+            </div>
+
+            <div class="card">
+              <h2>Google Maps / Places Review Signals</h2>
+              <p class="muted" style="margin-top:0;font-size:12.5px;">
+                Pulls Google star ratings &amp; review counts to spot proven high-revenue businesses (<strong>4.0★+ &amp; 25–100+ reviews</strong> with weak/missing sites get a <strong>+10 to +15</strong> score boost).
+                Works with a <a href="https://console.cloud.google.com/apis/library/places-backend.googleapis.com" target="_blank" rel="noopener">Google Places API (New)</a> key, or falls back automatically to Brave Search snippets!
+              </p>
+              <form id="places-config-form" style="display:grid;gap:9px;margin-bottom:10px;">
+                <label class="field">Google Places API Key (optional — leave blank to use Brave fallback)
+                  <input id="places-api-key" type="password" placeholder="AIza…" autocomplete="new-password" />
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="submit" class="btn btn-primary btn-sm">Save &amp; Test Places API</button>
+                </div>
+              </form>
+              <pre id="places-status-out" class="mono" style="background:rgba(20,29,49,0.92);padding:10px;border-radius:9px;border:1px solid var(--border);margin:0;white-space:pre-wrap;min-height:44px;">Optional: connect a Google Places API key or use your Brave Search key.</pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Automatic Web Search Enrichment (Optional — Supercharges No-Email Leads)</h2>
+            <p class="muted" style="margin-top:0;font-size:12.5px;">
+              Free zero-key enrichment (OpenStreetMap + Clearbit domain suggest + website crawl + IG/FB extractor) runs automatically.
+              To automatically run web searches for every <span class="badge warn">Call / DM</span> lead and pull public emails directly from search snippets, connect a free-tier
+              <a href="https://api.search.brave.com/app/dashboard" target="_blank" rel="noopener">Brave Search API</a> key below.
+            </p>
+            <form id="search-api-form" class="form-row">
+              <label class="field">Provider
+                <select id="sa-provider">
+                  <option value="none">Disabled (free OSM + Clearbit only)</option>
+                  <option value="brave">Brave Search API (recommended)</option>
+                  <option value="google_cse">Google Custom Search JSON API</option>
+                </select>
+              </label>
+              <label class="field">API Key<input id="sa-key" type="password" placeholder="Paste API key…" /></label>
+              <label class="field">Search Engine ID (Google only)<input id="sa-cx" placeholder="Optional cx ID" /></label>
+              <div><button type="submit" class="btn btn-primary" style="width:100%;">Save Search Key</button></div>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Global Suppression List (Do Not Contact)</h2>
+            <form id="suppression-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+              <input id="sup-value" placeholder="email@domain.com or domain.com" style="flex:1;min-width:220px;" required />
+              <select id="sup-type" style="width:130px;">
+                <option value="email">Email</option>
+                <option value="domain">Domain</option>
+              </select>
+              <button type="submit" class="btn btn-danger">Block &amp; Suppress</button>
+            </form>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Value</th><th>Type</th><th>Reason</th><th>Added</th></tr></thead>
+                <tbody id="suppression-body">
+                  <tr><td colspan="4" class="empty">Suppression list is empty.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- LEAD AUDIT DRAWER -->
+  <div class="drawer-backdrop" id="lead-drawer-backdrop">
+    <div class="drawer">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <h2 style="margin:0;font-size:18px;" id="drawer-title">Lead Detail</h2>
+        <button class="btn btn-sm" id="btn-close-drawer">Close</button>
+      </div>
+      <div id="drawer-content"></div>
+    </div>
+  </div>
+
+  <!-- FULL-SCREEN LIVE LOADING PERCENTAGE OVERLAY -->
+  <div class="loader-overlay open" id="loader-overlay" role="dialog" aria-live="polite">
+    <div class="loader-card">
+      <div class="ring-wrap">
+        <svg class="ring-svg" viewBox="0 0 152 152">
+          <circle class="ring-bg" cx="76" cy="76" r="65" />
+          <circle class="ring-fg" id="loader-ring-fg" cx="76" cy="76" r="65" />
+        </svg>
+        <div class="ring-center">
+          <div class="ring-pct" id="loader-pct">0%</div>
+          <div class="ring-elapsed" id="loader-elapsed">0.0s</div>
+        </div>
+      </div>
+      <h2 class="loader-title" id="loader-title">Starting Mhide Outreach…</h2>
+      <div class="loader-stage" id="loader-stage">Initializing dashboard</div>
+      <div class="loader-detail" id="loader-detail">Connecting to local engine &amp; loading presets</div>
+      <div class="stage-pills" id="loader-stages"></div>
+      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+        <button class="btn btn-sm" id="btn-loader-minimize" style="display:none;">Minimize &amp; Keep Browsing</button>
+        <button class="btn btn-primary btn-sm" id="btn-loader-close" style="display:none;">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MINIMIZED FLOATING JOB PILL -->
+  <div class="job-pill" id="job-pill" title="Click to expand progress">
+    <span class="pulse-dot" id="job-pill-dot"></span>
+    <span id="job-pill-label" style="font-size:12.5px;font-weight:600;">Working…</span>
+    <div class="job-pill-bar"><div class="job-pill-fill" id="job-pill-fill" style="width:0%"></div></div>
+    <span class="mono" id="job-pill-pct" style="font-weight:700;">0%</span>
+  </div>
+
+  <div class="toast-container" id="toasts"></div>
+
+  <script src="/static/app.js?v=20261221w"></script>
+</body>
+</html>

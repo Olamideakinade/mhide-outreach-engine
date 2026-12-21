@@ -1,0 +1,137 @@
+"""Database engine, SQLite WAL configuration, session management, and init helper."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from typing import Any
+
+from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from app.config import Settings, get_settings
+
+
+class Base(DeclarativeBase):
+    """Shared SQLAlchemy declarative base for all ORM models."""
+
+
+def _is_sqlite_url(database_url: str) -> bool:
+    return database_url.startswith("sqlite")
+
+
+def _ensure_sqlite_parent_dir(database_url: str) -> None:
+    prefix = "sqlite:///"
+    if not database_url.startswith(prefix):
+        return
+    raw_path = database_url[len(prefix) :]
+    if not raw_path or raw_path == ":memory:" or raw_path.startswith("file::memory:"):
+        return
+    from pathlib import Path
+
+    Path(raw_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+
+
+def create_db_engine(database_url: str | None = None) -> Engine:
+    """Create a configured SQLAlchemy engine with SQLite WAL & FK enforcement."""
+    url = database_url or get_settings().database_url
+    connect_args: dict[str, Any] = {}
+    if _is_sqlite_url(url):
+        _ensure_sqlite_parent_dir(url)
+        connect_args["check_same_thread"] = False
+
+    engine = create_engine(url, connect_args=connect_args, future=True)
+
+    if _is_sqlite_url(url):
+        @event.listens_for(engine, "connect")
+        def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            # WAL is ignored/unsupported for :memory: databases; keep safe.
+            if ":memory:" not in url:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.close()
+
+    return engine
+
+
+engine: Engine = create_db_engine()
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+    expire_on_commit=False,
+    class_=Session,
+)
+
+
+def seed_default_settings(session: Session, settings: Settings | None = None) -> None:
+    """Insert initial non-secret application settings if not already present."""
+    from app.models import AppSetting
+
+    cfg = settings or get_settings()
+    defaults: dict[str, Any] = {
+        "dry_run": cfg.dry_run,
+        "review_mode": cfg.review_mode,
+        "daily_cap": cfg.effective_daily_cap(),
+        "global_pause": False,
+        "circuit_breaker_tripped": False,
+        "circuit_breaker_reason": "",
+        "sender_email": cfg.sender_email,
+        "sender_name": cfg.sender_name,
+        "sender_title": cfg.sender_title,
+        "sender_portfolio_url": cfg.sender_portfolio_url,
+        "llm_provider": cfg.llm_provider,
+    }
+    for key, value in defaults.items():
+        existing = session.get(AppSetting, key)
+        if existing is None:
+            session.add(AppSetting(key=key, value_json=value))
+    session.commit()
+
+
+def init_db(target_engine: Engine | None = None, settings: Settings | None = None) -> None:
+    """Create all schema tables and seed default settings."""
+    # Import models so SQLAlchemy registers every table on Base.metadata.
+    import app.models  # noqa: F401
+
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+    with sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)() as db:
+        seed_default_settings(db, settings=settings)
+
+
+def get_db_diagnostics(target_engine: Engine | None = None) -> dict[str, Any]:
+    """Return lightweight database health info and table row counts."""
+    import app.models  # noqa: F401
+
+    eng = target_engine or engine
+    dialect = eng.dialect.name
+    journal_mode: str | None = None
+    foreign_keys: bool | None = None
+    table_counts: dict[str, int] = {}
+
+    with eng.connect() as conn:
+        if dialect == "sqlite":
+            journal_mode = str(conn.execute(text("PRAGMA journal_mode")).scalar() or "")
+            foreign_keys = bool(conn.execute(text("PRAGMA foreign_keys")).scalar())
+        for table_name in sorted(Base.metadata.tables.keys()):
+            count = conn.execute(text(f'SELECT COUNT(*) FROM "{table_name}"')).scalar()
+            table_counts[table_name] = int(count or 0)
+
+    return {
+        "dialect": dialect,
+        "journal_mode": journal_mode,
+        "foreign_keys": foreign_keys,
+        "table_counts": table_counts,
+    }
+
+
+def get_db() -> Generator[Session, None, None]:
+    """FastAPI dependency providing a scoped SQLAlchemy session."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

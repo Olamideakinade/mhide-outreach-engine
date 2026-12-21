@@ -1,0 +1,976 @@
+"""Website qualification scanner, PageSpeed Insights client, and Need Scorer (0-100)."""
+
+from __future__ import annotations
+
+import logging
+import re
+import ssl
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+from bs4 import BeautifulSoup
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models import Campaign, Lead, WebsiteAudit
+from app.services.normalization import extract_root_domain, is_social_or_linkbio_domain
+
+logger = logging.getLogger(__name__)
+
+PAGESPEED_API_URL = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
+
+# Major corporate chains / franchises unlikely to hire an independent web freelancer.
+CORPORATE_CHAIN_DOMAINS: set[str] = {
+    "marriott.com",
+    "hilton.com",
+    "ihg.com",
+    "hyatt.com",
+    "accor.com",
+    "all.accor.com",
+    "choicehotels.com",
+    "wyndhamhotels.com",
+    "radissonhotels.com",
+    "radissonblu-edwardian.com",
+    "bestwestern.com",
+    "fourseasons.com",
+    "ritzcarlton.com",
+    "premierinn.com",
+    "travelodge.co.uk",
+    "holidayinn.com",
+    "ibis.com",
+    "novotel.com",
+    "airbnb.com",
+    "booking.com",
+    "expedia.com",
+    "mcdonalds.com",
+    "starbucks.com",
+    "subway.com",
+    "kfc.com",
+    "dominos.com",
+    "pizzahut.com",
+    "burgerking.com",
+    "chipotle.com",
+    "aspendental.com",
+    "heartland.com",
+    "bupa.co.uk",
+    "mydentist.co.uk",
+    "specsavers.co.uk",
+    "boots.com",
+    "cvs.com",
+    "walgreens.com",
+    "walmart.com",
+    "target.com",
+    "costco.com",
+    "homedepot.com",
+    "lowes.com",
+    "remax.com",
+    "century21.com",
+    "kw.com",
+    "coldwellbanker.com",
+    "savills.co.uk",
+    "rightmove.co.uk",
+    "knightfrank.co.uk",
+    "lafitness.com",
+    "planetfitness.com",
+    "equinox.com",
+    "goldsgym.com",
+    "anytimefitness.com",
+    "24hourfitness.com",
+    "crunch.com",
+    "orangetheory.com",
+    "affordabledentures.com",
+    "sallybeauty.com",
+    "clubpilates.com",
+    "purebarre.com",
+    "f45training.com",
+    "barrys.com",
+    "snapfitness.com",
+    "europeanwaxcenter.com",
+    "massageenvy.com",
+    "handandstone.com",
+    "supercuts.com",
+    "greatclips.com",
+    "sportclips.com",
+    "hrblock.com",
+    "jacksonhewitt.com",
+    "libertytax.com",
+    "deloitte.com",
+    "pwc.com",
+    "ey.com",
+    "kpmg.com",
+    "grantthornton.com",
+    "bdo.com",
+    "soulcycle.com",
+    "corepoweryoga.com",
+    "solidcore.co",
+    "stretchlab.com",
+    "drybarshops.com",
+    "pacificdentalservices.com",
+    "westerndental.com",
+    "gentledental.com",
+}
+
+_SOCIAL_LINK_RE = re.compile(
+    r"https?://(?:www\.)?(?:instagram\.com|facebook\.com)/(?!sharer|intent|dialog|plugins|share)[A-Za-z0-9._\-]{2,60}/?",
+    re.IGNORECASE,
+)
+
+_CORPORATE_CHAIN_NAME_RE = re.compile(
+    r"\b(?:marriott|hilton|holiday inn|hampton inn|courtyard by|sheraton|westin|"
+    r"hyatt|ibis|novotel|mercure|sofitel|best western|premier inn|travelodge|"
+    r"radisson|ramada|la quinta|motel 6|days inn|super 8|comfort inn|quality inn|"
+    r"oyo|intercontinental|crowne plaza|doubletree|embassy suites|ritz[- ]carlton|"
+    r"four seasons|mcdonald'?s|starbucks|subway|burger king|kfc|domino'?s|"
+    r"pizza hut|aspen dental|bupa|specsavers|walmart|cvs|walgreens|hostel|"
+    r"la fitness|planet fitness|anytime fitness|gold'?s gym|equinox|orangetheory|"
+    r"club pilates|pure barre|f45|snap fitness|massage envy|hand & stone|"
+    r"european wax center|supercuts|great clips|sport clips|brident|affordable dentures|"
+    r"h&r block|jackson hewitt|liberty tax|deloitte|kpmg|pricewaterhouse|ernst & young|"
+    r"soulcycle|corepower yoga|solidcore|stretchlab|drybar|burn boot camp|9round|"
+    r"western dental|gentle dental|pacific dental)\b",
+    re.IGNORECASE,
+)
+
+_GENERIC_FACILITY_NAME_RE = re.compile(
+    r"^(?:office|gym|fitness|clinic|dental|dentist|salon|spa|hotel|restaurant|studio|"
+    r"barber|plumber|roofer|lawyer|accountant|tax|beauty|massage|pilates|yoga|"
+    r"office\s*/\s*gym|gym\s*/\s*office|fitness\s*(?:center|centre|room)|"
+    r"resident\s*gym|apartment\s*gym|hotel\s*gym|clubhouse|reception|lobby|"
+    r"private\s*office|leasing\s*office|management\s*office|business\s*center)$",
+    re.IGNORECASE,
+)
+
+# Standard 2-letter country-code TLDs that strongly imply a specific country.
+_STRICT_CCTLDS: dict[str, str] = {
+    "uk": "GB",
+    "gb": "GB",
+    "ca": "CA",
+    "au": "AU",
+    "nz": "NZ",
+    "de": "DE",
+    "fr": "FR",
+    "es": "ES",
+    "it": "IT",
+    "nl": "NL",
+    "be": "BE",
+    "at": "AT",
+    "ch": "CH",
+    "se": "SE",
+    "dk": "DK",
+    "no": "NO",
+    "fi": "FI",
+    "ie": "IE",
+    "pt": "PT",
+    "pl": "PL",
+    "cz": "CZ",
+    "hu": "HU",
+    "ro": "RO",
+    "gr": "GR",
+    "lt": "LT",
+    "lv": "LV",
+    "ee": "EE",
+    "lu": "LU",
+    "tr": "TR",
+    "ru": "RU",
+    "ua": "UA",
+    "br": "BR",
+    "mx": "MX",
+    "ar": "AR",
+    "cl": "CL",
+    "za": "ZA",
+    "ng": "NG",
+    "ke": "KE",
+    "gh": "GH",
+    "eg": "EG",
+    "ma": "MA",
+    "ae": "AE",
+    "sa": "SA",
+    "qa": "QA",
+    "il": "IL",
+    "in": "IN",
+    "sg": "SG",
+    "hk": "HK",
+    "jp": "JP",
+    "kr": "KR",
+    "my": "MY",
+    "th": "TH",
+    "ph": "PH",
+    "id": "ID",
+    "cn": "CN",
+    "tw": "TW",
+    "vn": "VN",
+}
+
+_FREE_WEBMAIL_SET = {
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "yahoo.co.uk",
+    "outlook.com",
+    "hotmail.com",
+    "hotmail.co.uk",
+    "live.com",
+    "icloud.com",
+    "me.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+}
+
+
+def is_generic_facility_name(name: str | None) -> bool:
+    """Return True if an OSM business name is a generic label (e.g., 'Office/Gym')."""
+    cleaned = (name or "").strip()
+    if len(cleaned) < 2:
+        return True
+    return bool(_GENERIC_FACILITY_NAME_RE.match(cleaned))
+
+
+def is_domain_country_compatible(domain: str | None, country_code: str | None) -> bool:
+    """Return False if domain uses a strict country TLD that conflicts with the lead's country."""
+    if not domain or not country_code:
+        return True
+    dom = domain.strip().lower().removeprefix("www.")
+    if "." not in dom:
+        return True
+    tld = dom.rsplit(".", 1)[-1]
+    expected_cc = _STRICT_CCTLDS.get(tld)
+    if expected_cc is None:
+        return True
+    return expected_cc == country_code.strip().upper()
+
+
+def classify_lead_situation(lead: Lead) -> tuple[str, str]:
+    """Return (situation_code, short_human_label) for UI badges & filtering."""
+    audit = lead.audit
+    if not lead.website_url:
+        if lead.social_url:
+            return "social_only", "Social Only"
+        return "no_website", "No Website"
+    if audit is not None:
+        if audit.redirects_to_social:
+            return "social_only", "Redirects to Social"
+        if audit.is_parked_or_dead:
+            return "broken_parked", "Broken / Parked"
+        if audit.http_status and audit.http_status >= 400:
+            return "broken_parked", f"HTTP {audit.http_status}"
+        if audit.has_https is False or audit.ssl_valid is False:
+            return "http_insecure", "Not Secure (HTTP)"
+        if audit.copyright_year and (datetime.now(timezone.utc).year - audit.copyright_year) >= 3:
+            return "outdated", f"Outdated ({audit.copyright_year})"
+        if audit.has_mobile_viewport is False or (
+            audit.mobile_pagespeed_score is not None and audit.mobile_pagespeed_score < 60
+        ):
+            return "slow_mobile", "Mobile / Speed Issue"
+        if audit.reachable is False:
+            return "slow_mobile", "Slow / Timeout"
+        if audit.has_contact_form is False and audit.has_booking_cta is False:
+            return "weak_conversion", "No Booking / Form"
+    return "existing_site", "Existing Site"
+
+
+def get_lead_quality_flags(
+    lead: Lead, recipient_email: str | None = None
+) -> list[dict[str, str]]:
+    """Return clear risk/quality flags so the user can differentiate leads at a glance."""
+    flags: list[dict[str, str]] = []
+    if is_generic_facility_name(lead.business_name):
+        flags.append({"level": "danger", "label": "Generic OSM Name"})
+    elif is_corporate_chain_lead(lead):
+        flags.append({"level": "danger", "label": "Franchise / Chain"})
+
+    if lead.root_domain and not is_domain_country_compatible(lead.root_domain, lead.country_code):
+        tld = lead.root_domain.rsplit(".", 1)[-1]
+        flags.append(
+            {
+                "level": "danger",
+                "label": f"Foreign Domain (.{tld}) vs {lead.country_code}",
+            }
+        )
+
+    if recipient_email and "@" in recipient_email:
+        email_dom = recipient_email.rsplit("@", 1)[-1].lower()
+        if email_dom in _FREE_WEBMAIL_SET:
+            flags.append({"level": "info", "label": "Free Webmail"})
+        elif not is_domain_country_compatible(email_dom, lead.country_code):
+            tld = email_dom.rsplit(".", 1)[-1]
+            flags.append(
+                {
+                    "level": "danger",
+                    "label": f"Foreign Email (.{tld}) vs {lead.country_code}",
+                }
+            )
+    return flags
+
+_PARKED_KEYWORDS = (
+    "domain for sale",
+    "buy this domain",
+    "this domain is parked",
+    "parked free",
+    "sedoparking",
+    "hugedomains",
+    "dan.com",
+    "afternic",
+    "godaddy.com/domains",
+    "domain is expired",
+    "under construction",
+    "website coming soon",
+    "coming soon",
+    "default web site page",
+    "apache2 ubuntu default page",
+    "welcome to nginx!",
+)
+
+_BOOKING_CTA_RE = re.compile(
+    r"\b(book(?:ing| now| online| a call| appointment)?|appointments?|schedule|"
+    r"reserv(?:e|ation)|request (?:a )?quote|free quote|get (?:a )?quote|"
+    r"consultation|contact us|get started|call now|calendly|acuityscheduling|"
+    r"opentable|resy|fresha|doctolib|zocdoc)\b",
+    re.IGNORECASE,
+)
+
+_COPYRIGHT_YEAR_RE = re.compile(
+    r"(?:©|&copy;|\bcopyright\b)\s*(?:\d{4}\s*[-–]\s*)?((?:199\d|20[0-3]\d))",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class AuditResult:
+    """Structured result of scanning one lead's online presence."""
+
+    final_url: str | None = None
+    http_status: int | None = None
+    reachable: bool = False
+    is_parked_or_dead: bool = False
+    redirects_to_social: bool = False
+    has_https: bool = False
+    ssl_valid: bool | None = None
+    ssl_error: str | None = None
+
+    has_mobile_viewport: bool | None = None
+    mobile_pagespeed_score: int | None = None
+    mobile_lcp_ms: float | None = None
+
+    copyright_year: int | None = None
+    has_contact_form: bool | None = None
+    has_booking_cta: bool | None = None
+    has_title: bool | None = None
+    has_meta_description: bool | None = None
+    has_h1: bool | None = None
+    has_og_tags: bool | None = None
+    detected_tech: str | None = None
+
+    need_score: int = 0
+    need_bucket: str = "unscored"  # hot | warm | skip
+    is_corporate_chain: bool = False
+    reasons: list[str] = field(default_factory=list)
+    raw_excerpt: str | None = None
+    brand_summary: str | None = None
+    discovered_social_url: str | None = None
+    discovered_whatsapp_digits: str | None = None
+
+
+@dataclass
+class ScanSummary:
+    """Aggregate metrics returned after scanning a campaign's leads."""
+
+    campaign_id: int
+    scanned: int = 0
+    hot: int = 0
+    warm: int = 0
+    skipped: int = 0
+    chains_skipped: int = 0
+    errors: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def is_corporate_chain_lead(lead: Lead) -> bool:
+    """Heuristic check for large corporate chains unlikely to purchase freelance websites."""
+    root = (lead.root_domain or "").lower().removeprefix("www.")
+    if root and root in CORPORATE_CHAIN_DOMAINS:
+        return True
+    if any(root.endswith(f".{d}") for d in CORPORATE_CHAIN_DOMAINS if root):
+        return True
+    if _CORPORATE_CHAIN_NAME_RE.search(lead.business_name or ""):
+        return True
+    if _GENERIC_FACILITY_NAME_RE.match((lead.business_name or "").strip()):
+        return True
+    meta = lead.metadata_json or {}
+    if meta.get("has_brand_tag") and root and lead.niche_key in ("boutique_hotel", "restaurant"):
+        return True
+    return False
+
+
+def detect_tech_stack(html_lower: str) -> str | None:
+    """Lightweight CMS / website builder fingerprinting from HTML."""
+    checks = (
+        ("GoDaddy Website Builder", ("img1.wsimg.com", "godaddysites.com", "secureserver.net")),
+        ("Weebly", ("weebly.com", "editmysite.com")),
+        ("Jimdo", ("jimdo.com", "jimstatic.com")),
+        ("Wix", ("static.wixstatic.com", "wix.com/website", "x-wix-")),
+        ("Squarespace", ("static1.squarespace.com", "squarespace-cdn.com")),
+        ("Shopify", ("cdn.shopify.com", "myshopify.com")),
+        ("Webflow", ("assets.website-files.com", "data-wf-page")),
+        ("Duda", ("irp-cdn.multiscreensite.com", "dudamobile.com")),
+        ("WordPress (Elementor)", ("wp-content/", "elementor")),
+        ("WordPress", ("wp-content/", "wp-includes/")),
+        ("Next.js", ("/_next/static/", "__next_data__")),
+    )
+    for label, markers in checks:
+        if all(m in html_lower for m in markers) if label == "WordPress (Elementor)" else any(m in html_lower for m in markers):
+            return label
+    return None
+
+
+def _extract_copyright_year(text: str, current_year: int) -> int | None:
+    years = [int(y) for y in _COPYRIGHT_YEAR_RE.findall(text)]
+    valid = [y for y in years if 1995 <= y <= current_year]
+    return max(valid) if valid else None
+
+
+def _extract_clean_excerpt(soup: BeautifulSoup, max_chars: int = 1200) -> str:
+    clone = BeautifulSoup(str(soup), "lxml")
+    for tag in clone(["script", "style", "noscript", "svg", "iframe"]):
+        tag.decompose()
+    text = re.sub(r"\s+", " ", clone.get_text(" ", strip=True))
+    return text[:max_chars]
+
+
+def _is_parked_page(title: str, visible_text: str) -> bool:
+    combined = f"{title} {visible_text[:800]}".lower()
+    if any(kw in combined for kw in _PARKED_KEYWORDS):
+        # Avoid false positives on huge legitimate blogs mentioning "coming soon".
+        if len(visible_text) < 1200 or any(
+            strong in combined
+            for strong in (
+                "domain for sale",
+                "buy this domain",
+                "this domain is parked",
+                "parked free",
+                "sedoparking",
+                "hugedomains",
+                "afternic",
+                "domain is expired",
+                "default web site page",
+                "apache2 ubuntu default page",
+                "welcome to nginx!",
+            )
+        ):
+            return True
+    return False
+
+
+def _score_bucket(score: int) -> str:
+    if score >= 75:
+        return "hot"
+    if score >= 45:
+        return "warm"
+    return "skip"
+
+
+def analyze_html(
+    html: str,
+    *,
+    final_url: str,
+    http_status: int,
+    ssl_valid: bool | None,
+    ssl_error: str | None,
+    pagespeed_score: int | None = None,
+    pagespeed_lcp_ms: float | None = None,
+    current_year: int | None = None,
+) -> AuditResult:
+    """Parse HTML and compute transparent Need Score + evidence reasons."""
+    year = current_year or datetime.now(timezone.utc).year
+    soup = BeautifulSoup(html, "lxml")
+
+    title_tag = soup.find("title")
+    title_text = title_tag.get_text(" ", strip=True) if title_tag else ""
+    meta_desc_tag = soup.find("meta", attrs={"name": re.compile(r"^description$", re.I)})
+    meta_desc = (meta_desc_tag.get("content") or "").strip() if meta_desc_tag else ""
+    h1_tag = soup.find("h1")
+    has_h1 = bool(h1_tag and h1_tag.get_text(" ", strip=True))
+    og_tag = soup.find("meta", attrs={"property": re.compile(r"^og:(title|description)$", re.I)})
+    has_og = bool(og_tag and (og_tag.get("content") or "").strip())
+    viewport_tag = soup.find("meta", attrs={"name": re.compile(r"^viewport$", re.I)})
+    has_viewport = bool(viewport_tag and (viewport_tag.get("content") or "").strip())
+
+    # Visible text BEFORE stripping footer (so copyright year is captured!)
+    full_text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    excerpt = _extract_clean_excerpt(soup)
+    copyright_year = _extract_copyright_year(full_text, year)
+
+    has_contact_form = False
+    for form in soup.find_all("form"):
+        if form.find(["textarea", "input"]):
+            form_html = str(form).lower()
+            if any(k in form_html for k in ("email", "message", "name", "phone", "subject", "contact")):
+                has_contact_form = True
+                break
+
+    # Check links/buttons and text for booking/quote/appointment CTA
+    cta_blob = " ".join(
+        el.get_text(" ", strip=True) + " " + str(el.get("href") or "")
+        for el in soup.find_all(["a", "button"])
+    )
+    has_booking_cta = bool(_BOOKING_CTA_RE.search(cta_blob))
+
+    detected_tech = detect_tech_stack(html.lower())
+    has_https = final_url.lower().startswith("https://")
+    is_parked = _is_parked_page(title_text, excerpt)
+
+    result = AuditResult(
+        final_url=final_url,
+        http_status=http_status,
+        reachable=http_status < 400,
+        is_parked_or_dead=is_parked or http_status >= 400,
+        redirects_to_social=False,
+        has_https=has_https,
+        ssl_valid=ssl_valid,
+        ssl_error=ssl_error,
+        has_mobile_viewport=has_viewport,
+        mobile_pagespeed_score=pagespeed_score,
+        mobile_lcp_ms=pagespeed_lcp_ms,
+        copyright_year=copyright_year,
+        has_contact_form=has_contact_form,
+        has_booking_cta=has_booking_cta,
+        has_title=bool(title_text),
+        has_meta_description=bool(meta_desc),
+        has_h1=has_h1,
+        has_og_tags=has_og,
+        detected_tech=detected_tech,
+        raw_excerpt=excerpt,
+        brand_summary=(
+            f"{title_text} — {meta_desc}"
+            if title_text and meta_desc
+            else (title_text or meta_desc or None)
+        ),
+    )
+
+    score = 0
+    reasons: list[str] = []
+
+    if is_parked:
+        score = 85
+        reasons.append("Website appears to be parked, expired, or 'coming soon'")
+    elif http_status in (401, 403, 429):
+        # Likely Cloudflare / WAF bot protection rather than a genuinely broken website.
+        result.is_parked_or_dead = False
+        result.reachable = True
+        score = 0
+        reasons.append(f"Website blocked automated check (HTTP {http_status}) — verify manually")
+    elif http_status >= 400:
+        score = 85
+        reasons.append(f"Website returned HTTP error {http_status}")
+    else:
+        if not has_https or ssl_valid is False:
+            score += 30
+            if ssl_error:
+                reasons.append(f"SSL certificate issue ({ssl_error[:80]})")
+            else:
+                reasons.append("Site loads over HTTP — shows 'Not Secure' in Chrome")
+
+        if pagespeed_score is not None:
+            lcp_note = (
+                f" ({pagespeed_lcp_ms / 1000:.1f}s load)"
+                if pagespeed_lcp_ms is not None
+                else ""
+            )
+            if pagespeed_score < 50:
+                score += 25
+                reasons.append(f"Mobile speed score is {pagespeed_score}/100{lcp_note}")
+            elif pagespeed_score < 70:
+                score += 12
+                reasons.append(f"Mobile speed score is {pagespeed_score}/100{lcp_note}")
+
+        if not has_viewport:
+            score += 20
+            reasons.append("Missing mobile viewport tag — not configured for phones")
+
+        if copyright_year is not None and year - copyright_year >= 3:
+            score += 15
+            reasons.append(f"Footer copyright still reads {copyright_year}")
+
+        if not has_contact_form and not has_booking_cta:
+            score += 15
+            reasons.append("No clear booking link or contact form found on homepage")
+
+        missing_seo = [
+            label
+            for label, present in (
+                ("title", result.has_title),
+                ("meta description", result.has_meta_description),
+                ("H1 heading", result.has_h1),
+            )
+            if not present
+        ]
+        if len(missing_seo) >= 2:
+            score += 10
+            reasons.append(f"Missing SEO basics ({', '.join(missing_seo)})")
+
+        if detected_tech in ("GoDaddy Website Builder", "Weebly", "Jimdo"):
+            score += 10
+            reasons.append(f"Built on basic legacy builder ({detected_tech})")
+
+    result.need_score = min(100, score)
+    result.need_bucket = _score_bucket(result.need_score)
+    result.reasons = reasons
+    # Extract business's own Instagram/Facebook link and explicit WhatsApp link if present
+    social_matches = _SOCIAL_LINK_RE.findall(html)
+    if social_matches:
+        ig = next((u for u in social_matches if "instagram.com" in u.lower()), None)
+        result.discovered_social_url = (ig or social_matches[0]).rstrip("/")
+    from app.services.whatsapp_verifier import extract_whatsapp_number_from_html
+
+    wa_digits = extract_whatsapp_number_from_html(html)
+    if wa_digits:
+        result.discovered_whatsapp_digits = wa_digits
+    return result
+
+
+async def fetch_pagespeed_mobile(
+    url: str,
+    *,
+    api_key: str = "",
+    timeout_seconds: float = 25.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[int | None, float | None]:
+    """Call Google PageSpeed Insights (free) and return (mobile_score, lcp_ms)."""
+    params = {
+        "url": url,
+        "strategy": "mobile",
+        "category": "performance",
+    }
+    if api_key.strip():
+        params["key"] = api_key.strip()
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout_seconds, transport=transport) as client:
+            resp = await client.get(PAGESPEED_API_URL, params=params)
+            if resp.status_code != 200:
+                logger.info("PageSpeed API returned HTTP %s for %s", resp.status_code, url)
+                return None, None
+            data = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.info("PageSpeed API lookup skipped for %s: %s", url, exc)
+        return None, None
+
+    lighthouse = data.get("lighthouseResult") or {}
+    perf = (lighthouse.get("categories") or {}).get("performance") or {}
+    raw_score = perf.get("score")
+    score = round(float(raw_score) * 100) if isinstance(raw_score, (int, float)) else None
+
+    lcp_audit = (lighthouse.get("audits") or {}).get("largest-contentful-paint") or {}
+    raw_lcp = lcp_audit.get("numericValue")
+    lcp_ms = float(raw_lcp) if isinstance(raw_lcp, (int, float)) else None
+    return score, lcp_ms
+
+
+async def audit_lead_website(
+    lead: Lead,
+    *,
+    use_pagespeed: bool = False,
+    pagespeed_api_key: str | None = None,
+    timeout_seconds: float = 12.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+    pagespeed_transport: httpx.AsyncBaseTransport | None = None,
+) -> AuditResult:
+    """Inspect a lead's website (or lack of one) and return an AuditResult."""
+    cfg = get_settings()
+    ps_key = cfg.pagespeed_api_key if pagespeed_api_key is None else pagespeed_api_key
+
+    # 1. Skip known corporate chains / giant franchises
+    if is_corporate_chain_lead(lead):
+        return AuditResult(
+            final_url=lead.website_url,
+            reachable=True,
+            need_score=0,
+            need_bucket="skip",
+            is_corporate_chain=True,
+            reasons=["Global chain/franchise — unlikely to buy a custom website"],
+        )
+
+    # 2. No website at all (hot lead!)
+    if not lead.website_url:
+        if lead.social_url:
+            return AuditResult(
+                need_score=90,
+                need_bucket="hot",
+                reasons=[
+                    "Only uses a social/link-in-bio page instead of a dedicated brand website"
+                ],
+                brand_summary=f"{lead.business_name} in {lead.city} (social-only presence)",
+            )
+        return AuditResult(
+            need_score=85,
+            need_bucket="hot",
+            reasons=[
+                "No website listed — potential customers searching online can't find them"
+            ],
+            brand_summary=f"{lead.business_name} in {lead.city} (no website listed)",
+        )
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (compatible; MhideSiteAudit/0.1; +https://github.com/mhide-dev)"
+        ),
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    }
+
+    target_url = lead.website_url
+    ssl_valid: bool | None = True if target_url.lower().startswith("https://") else None
+    ssl_error: str | None = None
+    response: httpx.Response | None = None
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=timeout_seconds,
+            follow_redirects=True,
+            headers=headers,
+            transport=transport,
+        ) as client:
+            try:
+                response = await client.get(target_url)
+            except httpx.ConnectError as exc:
+                msg = str(exc)
+                if "ssl" in msg.lower() or "certificate" in msg.lower():
+                    ssl_valid = False
+                    ssl_error = msg[:120]
+                    # Retry insecurely over HTTP to see if the site still serves content
+                    http_fallback = re.sub(r"^https://", "http://", target_url, flags=re.I)
+                    try:
+                        async with httpx.AsyncClient(
+                            timeout=timeout_seconds,
+                            follow_redirects=True,
+                            headers=headers,
+                            verify=False,
+                            transport=transport,
+                        ) as insecure_client:
+                            response = await insecure_client.get(http_fallback)
+                    except httpx.HTTPError:
+                        response = None
+                else:
+                    raise
+    except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
+        # Timeout may be slow hosting or a transient network blip — do NOT mark as dead/parked
+        # so the email crawler can still attempt to reach it.
+        return AuditResult(
+            final_url=target_url,
+            reachable=False,
+            is_parked_or_dead=False,
+            ssl_valid=ssl_valid,
+            ssl_error=f"Timeout ({type(exc).__name__})",
+            need_score=50,
+            need_bucket="warm",
+            reasons=["Website was slow or timed out during check — verify speed manually"],
+        )
+    except (httpx.HTTPError, ssl.SSLError, OSError) as exc:
+        return AuditResult(
+            final_url=target_url,
+            reachable=False,
+            is_parked_or_dead=True,
+            ssl_valid=ssl_valid,
+            ssl_error=ssl_error or str(exc)[:120],
+            need_score=85,
+            need_bucket="hot",
+            reasons=[f"Website could not be reached ({type(exc).__name__})"],
+        )
+
+    if response is None:
+        return AuditResult(
+            final_url=target_url,
+            reachable=False,
+            is_parked_or_dead=True,
+            ssl_valid=False,
+            ssl_error=ssl_error,
+            need_score=85,
+            need_bucket="hot",
+            reasons=["Website has a broken SSL certificate and failed to load"],
+        )
+
+    final_url = str(response.url)
+    final_host = (response.url.host or "").lower()
+    final_root = extract_root_domain(final_host)
+    if is_social_or_linkbio_domain(final_root, final_host):
+        return AuditResult(
+            final_url=final_url,
+            http_status=response.status_code,
+            reachable=True,
+            redirects_to_social=True,
+            has_https=final_url.lower().startswith("https://"),
+            ssl_valid=ssl_valid,
+            need_score=75,
+            need_bucket="hot",
+            reasons=["Website redirects straight to a social/link-in-bio page"],
+        )
+
+    if not final_url.lower().startswith("https://"):
+        ssl_valid = False
+
+    ps_score: int | None = None
+    ps_lcp: float | None = None
+    if use_pagespeed and response.status_code < 400:
+        ps_score, ps_lcp = await fetch_pagespeed_mobile(
+            final_url,
+            api_key=ps_key,
+            transport=pagespeed_transport,
+        )
+
+    return analyze_html(
+        response.text,
+        final_url=final_url,
+        http_status=response.status_code,
+        ssl_valid=ssl_valid,
+        ssl_error=ssl_error,
+        pagespeed_score=ps_score,
+        pagespeed_lcp_ms=ps_lcp,
+    )
+
+
+def persist_lead_audit(
+    db: Session,
+    lead: Lead,
+    result: AuditResult,
+) -> WebsiteAudit:
+    """Upsert WebsiteAudit and update Lead scoring fields consistently."""
+    existing = db.execute(
+        select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id)
+    ).scalar_one_or_none()
+    if existing is None:
+        existing = WebsiteAudit(lead_id=lead.id)
+        db.add(existing)
+
+    existing.scanned_at = datetime.now(timezone.utc)
+    existing.final_url = result.final_url
+    existing.http_status = result.http_status
+    existing.reachable = result.reachable
+    existing.is_parked_or_dead = result.is_parked_or_dead
+    existing.redirects_to_social = result.redirects_to_social
+    existing.has_https = result.has_https
+    existing.ssl_valid = result.ssl_valid
+    existing.ssl_error = result.ssl_error
+    existing.has_mobile_viewport = result.has_mobile_viewport
+    existing.mobile_pagespeed_score = result.mobile_pagespeed_score
+    existing.mobile_lcp_ms = result.mobile_lcp_ms
+    existing.copyright_year = result.copyright_year
+    existing.has_contact_form = result.has_contact_form
+    existing.has_booking_cta = result.has_booking_cta
+    existing.has_title = result.has_title
+    existing.has_meta_description = result.has_meta_description
+    existing.has_h1 = result.has_h1
+    existing.has_og_tags = result.has_og_tags
+    existing.detected_tech = result.detected_tech
+    existing.need_score = result.need_score
+    existing.reasons_json = result.reasons
+    existing.raw_excerpt = result.raw_excerpt
+
+    lead.need_score = result.need_score
+    lead.need_bucket = result.need_bucket
+    if result.brand_summary:
+        lead.brand_summary = result.brand_summary
+    if result.discovered_social_url and not lead.social_url:
+        lead.social_url = result.discovered_social_url
+    if result.discovered_whatsapp_digits:
+        meta = dict(lead.metadata_json or {})
+        meta["whatsapp_explicit_digits"] = result.discovered_whatsapp_digits
+        lead.metadata_json = meta
+
+    if result.need_bucket == "hot":
+        if lead.status in ("new", "warm", "skipped"):
+            lead.status = "qualified"
+    elif result.need_bucket == "warm":
+        if lead.status in ("new", "skipped"):
+            lead.status = "warm"
+    else:
+        lead.status = "skipped"
+
+    return existing
+
+
+async def run_campaign_scan(
+    db: Session,
+    campaign_id: int,
+    *,
+    limit: int = 30,
+    use_pagespeed: bool = False,
+    rescan: bool = False,
+    transport: httpx.AsyncBaseTransport | None = None,
+    pagespeed_transport: httpx.AsyncBaseTransport | None = None,
+    progress_cb: Any | None = None,
+) -> ScanSummary:
+    """Audit unscanned leads for a campaign and persist WebsiteAudit + Lead scores."""
+    from app.models import Contact
+    from app.services.web_enricher import discover_verified_website, infer_website_from_email
+
+    campaign = db.get(Campaign, campaign_id)
+    if campaign is None:
+        raise ValueError(f"Campaign {campaign_id} not found.")
+
+    stmt = select(Lead).where(Lead.campaign_id == campaign_id)
+    if not rescan:
+        stmt = stmt.where(Lead.need_bucket == "unscored")
+    stmt = stmt.order_by(Lead.id.asc()).limit(limit)
+    leads = db.execute(stmt).scalars().all()
+
+    summary = ScanSummary(campaign_id=campaign_id)
+    total = len(leads)
+    for idx, lead in enumerate(leads, start=1):
+        if progress_cb is not None:
+            progress_cb(idx, total, lead.business_name)
+        try:
+            # Multi-strategy verification BEFORE assuming a lead has no website
+            if not lead.website_url:
+                existing_emails = list(
+                    db.execute(
+                        select(Contact.email).where(Contact.lead_id == lead.id)
+                    ).scalars().all()
+                )
+                found_site: str | None = None
+                found_root: str | None = None
+                if transport is None:
+                    found_site, found_root, _src = await discover_verified_website(
+                        lead.business_name,
+                        lead.city,
+                        lead.country_code,
+                        existing_emails=existing_emails,
+                    )
+                else:
+                    for em in existing_emails:
+                        s, r = infer_website_from_email(em, country_code=lead.country_code)
+                        if s and r:
+                            found_site, found_root = s, r
+                            break
+                if found_site and found_root:
+                    lead.website_url = found_site
+                    lead.root_domain = found_root
+
+            result = await audit_lead_website(
+                lead,
+                use_pagespeed=use_pagespeed,
+                transport=transport,
+                pagespeed_transport=pagespeed_transport,
+            )
+        except Exception:
+            logger.exception("Unexpected error auditing lead %s", lead.id)
+            summary.errors += 1
+            continue
+
+        persist_lead_audit(db, lead, result)
+        if result.need_bucket == "hot":
+            summary.hot += 1
+        elif result.need_bucket == "warm":
+            summary.warm += 1
+        else:
+            summary.skipped += 1
+            if result.is_corporate_chain:
+                summary.chains_skipped += 1
+
+        summary.scanned += 1
+
+    db.commit()
+    return summary

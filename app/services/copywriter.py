@@ -1,0 +1,492 @@
+"""Grounded 3-step sequence builder, strict deliverability/spam linter, and review helpers."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.adapters.base import CopyContext, CopywriterAdapter, DraftEmail
+from app.adapters.llm import (
+    OPT_OUT_LINE,
+    TemplateCopywriter,
+    build_factual_brief,
+    get_copywriter,
+)
+from app.config import get_settings
+from app.models import Campaign, Contact, Lead, Message, Sequence
+from app.presets import get_niche_preset
+
+logger = logging.getLogger(__name__)
+
+_PLACEHOLDER_RE = re.compile(
+    r"(\{\{[^}]+\}\}|\[(?:name|first\s*name|company|brand|city|link|url|insert[^\]]*|your[^\]]*)\]|"
+    r"<(?:name|company|insert[^>]*)>|\bTBD\b|\bTODO\b|\bLOREM IPSUM\b)",
+    re.IGNORECASE,
+)
+
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+
+_SPAM_PHRASES_RE = re.compile(
+    r"\b(act now|limited time offer|100%\s*free|guaranteed results?|risk[- ]free|"
+    r"buy now|click here|double your revenue|make money fast|urgent response|"
+    r"congratulations|winner|free trial!!!|cash bonus|"
+    r"unlock your potential|elevate your digital presence|transform your online experience|"
+    r"i noticed an opportunity|one easy win|i believe there'?s an opportunity|"
+    r"before committing to anything|worth sending over\?|"
+    r"no pitch either way|just curious|no pressure whatsoever|"
+    r"i completely understand if not|i won'?t bother you again|"
+    r"i recently looked into your online visibility|"
+    r"i noticed a gap in your digital presence|"
+    r"unlock your business'?s full potential|"
+    r"high[- ]converting websites?|"
+    r"in today'?s digital landscape|"
+    r"i believe your business could benefit|"
+    r"i would love to explore the possibility|"
+    r"i help businesses scale|"
+    r"guaranteed (?:customers|bookings|rankings|leads)|"
+    r"first[- ]page google rankings?|"
+    r"owning the digital experience|renting space on a platform|"
+    r"convert social followers into long[- ]term|"
+    r"verify credibility before committing|bridge that gap|"
+    r"turn local searches into scheduled|"
+    r"third[- ]party social platform for your business identity|"
+    r"performance[- ]focused websites)\b",
+    re.IGNORECASE,
+)
+
+_STEP_WORD_BOUNDS: dict[int, tuple[int, int]] = {
+    1: (30, 160),
+    2: (15, 120),
+    3: (15, 75),
+}
+
+
+@dataclass
+class LintResult:
+    """Validation outcome for a single outbound draft email."""
+
+    passed: bool
+    issues: list[str] = field(default_factory=list)
+    word_count: int = 0
+    link_count: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class DraftGenerationSummary:
+    """Metrics returned after generating 3-step drafts for a campaign."""
+
+    campaign_id: int
+    provider: str
+    sequences_created: int = 0
+    sequences_regenerated: int = 0
+    skipped_existing: int = 0
+    skipped_no_primary_email: int = 0
+    lint_warnings: int = 0
+    fallback_used: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def lint_draft(step: int, subject: str, body: str) -> LintResult:
+    """Block placeholders, spam phrasing, link overload, and out-of-range length."""
+    issues: list[str] = []
+    subj = (subject or "").strip()
+    text = (body or "").strip()
+
+    if not subj:
+        issues.append("Subject is empty")
+    elif len(subj) > 100:
+        issues.append(f"Subject is too long ({len(subj)} chars; keep <= 100)")
+
+    if not text:
+        return LintResult(passed=False, issues=issues + ["Body is empty"])
+
+    combined = f"{subj}\n{text}"
+    placeholder_hits = _PLACEHOLDER_RE.findall(combined)
+    if placeholder_hits:
+        issues.append(f"Leftover placeholder detected: {placeholder_hits[0]}")
+
+    spam_hits = _SPAM_PHRASES_RE.findall(combined)
+    if spam_hits:
+        issues.append(f"Spam-trigger phrase detected: '{spam_hits[0]}'")
+
+    if "!!" in combined or combined.count("!") > 2:
+        issues.append("Too many exclamation marks (keep plain and conversational)")
+
+    # Flag excessive ALL-CAPS words (>= 4 letters, excluding short acronyms like SEO/SSL/HTTP)
+    allowed_caps = {"HTTP", "HTTPS", "SEO", "HTML", "CSS", "HVAC", "PDF", "FAQ", "CTA"}
+    all_caps = [
+        w
+        for w in re.findall(r"\b[A-Z]{4,}\b", combined)
+        if w not in allowed_caps
+    ]
+    if len(all_caps) >= 2:
+        issues.append(f"Excessive ALL-CAPS words: {', '.join(all_caps[:3])}")
+
+    links = _URL_RE.findall(text)
+    link_count = len(links)
+    if step == 1 and link_count > 0:
+        issues.append(
+            f"Step 1 must contain 0 links for Gmail deliverability (found {link_count})"
+        )
+    elif link_count > 1:
+        issues.append(f"Too many links in follow-up (found {link_count}; max 1)")
+
+    words = text.split()
+    word_count = len(words)
+    min_w, max_w = _STEP_WORD_BOUNDS.get(step, (15, 160))
+    if word_count < min_w:
+        issues.append(f"Draft too short for step {step} ({word_count} words; min {min_w})")
+    elif word_count > max_w:
+        issues.append(f"Draft too long for step {step} ({word_count} words; max {max_w})")
+
+    if step == 1:
+        low_text = text.lower()
+        if not any(kw in low_text for kw in ("reply 'no'", 'reply "no"', "won't reach out", "unsubscribe", "opt out")):
+            issues.append("Step 1 should include a polite opt-out line")
+
+    return LintResult(
+        passed=len(issues) == 0,
+        issues=issues,
+        word_count=word_count,
+        link_count=link_count,
+    )
+
+
+def infer_business_specialty(lead: Lead, niche_label: str) -> str:
+    """Determine what the business ACTUALLY does from its own name, summary, and site text."""
+    audit = lead.audit
+    meta = lead.metadata_json or {}
+    blob = " ".join(
+        part
+        for part in (
+            lead.business_name or "",
+            lead.brand_summary or "",
+            (audit.raw_excerpt[:400] if (audit and audit.raw_excerpt) else ""),
+            str(meta.get("description") or ""),
+            str(meta.get("cuisine") or ""),
+        )
+        if part
+    ).lower()
+    name_low = (lead.business_name or "").lower()
+
+    if any(k in name_low for k in ("supplies", "supply", "wholesale", "distributor", "manufacturing")):
+        return "B2B materials supplier / wholesale distributor (likely not a local retail service)"
+    if any(k in name_low for k in ("allergy", "asthma")):
+        return "allergy and asthma medical clinic"
+    if "orthodont" in name_low:
+        return "orthodontic dental clinic"
+    if any(k in name_low for k in ("barber", "kutting", "fade", "barbershop")):
+        return "barbershop and hair salon"
+    if any(k in name_low for k in ("nail", "nails")):
+        return "nail and beauty spa"
+    if any(k in name_low for k in ("tan ", "tanning", "tan it")):
+        return "tanning salon"
+    if "polyclinic" in name_low or "medical center" in name_low or "medical centre" in name_low:
+        return "multi-specialty medical clinic"
+    if any(k in name_low for k in ("boot camp", "bootcamp", "weightlifting", "crossfit", "athlet")):
+        return "strength and fitness training gym"
+    if "pilates" in name_low or "yoga" in name_low:
+        return "Pilates / yoga studio"
+    if any(k in name_low for k in ("insurance", "tax", "accounting", "cpa", "bookkeeping")):
+        return "tax, accounting, and insurance office"
+    if any(k in name_low for k in ("architect", "interior")):
+        return "architecture and interior design practice"
+    if any(k in name_low for k in ("roof", "contractor", "construction", "builder")):
+        return "roofing and construction contractor"
+    if any(k in blob for k in ("botox", "filler", "laser", "medspa", "med spa", "aesthetics")):
+        return "med-spa and aesthetics clinic"
+    if any(k in name_low for k in ("salon", "beauty", "hair")):
+        return "hair and beauty salon"
+    return niche_label
+
+
+def build_copy_context(lead: Lead) -> CopyContext:
+    """Build rich, strictly verified business & website inputs from DB records."""
+    cfg = get_settings()
+    niche = get_niche_preset(lead.niche_key)
+    niche_label = niche.label if niche else lead.niche_key.replace("_", " ").title()
+    audit = lead.audit
+    reasons = list(audit.reasons_json) if (audit and audit.reasons_json) else []
+    if lead.website_url and ".business.site" in lead.website_url.lower():
+        note = "Listed link uses Google's discontinued .business.site service, which now leads to a dead 404 page"
+        if not any("business.site" in r.lower() for r in reasons):
+            reasons.insert(0, note)
+
+    ps_score = audit.mobile_pagespeed_score if audit else None
+    meta = lead.metadata_json or {}
+    specialty = infer_business_specialty(lead, niche_label)
+    excerpt = (audit.raw_excerpt[:900].strip() if (audit and audit.raw_excerpt) else None)
+
+    return CopyContext(
+        business_name=lead.business_name,
+        niche_label=niche_label,
+        city=lead.city,
+        country_code=lead.country_code,
+        need_score=int(lead.need_score or 0),
+        audit_reasons=reasons,
+        website_url=lead.website_url,
+        mobile_pagespeed_score=ps_score,
+        brand_summary=lead.brand_summary,
+        sender_name=cfg.sender_name,
+        sender_title=cfg.sender_title,
+        sender_portfolio_url=cfg.sender_portfolio_url,
+        inferred_specialty=specialty,
+        website_excerpt=excerpt,
+        social_url=lead.social_url,
+        detected_tech=audit.detected_tech if audit else None,
+        copyright_year=audit.copyright_year if audit else None,
+        has_booking_cta=audit.has_booking_cta if audit else None,
+        has_contact_form=audit.has_contact_form if audit else None,
+        google_rating=meta.get("google_rating"),
+        google_review_count=meta.get("google_review_count"),
+    )
+
+
+def _get_primary_valid_contact(db: Session, lead_id: int) -> Contact | None:
+    return db.execute(
+        select(Contact)
+        .where(
+            Contact.lead_id == lead_id,
+            Contact.is_primary.is_(True),
+            Contact.verification_status.in_(("valid", "unverified")),
+        )
+        .order_by(Contact.rank_score.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+
+async def generate_drafts_for_lead(
+    db: Session,
+    lead: Lead,
+    *,
+    copywriter: CopywriterAdapter | None = None,
+    regenerate: bool = False,
+) -> tuple[Sequence | None, str, int, bool]:
+    """Create or regenerate a 3-step outreach sequence for a single lead.
+
+    Returns (sequence, outcome['created'|'regenerated'|'skipped_existing'|'no_email'], lint_warning_count, used_fallback).
+    """
+    existing_seq = db.execute(
+        select(Sequence).where(Sequence.lead_id == lead.id)
+    ).scalar_one_or_none()
+    if existing_seq is not None and not regenerate:
+        return existing_seq, "skipped_existing", 0, False
+    if existing_seq is not None and existing_seq.state in ("active", "completed", "replied", "stopped"):
+        return existing_seq, "skipped_existing", 0, False
+
+    primary = _get_primary_valid_contact(db, lead.id)
+    if primary is None:
+        return None, "no_email", 0, False
+
+    campaign = db.get(Campaign, lead.campaign_id)
+    if campaign is None:
+        return None, "no_email", 0, False
+
+    writer = copywriter or get_copywriter()
+    ctx = build_copy_context(lead)
+    drafts = await writer.generate_sequence(ctx)
+    used_fallback = False
+    brief = getattr(writer, "last_brief", None) or build_factual_brief(ctx)
+
+    # Validate every draft through our strict linter; if an LLM draft fails lint,
+    # fall back cleanly to our deterministic grounded template so bad copy never ships.
+    lint_results = [lint_draft(d.step, d.subject, d.body) for d in drafts]
+    lint_warnings = sum(1 for r in lint_results if not r.passed)
+    if lint_warnings > 0 and writer.name != "template":
+        logger.warning(
+            "Copywriter '%s' drafts for lead %s failed lint; using safe template fallback.",
+            writer.name,
+            lead.id,
+        )
+        drafts = await TemplateCopywriter().generate_sequence(ctx)
+        lint_results = [lint_draft(d.step, d.subject, d.body) for d in drafts]
+        lint_warnings = sum(1 for r in lint_results if not r.passed)
+        used_fallback = True
+        if not brief:
+            brief = build_factual_brief(ctx)
+
+    lead.metadata_json = {**(lead.metadata_json or {}), "outreach_brief": brief}
+
+    review_mode = bool(campaign.review_mode)
+    seq_state = "draft" if review_mode else "approved"
+    msg_status = "draft" if review_mode else "approved"
+
+    if existing_seq is not None:
+        # Remove old draft/approved/discarded outbound messages and replace cleanly.
+        for msg in list(existing_seq.messages):
+            if msg.direction == "out" and msg.status in ("draft", "approved", "discarded"):
+                db.delete(msg)
+        db.flush()
+        seq = existing_seq
+        seq.contact_id = primary.id
+        seq.current_step = 1
+        seq.state = seq_state
+        seq.stop_reason = None
+        outcome = "regenerated"
+    else:
+        seq = Sequence(
+            lead_id=lead.id,
+            campaign_id=campaign.id,
+            contact_id=primary.id,
+            current_step=1,
+            max_steps=3,
+            state=seq_state,
+        )
+        db.add(seq)
+        db.flush()
+        outcome = "created"
+
+    for draft in drafts:
+        db.add(
+            Message(
+                sequence_id=seq.id,
+                lead_id=lead.id,
+                contact_id=primary.id,
+                direction="out",
+                step=draft.step,
+                subject=draft.subject,
+                body=draft.body,
+                status=msg_status,
+                dry_run=get_settings().dry_run,
+            )
+        )
+
+    if not review_mode:
+        lead.status = "queued"
+    return seq, outcome, lint_warnings, used_fallback
+
+
+async def generate_drafts_for_campaign(
+    db: Session,
+    campaign_id: int,
+    *,
+    limit: int = 30,
+    regenerate: bool = False,
+    copywriter: CopywriterAdapter | None = None,
+    progress_cb: Any | None = None,
+) -> DraftGenerationSummary:
+    """Generate 3-step grounded outreach drafts for qualified/warm leads with emails."""
+    campaign = db.get(Campaign, campaign_id)
+    if campaign is None:
+        raise ValueError(f"Campaign {campaign_id} not found.")
+
+    writer = copywriter or get_copywriter()
+    stmt = (
+        select(Lead)
+        .where(
+            Lead.campaign_id == campaign_id,
+            Lead.status.in_(("qualified", "warm", "queued")),
+            Lead.call_dm_only.is_(False),
+        )
+        .order_by(Lead.need_score.desc().nulls_last(), Lead.id.asc())
+        .limit(limit)
+    )
+    leads = db.execute(stmt).scalars().all()
+
+    summary = DraftGenerationSummary(campaign_id=campaign_id, provider=writer.name)
+    total = len(leads)
+    for idx, lead in enumerate(leads, start=1):
+        if progress_cb is not None:
+            progress_cb(idx, total, lead.business_name)
+        _seq, outcome, warnings, used_fallback = await generate_drafts_for_lead(
+            db, lead, copywriter=writer, regenerate=regenerate
+        )
+        if outcome == "created":
+            summary.sequences_created += 1
+        elif outcome == "regenerated":
+            summary.sequences_regenerated += 1
+        elif outcome == "skipped_existing":
+            summary.skipped_existing += 1
+        elif outcome == "no_email":
+            summary.skipped_no_primary_email += 1
+        summary.lint_warnings += warnings
+        if used_fallback:
+            summary.fallback_used += 1
+
+    db.commit()
+    return summary
+
+
+def update_draft_message(
+    db: Session,
+    message_id: int,
+    *,
+    subject: str | None = None,
+    body: str | None = None,
+) -> tuple[Message, LintResult]:
+    """Edit a draft/approved outbound email and re-run linter validation."""
+    msg = db.get(Message, message_id)
+    if msg is None:
+        raise ValueError(f"Message {message_id} not found.")
+    if msg.direction != "out" or msg.status not in ("draft", "approved"):
+        raise PermissionError("Only unsent draft or approved messages can be edited.")
+
+    if subject is not None:
+        msg.subject = subject.strip()
+    if body is not None:
+        msg.body = body.strip()
+
+    result = lint_draft(msg.step, msg.subject, msg.body)
+    db.commit()
+    db.refresh(msg)
+    return msg, result
+
+
+def approve_sequence(db: Session, sequence_id: int) -> Sequence:
+    """Approve a drafted sequence for timezone-aware sending (requires lint pass)."""
+    seq = db.get(Sequence, sequence_id)
+    if seq is None:
+        raise ValueError(f"Sequence {sequence_id} not found.")
+    if seq.state not in ("draft", "approved"):
+        raise PermissionError(f"Cannot approve sequence in state '{seq.state}'.")
+
+    outbound = [m for m in seq.messages if m.direction == "out" and m.status in ("draft", "approved")]
+    if not outbound:
+        raise ValueError("Sequence has no outbound draft messages to approve.")
+
+    for msg in outbound:
+        check = lint_draft(msg.step, msg.subject, msg.body)
+        if not check.passed:
+            raise ValueError(
+                f"Step {msg.step} failed safety lint: {'; '.join(check.issues)}"
+            )
+
+    for msg in outbound:
+        msg.status = "approved"
+    seq.state = "approved"
+    seq.next_send_at = seq.next_send_at or datetime.now(timezone.utc)
+    if seq.lead.status in ("new", "qualified", "warm"):
+        seq.lead.status = "queued"
+    db.commit()
+    db.refresh(seq)
+    return seq
+
+
+def discard_sequence(db: Session, sequence_id: int, *, reason: str = "manual_discard") -> Sequence:
+    """Discard a drafted sequence so it will never be sent."""
+    seq = db.get(Sequence, sequence_id)
+    if seq is None:
+        raise ValueError(f"Sequence {sequence_id} not found.")
+    if seq.state in ("completed", "replied"):
+        raise PermissionError(f"Cannot discard sequence in state '{seq.state}'.")
+
+    for msg in seq.messages:
+        if msg.direction == "out" and msg.status in ("draft", "approved"):
+            msg.status = "discarded"
+    seq.state = "stopped"
+    seq.stop_reason = reason
+    seq.next_send_at = None
+    db.commit()
+    db.refresh(seq)
+    return seq

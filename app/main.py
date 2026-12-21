@@ -1,0 +1,2451 @@
+"""FastAPI application entry point for the client acquisition dashboard."""
+
+from __future__ import annotations
+
+import csv
+import io
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app import __version__
+from app.adapters.base import OutgoingEmail
+from app.adapters.gmail_smtp import GmailSMTPAdapter
+from app.adapters.llm import test_gemini_api_key
+from app.config import get_settings
+from app.db import get_db, get_db_diagnostics, init_db
+from app.models import (
+    Campaign,
+    Contact,
+    Lead,
+    Message,
+    SendLog,
+    Sequence,
+    SuppressionEntry,
+    WebsiteAudit,
+)
+from app.presets import (
+    get_city_preset,
+    get_niche_preset,
+    get_timezone_for_city,
+    list_presets,
+)
+from app.services.copywriter import (
+    approve_sequence,
+    discard_sequence,
+    generate_drafts_for_campaign,
+    generate_drafts_for_lead,
+    lint_draft,
+    update_draft_message,
+)
+from app.services.discovery import run_discovery
+from app.services.email_finder import run_email_finding
+from app.services.inbox_monitor import evaluate_bounce_circuit_breaker, poll_inbox_once
+from app.services.assistant import (
+    build_dm_script,
+    build_google_search_url,
+    build_reply_suggestion,
+    get_warmup_recommendation,
+)
+from app.services.autopilot import (
+    autopilot_loop,
+    get_autopilot_status,
+    run_autopilot_cycle,
+)
+from app.services.email_finder import MXOnlyVerifier
+from app.services.jobs import job_manager, make_session_factory
+from app.services.normalization import (
+    extract_root_domain,
+    normalize_email,
+    normalize_phone,
+    split_website_and_social,
+)
+from app.services.places_enricher import (
+    run_campaign_places_enrichment,
+    test_google_places_key,
+)
+from app.services.scanner import (
+    audit_lead_website,
+    classify_lead_situation,
+    get_lead_quality_flags,
+    run_campaign_scan,
+)
+from app.services.whatsapp_verifier import (
+    build_whatsapp_send_url,
+    classify_phone_for_whatsapp,
+    evaluate_lead_free_channels,
+)
+from app.services.scheduler import (
+    count_sent_today,
+    get_runtime_setting,
+    run_scheduler_tick,
+    set_runtime_setting,
+)
+
+
+class CampaignCreateRequest(BaseModel):
+    """Payload to create a new international target campaign."""
+
+    name: str | None = Field(default=None, max_length=160)
+    city_preset_key: str | None = None
+    country_code: str | None = Field(default=None, min_length=2, max_length=8)
+    city: str | None = Field(default=None, max_length=120)
+    timezone: str | None = Field(default=None, max_length=64)
+    niche_key: str
+    sources: list[str] = Field(default_factory=lambda: ["overpass", "search_api"])
+    daily_cap: int | None = Field(default=None, ge=1, le=100)
+    review_mode: bool | None = None
+
+
+class DiscoverRequest(BaseModel):
+    """Optional parameters when triggering a discovery scan."""
+
+    limit: int = Field(default=50, ge=1, le=200)
+    use_cache: bool = True
+
+
+class ScanRequest(BaseModel):
+    """Optional parameters when running website audits."""
+
+    limit: int = Field(default=30, ge=1, le=200)
+    use_pagespeed: bool = False
+    rescan: bool = False
+
+
+class FindEmailsRequest(BaseModel):
+    """Optional parameters when crawling/verifying emails for qualified leads."""
+
+    limit: int = Field(default=30, ge=1, le=200)
+
+
+class GenerateDraftsRequest(BaseModel):
+    """Optional parameters when generating 3-step outreach sequences."""
+
+    limit: int = Field(default=30, ge=1, le=200)
+    regenerate: bool = False
+
+
+class UpdateMessageRequest(BaseModel):
+    """Editable fields for an unsent draft or approved outbound email."""
+
+    subject: str | None = Field(default=None, max_length=300)
+    body: str | None = None
+
+
+class SchedulerTickRequest(BaseModel):
+    """Manual trigger options for the outreach scheduler."""
+
+    max_to_send: int = Field(default=1, ge=1, le=20)
+    ignore_time_window: bool = False
+    dry_run: bool | None = None
+
+
+class RuntimeSettingsUpdate(BaseModel):
+    """Safe non-secret runtime toggles editable from the dashboard."""
+
+    dry_run: bool | None = None
+    review_mode: bool | None = None
+    daily_cap: int | None = Field(default=None, ge=1, le=100)
+    global_pause: bool | None = None
+    reset_circuit_breaker: bool = False
+
+
+class SuppressionCreateRequest(BaseModel):
+    """Manually add an email or domain to the global do-not-contact list."""
+
+    value: str = Field(min_length=3, max_length=320)
+    entry_type: str = Field(default="email", pattern="^(email|domain)$")
+    reason: str = Field(default="manual", max_length=64)
+    notes: str | None = None
+
+
+class LeadStatusUpdateRequest(BaseModel):
+    """Update a lead's CRM status from the Inbox/Leads views."""
+
+    status: str = Field(
+        pattern="^(new|qualified|warm|skipped|no_email|queued|sent|replied|won|bounced|suppressed)$"
+    )
+
+
+class PipelineRunRequest(BaseModel):
+    """Parameters for one-click campaign pipeline execution."""
+
+    discover_limit: int = Field(default=25, ge=1, le=100)
+    use_pagespeed: bool = False
+    use_cache: bool = True
+
+
+class AutopilotUpdateRequest(BaseModel):
+    """Toggle and tune autonomous background outreach mode."""
+
+    enabled: bool | None = None
+    interval_minutes: int | None = Field(default=None, ge=2, le=120)
+    auto_replenish: bool | None = None
+    min_queue: int | None = Field(default=None, ge=1, le=50)
+
+
+class LeadUpdateRequest(BaseModel):
+    """Editable business contact fields from the Lead Audit Drawer."""
+
+    website_url: str | None = Field(default=None, max_length=500)
+    social_url: str | None = Field(default=None, max_length=500)
+    phone: str | None = Field(default=None, max_length=64)
+    address: str | None = Field(default=None, max_length=360)
+    reaudit: bool = True
+
+
+class ManualContactCreateRequest(BaseModel):
+    """Add an email contact manually and verify it immediately."""
+
+    email: str = Field(min_length=5, max_length=320)
+    set_primary: bool = True
+
+
+class MailCredentialsRequest(BaseModel):
+    """Save Gmail / custom domain SMTP credentials securely into .env and test live."""
+
+    sender_email: str = Field(min_length=5, max_length=320)
+    sender_name: str = Field(min_length=1, max_length=120)
+    sender_title: str = Field(default="Web Developer", max_length=120)
+    sender_portfolio_url: str = Field(default="", max_length=300)
+    smtp_password: str = Field(min_length=4, max_length=200)
+    smtp_host: str = Field(default="smtp.gmail.com", max_length=120)
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    imap_host: str = Field(default="imap.gmail.com", max_length=120)
+    imap_port: int = Field(default=993, ge=1, le=65535)
+    test_connection: bool = True
+
+
+class SearchAPIConfigRequest(BaseModel):
+    """Configure optional Brave Search or Google CSE key for automatic email enrichment."""
+
+    provider: str = Field(pattern="^(none|brave|google_cse)$")
+    api_key: str = Field(default="", max_length=300)
+    search_engine_id: str = Field(default="", max_length=200)
+
+
+class LLMConfigRequest(BaseModel):
+    """Configure Google AI (Gemini) or OpenAI copywriter credentials."""
+
+    provider: str = Field(pattern="^(template|gemini|openai)$")
+    api_key: str = Field(default="", max_length=300)
+    model: str = Field(default="gemini-3-flash-preview", max_length=80)
+    test_connection: bool = True
+
+
+class GooglePlacesConfigRequest(BaseModel):
+    """Configure optional Google Places API (New) key for ratings & review signals."""
+
+    api_key: str = Field(default="", max_length=300)
+    test_connection: bool = True
+
+
+class InboxReplyRequest(BaseModel):
+    """Direct reply payload sent from the Inbox & Replies dashboard view."""
+
+    subject: str = Field(min_length=1, max_length=300)
+    body: str = Field(min_length=2)
+
+
+class BulkSequenceIdsRequest(BaseModel):
+    """Payload for bulk approve or bulk discard/delete of sequences."""
+
+    sequence_ids: list[int] = Field(min_length=1, max_length=200)
+    delete_permanently: bool = False
+
+
+def _detect_lan_ip() -> str | None:
+    """Return this machine's local Wi-Fi/LAN IPv4 address for same-network phone access."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        return None
+    return None
+
+
+def _serialize_message(msg: Message) -> dict[str, Any]:
+    lint = lint_draft(msg.step, msg.subject, msg.body) if msg.direction == "out" else None
+    return {
+        "id": msg.id,
+        "sequence_id": msg.sequence_id,
+        "lead_id": msg.lead_id,
+        "direction": msg.direction,
+        "step": msg.step,
+        "subject": msg.subject,
+        "body": msg.body,
+        "status": msg.status,
+        "sentiment": msg.sentiment,
+        "dry_run": msg.dry_run,
+        "scheduled_for": msg.scheduled_for.isoformat() if msg.scheduled_for else None,
+        "sent_at": msg.sent_at.isoformat() if msg.sent_at else None,
+        "lint": lint.to_dict() if lint else None,
+    }
+
+
+def _serialize_sequence_review(seq: Sequence, db: Session) -> dict[str, Any]:
+    lead = seq.lead
+    contact = db.get(Contact, seq.contact_id)
+    recipient_email = contact.email if contact else None
+    sit_code, sit_label = classify_lead_situation(lead)
+    quality_flags = get_lead_quality_flags(lead, recipient_email=recipient_email)
+    messages = sorted(
+        (m for m in seq.messages if m.direction == "out"),
+        key=lambda m: (m.step, m.id),
+    )
+    meta = lead.metadata_json or {}
+    return {
+        "id": seq.id,
+        "campaign_id": seq.campaign_id,
+        "campaign_name": seq.campaign.name if seq.campaign else None,
+        "lead_id": seq.lead_id,
+        "contact_id": seq.contact_id,
+        "recipient_email": recipient_email,
+        "business_name": lead.business_name,
+        "niche_key": lead.niche_key,
+        "city": lead.city,
+        "country_code": lead.country_code,
+        "timezone": lead.timezone,
+        "website_url": lead.website_url,
+        "social_url": lead.social_url,
+        "need_score": lead.need_score,
+        "need_bucket": lead.need_bucket,
+        "situation_code": sit_code,
+        "situation_label": sit_label,
+        "quality_flags": quality_flags,
+        "google_rating": meta.get("google_rating"),
+        "google_review_count": meta.get("google_review_count"),
+        "google_maps_url": meta.get("google_maps_url"),
+        "google_search_url": build_google_search_url(lead),
+        "outreach_brief": meta.get("outreach_brief"),
+        "audit_reasons": lead.audit.reasons_json if lead.audit else [],
+        "current_step": seq.current_step,
+        "max_steps": seq.max_steps,
+        "state": seq.state,
+        "stop_reason": seq.stop_reason,
+        "next_send_at": seq.next_send_at.isoformat() if seq.next_send_at else None,
+        "messages": [_serialize_message(m) for m in messages],
+    }
+
+
+def _serialize_audit(audit: WebsiteAudit | None) -> dict[str, Any] | None:
+    if audit is None:
+        return None
+    return {
+        "scanned_at": audit.scanned_at.isoformat() if audit.scanned_at else None,
+        "final_url": audit.final_url,
+        "http_status": audit.http_status,
+        "reachable": audit.reachable,
+        "is_parked_or_dead": audit.is_parked_or_dead,
+        "redirects_to_social": audit.redirects_to_social,
+        "has_https": audit.has_https,
+        "ssl_valid": audit.ssl_valid,
+        "ssl_error": audit.ssl_error,
+        "has_mobile_viewport": audit.has_mobile_viewport,
+        "mobile_pagespeed_score": audit.mobile_pagespeed_score,
+        "mobile_lcp_ms": audit.mobile_lcp_ms,
+        "copyright_year": audit.copyright_year,
+        "has_contact_form": audit.has_contact_form,
+        "has_booking_cta": audit.has_booking_cta,
+        "has_title": audit.has_title,
+        "has_meta_description": audit.has_meta_description,
+        "has_h1": audit.has_h1,
+        "has_og_tags": audit.has_og_tags,
+        "detected_tech": audit.detected_tech,
+        "need_score": audit.need_score,
+        "reasons": audit.reasons_json or [],
+    }
+
+
+def _serialize_contact(c: Contact) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "email": c.email,
+        "source": c.source,
+        "contact_type": c.contact_type,
+        "rank_score": c.rank_score,
+        "syntax_valid": c.syntax_valid,
+        "is_disposable": c.is_disposable,
+        "mx_valid": c.mx_valid,
+        "mx_hosts": c.mx_hosts_json or [],
+        "verification_status": c.verification_status,
+        "is_primary": c.is_primary,
+        "verified_at": c.verified_at.isoformat() if c.verified_at else None,
+    }
+
+
+def _serialize_campaign(c: Campaign, lead_count: int = 0) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "name": c.name,
+        "country_code": c.country_code,
+        "city": c.city,
+        "city_preset_key": c.city_preset_key,
+        "timezone": c.timezone,
+        "niche_key": c.niche_key,
+        "sources": c.sources_json,
+        "daily_cap": c.daily_cap,
+        "review_mode": c.review_mode,
+        "status": c.status,
+        "lead_count": lead_count,
+        "last_scan_at": c.last_scan_at.isoformat() if c.last_scan_at else None,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+def _serialize_lead(lead: Lead, primary_email: str | None = None) -> dict[str, Any]:
+    sit_code, sit_label = classify_lead_situation(lead)
+    quality_flags = get_lead_quality_flags(lead, recipient_email=primary_email)
+    meta = lead.metadata_json or {}
+    if "whatsapp_capable" in meta:
+        wa_capable = bool(meta.get("whatsapp_capable"))
+        wa_status = str(meta.get("whatsapp_status") or "no_phone")
+        wa_e164 = meta.get("whatsapp_e164")
+        wa_url = meta.get("whatsapp_url")
+    else:
+        ver = classify_phone_for_whatsapp(
+            lead.phone,
+            lead.country_code,
+            explicit_wa_digits=meta.get("whatsapp_explicit_digits"),
+        )
+        wa_capable = ver.whatsapp_capable
+        wa_status = ver.status
+        wa_e164 = ver.e164_digits if ver.whatsapp_capable else None
+        wa_url = ver.wa_url if ver.whatsapp_capable else None
+    return {
+        "id": lead.id,
+        "campaign_id": lead.campaign_id,
+        "business_name": lead.business_name,
+        "niche_key": lead.niche_key,
+        "city": lead.city,
+        "region": lead.region,
+        "country_code": lead.country_code,
+        "timezone": lead.timezone,
+        "address": lead.address,
+        "phone": lead.phone,
+        "website_url": lead.website_url,
+        "root_domain": lead.root_domain,
+        "social_url": lead.social_url,
+        "primary_email": primary_email,
+        "source": lead.source,
+        "status": lead.status,
+        "need_score": lead.need_score,
+        "need_bucket": lead.need_bucket,
+        "situation_code": sit_code,
+        "situation_label": sit_label,
+        "quality_flags": quality_flags,
+        "google_rating": meta.get("google_rating"),
+        "google_review_count": meta.get("google_review_count"),
+        "google_maps_url": meta.get("google_maps_url"),
+        "whatsapp_capable": wa_capable,
+        "whatsapp_status": wa_status,
+        "whatsapp_e164": wa_e164,
+        "whatsapp_url": wa_url,
+        "call_dm_only": lead.call_dm_only,
+        "created_at": lead.created_at.isoformat() if lead.created_at else None,
+    }
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Ensure SQLite schema and default settings exist on startup and manage Autopilot."""
+    init_db()
+    cfg = get_settings()
+    start_loop = cfg.app_env != "test"
+    if start_loop:
+        autopilot_loop.start()
+    try:
+        yield
+    finally:
+        if start_loop:
+            await autopilot_loop.stop()
+
+
+def create_app() -> FastAPI:
+    """Construct the FastAPI application instance."""
+    settings = get_settings()
+    app = FastAPI(
+        title="Mhide Client Acquisition Engine",
+        version=__version__,
+        description=(
+            "Autonomous zero-cost-to-start international website client discovery, "
+            "audit, verification, and deliverability-safe outreach system."
+        ),
+        lifespan=lifespan,
+    )
+
+    web_dir = Path(__file__).parent / "web"
+    if web_dir.exists():
+        app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
+
+    # Optional cloud passcode protection (active only when DASHBOARD_PASSWORD is set)
+    def _auth_token(secret: str) -> str:
+        import hashlib
+
+        return hashlib.sha256(f"mhide-outreach::{secret}".encode("utf-8")).hexdigest()
+
+    @app.middleware("http")
+    async def dashboard_password_gate(request: Request, call_next: Any):
+        cfg = get_settings()
+        pw = (cfg.dashboard_password or "").strip()
+        if not pw:
+            return await call_next(request)
+        path = request.url.path
+        if path in ("/health", "/auth/login", "/auth/logout") or path.startswith("/static/"):
+            return await call_next(request)
+        cookie_val = request.cookies.get("mhide_auth", "")
+        if cookie_val == _auth_token(pw):
+            return await call_next(request)
+        if path == "/":
+            return HTMLResponse(
+                """<!DOCTYPE html><html lang="en"><head>
+                <meta charset="UTF-8" />
+                <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+                <title>Mhide Outreach · Unlock</title>
+                <style>
+                  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b14;color:#eef2ff;font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;padding:20px;}
+                  .box{width:min(380px,100%);background:#101727;border:1px solid rgba(148,163,184,0.25);border-radius:16px;padding:26px 22px;box-shadow:0 20px 50px rgba(0,0,0,.5);}
+                  h1{margin:0 0 6px;font-size:20px;} p{margin:0 0 18px;color:#94a3b8;font-size:13px;}
+                  input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;border:1px solid rgba(148,163,184,.28);background:#141d31;color:#fff;font-size:16px;margin-bottom:12px;}
+                  button{width:100%;padding:12px;border:none;border-radius:10px;background:linear-gradient(135deg,#5b8cff,#8b5cf6);color:#fff;font-size:15px;font-weight:600;cursor:pointer;}
+                  .err{color:#fca5a5;font-size:12.5px;margin-top:10px;min-height:18px;}
+                </style></head><body>
+                <form class="box" id="f">
+                  <h1>Mhide Outreach</h1>
+                  <p>Enter your dashboard passcode to continue.</p>
+                  <input id="pw" type="password" placeholder="Passcode" autocomplete="current-password" required autofocus />
+                  <button type="submit">Unlock Dashboard</button>
+                  <div class="err" id="err"></div>
+                </form>
+                <script>
+                  document.getElementById('f').addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    const r = await fetch('/auth/login', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({password: document.getElementById('pw').value})});
+                    if (r.ok) location.reload();
+                    else document.getElementById('err').textContent = 'Incorrect passcode.';
+                  });
+                </script></body></html>""",
+                status_code=401,
+            )
+        return JSONResponse({"detail": "Authentication required."}, status_code=401)
+
+    @app.post("/auth/login", tags=["system"])
+    def dashboard_login(payload: dict[str, str]) -> JSONResponse:
+        cfg = get_settings()
+        pw = (cfg.dashboard_password or "").strip()
+        if not pw or payload.get("password", "").strip() == pw:
+            resp = JSONResponse({"ok": True})
+            if pw:
+                resp.set_cookie(
+                    "mhide_auth",
+                    _auth_token(pw),
+                    httponly=True,
+                    samesite="lax",
+                    max_age=60 * 60 * 24 * 30,
+                )
+            return resp
+        raise HTTPException(status_code=401, detail="Incorrect passcode.")
+
+    @app.post("/auth/logout", tags=["system"])
+    def dashboard_logout() -> JSONResponse:
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie("mhide_auth")
+        return resp
+
+    @app.get("/", include_in_schema=False)
+    def serve_dashboard() -> FileResponse:
+        index_path = web_dir / "index.html"
+        if not index_path.exists():
+            raise HTTPException(status_code=404, detail="Dashboard UI not built.")
+        return FileResponse(str(index_path))
+
+    @app.get("/overview", tags=["dashboard"])
+    def dashboard_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
+        cfg = get_settings()
+        tripped, bounce_rate = evaluate_bounce_circuit_breaker(db, settings=cfg)
+        raw_cap = get_runtime_setting(db, "daily_cap", cfg.default_daily_cap)
+        daily_cap = cfg.effective_daily_cap(int(raw_cap))
+
+        total_leads = int(db.execute(select(func.count(Lead.id))).scalar() or 0)
+        qualified_hot = int(
+            db.execute(
+                select(func.count(Lead.id)).where(Lead.need_bucket == "hot")
+            ).scalar()
+            or 0
+        )
+        qualified_warm = int(
+            db.execute(
+                select(func.count(Lead.id)).where(Lead.need_bucket == "warm")
+            ).scalar()
+            or 0
+        )
+        call_dm_leads = int(
+            db.execute(
+                select(func.count(Lead.id)).where(Lead.call_dm_only.is_(True))
+            ).scalar()
+            or 0
+        )
+        verified_contacts = int(
+            db.execute(
+                select(func.count(Contact.id)).where(
+                    Contact.is_primary.is_(True),
+                    Contact.verification_status.in_(("valid", "unverified")),
+                )
+            ).scalar()
+            or 0
+        )
+        drafts_waiting = int(
+            db.execute(
+                select(func.count(Sequence.id)).where(Sequence.state == "draft")
+            ).scalar()
+            or 0
+        )
+        approved_ready = int(
+            db.execute(
+                select(func.count(Sequence.id)).where(
+                    Sequence.state.in_(("approved", "active"))
+                )
+            ).scalar()
+            or 0
+        )
+        sent_total = int(
+            db.execute(
+                select(func.count(Message.id)).where(
+                    Message.direction == "out",
+                    Message.status.in_(("sent", "bounced")),
+                )
+            ).scalar()
+            or 0
+        )
+        replied_leads = int(
+            db.execute(
+                select(func.count(Lead.id)).where(Lead.status == "replied")
+            ).scalar()
+            or 0
+        )
+        won_leads = int(
+            db.execute(
+                select(func.count(Lead.id)).where(Lead.status == "won")
+            ).scalar()
+            or 0
+        )
+        bounced_leads = int(
+            db.execute(
+                select(func.count(Lead.id)).where(Lead.status == "bounced")
+            ).scalar()
+            or 0
+        )
+        campaigns_count = int(db.execute(select(func.count(Campaign.id))).scalar() or 0)
+        suppression_count = int(
+            db.execute(select(func.count(SuppressionEntry.id))).scalar() or 0
+        )
+
+        logs = (
+            db.execute(select(SendLog).order_by(SendLog.id.desc()).limit(20))
+            .scalars()
+            .all()
+        )
+
+        from app.adapters.search_api import SearchAPIAdapter
+
+        real_sent = int(
+            db.execute(
+                select(func.count(Message.id)).where(
+                    Message.direction == "out",
+                    Message.status == "sent",
+                    Message.dry_run.is_(False),
+                )
+            ).scalar()
+            or 0
+        )
+
+        return {
+            "status": {
+                "dry_run": bool(get_runtime_setting(db, "dry_run", cfg.dry_run)),
+                "review_mode": bool(get_runtime_setting(db, "review_mode", cfg.review_mode)),
+                "global_pause": bool(get_runtime_setting(db, "global_pause", False)),
+                "circuit_breaker_tripped": bool(
+                    get_runtime_setting(db, "circuit_breaker_tripped", tripped)
+                ),
+                "circuit_breaker_reason": str(
+                    get_runtime_setting(db, "circuit_breaker_reason", "")
+                ),
+                "sent_today": count_sent_today(db),
+                "daily_cap": daily_cap,
+                "hard_daily_ceiling": cfg.hard_daily_ceiling,
+                "bounce_rate": round(bounce_rate, 4),
+                "sender_email": cfg.sender_email,
+                "is_gmail_address": cfg.is_gmail_address,
+                "smtp_configured": GmailSMTPAdapter(settings=cfg).is_configured,
+                "llm_provider": cfg.llm_provider,
+                "llm_model": cfg.llm_model or ("gemini-2.5-flash" if cfg.llm_provider == "gemini" else ""),
+                "gemini_configured": bool(cfg.gemini_api_key.strip()),
+                "places_api_configured": bool(cfg.google_places_api_key.strip()),
+                "search_api_configured": SearchAPIAdapter(settings=cfg).is_configured,
+                "phone_url": (
+                    f"http://{lan_ip}:{cfg.port}"
+                    if (lan_ip := _detect_lan_ip())
+                    else None
+                ),
+            },
+            "autopilot": get_autopilot_status(db, settings=cfg),
+            "warmup": {
+                **get_warmup_recommendation(real_sent, cfg.is_gmail_address),
+                "real_sent_total": real_sent,
+            },
+            "funnel": {
+                "campaigns": campaigns_count,
+                "found": total_leads,
+                "hot": qualified_hot,
+                "warm": qualified_warm,
+                "verified_emails": verified_contacts,
+                "call_dm_only": call_dm_leads,
+                "drafts_waiting": drafts_waiting,
+                "approved_active": approved_ready,
+                "sent_total": sent_total,
+                "replied": replied_leads,
+                "won": won_leads,
+                "bounced": bounced_leads,
+                "suppressed": suppression_count,
+            },
+            "recent_logs": [
+                {
+                    "id": log.id,
+                    "event_type": log.event_type,
+                    "detail": log.detail,
+                    "log_date": log.log_date,
+                    "created_at": log.created_at.isoformat() if log.created_at else None,
+                }
+                for log in logs
+            ],
+        }
+
+    @app.get("/leads", tags=["leads"])
+    def list_all_leads(
+        campaign_id: int | None = Query(default=None),
+        has_email: bool | None = Query(default=None),
+        call_dm_only: bool | None = Query(default=None),
+        whatsapp_only: bool | None = Query(default=None),
+        status: str | None = Query(default=None),
+        need_bucket: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        limit: int = Query(default=150, ge=1, le=500),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        stmt = select(Lead)
+        if campaign_id is not None:
+            stmt = stmt.where(Lead.campaign_id == campaign_id)
+        if call_dm_only is not None:
+            stmt = stmt.where(Lead.call_dm_only.is_(call_dm_only))
+        if status:
+            stmt = stmt.where(Lead.status == status)
+        if need_bucket:
+            stmt = stmt.where(Lead.need_bucket == need_bucket)
+        if q and q.strip():
+            needle = f"%{q.strip().lower()}%"
+            matching_lead_ids = select(Contact.lead_id).where(
+                func.lower(Contact.email).like(needle)
+            )
+            stmt = stmt.where(
+                or_(
+                    func.lower(Lead.business_name).like(needle),
+                    func.lower(Lead.city).like(needle),
+                    func.lower(func.coalesce(Lead.root_domain, "")).like(needle),
+                    func.lower(func.coalesce(Lead.phone, "")).like(needle),
+                    func.lower(Lead.niche_key).like(needle),
+                    Lead.id.in_(matching_lead_ids),
+                )
+            )
+        stmt = stmt.order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc()).limit(limit)
+
+        leads = db.execute(stmt).scalars().all()
+        lead_ids = [lead.id for lead in leads]
+        email_map: dict[int, tuple[str, str]] = {}
+        if lead_ids:
+            rows = db.execute(
+                select(Contact.lead_id, Contact.email, Contact.verification_status).where(
+                    Contact.lead_id.in_(lead_ids), Contact.is_primary.is_(True)
+                )
+            ).all()
+            email_map = {lid: (em, vs) for lid, em, vs in rows}
+
+        results = []
+        for lead in leads:
+            pair = email_map.get(lead.id)
+            primary_email = pair[0] if pair else None
+            ver_status = pair[1] if pair else None
+            if has_email is True and not primary_email:
+                continue
+            if has_email is False and primary_email:
+                continue
+            item = _serialize_lead(lead, primary_email=primary_email)
+            if whatsapp_only is True and not item["whatsapp_capable"]:
+                continue
+            item["verification_status"] = ver_status
+            results.append(item)
+        return results
+
+    @app.post(
+        "/campaigns/{campaign_id}/pipeline-jobs",
+        tags=["campaigns"],
+        status_code=202,
+    )
+    async def start_campaign_pipeline_job(
+        campaign_id: int,
+        payload: PipelineRunRequest | None = None,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        campaign = db.get(Campaign, campaign_id)
+        if campaign is None:
+            raise HTTPException(
+                status_code=404, detail=f"Campaign {campaign_id} not found."
+            )
+        req = payload or PipelineRunRequest()
+        job = job_manager.create(
+            kind="pipeline",
+            title=f"Campaign pipeline · {campaign.name}",
+            campaign_id=campaign_id,
+            stages=[
+                "Discovering businesses",
+                "Auditing websites",
+                "Enriching Google reviews",
+                "Verifying email contacts",
+                "Generating Gemini drafts",
+            ],
+        )
+        session_factory = make_session_factory()
+
+        async def run(progress: Any) -> dict[str, Any]:
+            with session_factory() as job_db:
+                progress(
+                    percent=6,
+                    stage_index=0,
+                    stage_label="Discovering businesses",
+                    detail=f"Searching {campaign.city} · {campaign.niche_key.replace('_', ' ')}",
+                )
+                discovery = await run_discovery(
+                    job_db,
+                    campaign_id,
+                    limit=req.discover_limit,
+                    use_cache=req.use_cache,
+                )
+                progress(
+                    percent=22,
+                    stage_index=1,
+                    stage_label="Auditing websites",
+                    detail=f"Found {discovery.inserted} new · starting website checks",
+                )
+
+                def _scan_prog(idx: int, total: int, name: str) -> None:
+                    pct = 22 + int((idx / max(1, total)) * 22)
+                    progress(
+                        percent=pct,
+                        stage_index=1,
+                        stage_label="Auditing websites",
+                        detail=f"Auditing {idx}/{total}: {name}",
+                    )
+
+                scan = await run_campaign_scan(
+                    job_db,
+                    campaign_id,
+                    limit=req.discover_limit,
+                    use_pagespeed=req.use_pagespeed,
+                    progress_cb=_scan_prog,
+                )
+                progress(
+                    percent=45,
+                    stage_index=2,
+                    stage_label="Enriching Google reviews",
+                    detail=f"Audit complete ({scan.hot} hot) · pulling ratings & review signals",
+                )
+
+                def _rev_prog(idx: int, total: int, name: str) -> None:
+                    pct = 45 + int((idx / max(1, total)) * 15)
+                    progress(
+                        percent=pct,
+                        stage_index=2,
+                        stage_label="Enriching Google reviews",
+                        detail=f"Ratings {idx}/{total}: {name}",
+                    )
+
+                reviews = await run_campaign_places_enrichment(
+                    job_db,
+                    campaign_id,
+                    limit=req.discover_limit,
+                    progress_cb=_rev_prog,
+                )
+                progress(
+                    percent=61,
+                    stage_index=3,
+                    stage_label="Verifying email contacts",
+                    detail=f"Reviews enriched ({reviews.enriched}) · finding & MX-checking emails",
+                )
+
+                def _email_prog(idx: int, total: int, name: str) -> None:
+                    pct = 61 + int((idx / max(1, total)) * 20)
+                    progress(
+                        percent=pct,
+                        stage_index=3,
+                        stage_label="Verifying email contacts",
+                        detail=f"Checking emails {idx}/{total}: {name}",
+                    )
+
+                emails = await run_email_finding(
+                    job_db,
+                    campaign_id,
+                    limit=req.discover_limit,
+                    progress_cb=_email_prog,
+                )
+                progress(
+                    percent=82,
+                    stage_index=4,
+                    stage_label="Generating Gemini drafts",
+                    detail=(
+                        f"{emails.leads_with_valid_email} valid contacts · "
+                        "writing & linting 3-step emails"
+                    ),
+                )
+
+                def _draft_prog(idx: int, total: int, name: str) -> None:
+                    pct = 82 + int((idx / max(1, total)) * 17)
+                    progress(
+                        percent=pct,
+                        stage_index=4,
+                        stage_label="Generating Gemini drafts",
+                        detail=f"Drafting {idx}/{total}: {name}",
+                    )
+
+                drafts = await generate_drafts_for_campaign(
+                    job_db,
+                    campaign_id,
+                    limit=req.discover_limit,
+                    progress_cb=_draft_prog,
+                )
+                return {
+                    "discovery": discovery.to_dict(),
+                    "scan": scan.to_dict(),
+                    "reviews": reviews.to_dict(),
+                    "emails": emails.to_dict(),
+                    "drafts": drafts.to_dict(),
+                }
+
+        job_manager.launch(job, run)
+        return {"job_id": job.id, "status": job.status}
+
+    @app.post(
+        "/campaigns/{campaign_id}/jobs/{step}",
+        tags=["campaigns"],
+        status_code=202,
+    )
+    async def start_campaign_step_job(
+        campaign_id: int,
+        step: str,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        campaign = db.get(Campaign, campaign_id)
+        if campaign is None:
+            raise HTTPException(
+                status_code=404, detail=f"Campaign {campaign_id} not found."
+            )
+        step_map = {
+            "discover": ("Discovering businesses", "discover"),
+            "scan": ("Auditing websites", "scan"),
+            "find-emails": ("Verifying email contacts", "find_emails"),
+            "enrich-reviews": ("Fetching Google ratings & reviews", "enrich_reviews"),
+            "generate-drafts": ("Generating draft sequences", "generate_drafts"),
+        }
+        if step not in step_map:
+            raise HTTPException(status_code=400, detail=f"Unknown step '{step}'.")
+        label, kind = step_map[step]
+        job = job_manager.create(
+            kind=kind,
+            title=f"{label} · {campaign.name}",
+            campaign_id=campaign_id,
+            stages=[label],
+        )
+        session_factory = make_session_factory()
+
+        async def run_step_job(progress: Any) -> dict[str, Any]:
+            with session_factory() as job_db:
+                def _cb(idx: int, total: int, name: str) -> None:
+                    pct = 10 + int((idx / max(1, total)) * 88)
+                    progress(percent=pct, stage_index=0, stage_label=label, detail=f"{idx}/{total}: {name}")
+
+                progress(percent=10, stage_index=0, stage_label=label, detail="Starting…")
+                if step == "discover":
+                    res = await run_discovery(job_db, campaign_id, limit=30, use_cache=True)
+                    return res.to_dict()
+                if step == "scan":
+                    res = await run_campaign_scan(job_db, campaign_id, limit=30, progress_cb=_cb)
+                    return res.to_dict()
+                if step == "find-emails":
+                    res = await run_email_finding(job_db, campaign_id, limit=30, progress_cb=_cb)
+                    return res.to_dict()
+                if step == "enrich-reviews":
+                    res = await run_campaign_places_enrichment(job_db, campaign_id, limit=25, progress_cb=_cb)
+                    return res.to_dict()
+                res = await generate_drafts_for_campaign(job_db, campaign_id, limit=30, progress_cb=_cb)
+                return res.to_dict()
+
+        job_manager.launch(job, run_step_job)
+        return {"job_id": job.id, "status": job.status}
+
+    @app.get("/jobs", tags=["dashboard"])
+    def list_recent_jobs(limit: int = Query(default=15, ge=1, le=50)) -> list[dict[str, Any]]:
+        return job_manager.list_recent(limit=limit)
+
+    @app.get("/jobs/{job_id}", tags=["dashboard"])
+    def get_background_job(job_id: str) -> dict[str, Any]:
+        job = job_manager.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
+        return job.to_dict()
+
+    @app.get("/search", tags=["dashboard"])
+    def global_search(
+        q: str = Query(min_length=1, max_length=120),
+        limit: int = Query(default=12, ge=1, le=50),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        term = q.strip().lower()
+        needle = f"%{term}%"
+
+        matching_campaigns = (
+            db.execute(
+                select(Campaign)
+                .where(
+                    or_(
+                        func.lower(Campaign.name).like(needle),
+                        func.lower(Campaign.city).like(needle),
+                        func.lower(Campaign.niche_key).like(needle),
+                    )
+                )
+                .order_by(Campaign.id.desc())
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+
+        contact_lead_ids = select(Contact.lead_id).where(
+            func.lower(Contact.email).like(needle)
+        )
+        matching_leads = (
+            db.execute(
+                select(Lead)
+                .where(
+                    or_(
+                        func.lower(Lead.business_name).like(needle),
+                        func.lower(Lead.city).like(needle),
+                        func.lower(func.coalesce(Lead.root_domain, "")).like(needle),
+                        func.lower(func.coalesce(Lead.phone, "")).like(needle),
+                        func.lower(Lead.niche_key).like(needle),
+                        func.lower(Lead.status).like(needle),
+                        Lead.id.in_(contact_lead_ids),
+                    )
+                )
+                .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+        lead_ids = [l.id for l in matching_leads]
+        emails_by_lead: dict[int, str] = {}
+        if lead_ids:
+            for lid, em in db.execute(
+                select(Contact.lead_id, Contact.email).where(
+                    Contact.lead_id.in_(lead_ids), Contact.is_primary.is_(True)
+                )
+            ).all():
+                emails_by_lead[lid] = em
+
+        matching_replies = (
+            db.execute(
+                select(Message)
+                .where(
+                    Message.direction == "in",
+                    or_(
+                        func.lower(Message.subject).like(needle),
+                        func.lower(Message.body).like(needle),
+                    ),
+                )
+                .order_by(Message.id.desc())
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+
+        return {
+            "query": q.strip(),
+            "campaigns": [
+                {"id": c.id, "name": c.name, "city": c.city, "country_code": c.country_code}
+                for c in matching_campaigns
+            ],
+            "leads": [
+                {
+                    "id": l.id,
+                    "business_name": l.business_name,
+                    "city": l.city,
+                    "country_code": l.country_code,
+                    "need_score": l.need_score,
+                    "need_bucket": l.need_bucket,
+                    "status": l.status,
+                    "primary_email": emails_by_lead.get(l.id),
+                }
+                for l in matching_leads
+            ],
+            "replies": [
+                {
+                    "id": m.id,
+                    "lead_id": m.lead_id,
+                    "subject": m.subject,
+                    "sentiment": m.sentiment,
+                }
+                for m in matching_replies
+            ],
+        }
+
+    @app.post("/campaigns/{campaign_id}/run-pipeline", tags=["campaigns"])
+    async def run_full_campaign_pipeline(
+        campaign_id: int,
+        payload: PipelineRunRequest | None = None,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        req = payload or PipelineRunRequest()
+        try:
+            d_sum = await run_discovery(
+                db, campaign_id, limit=req.discover_limit, use_cache=req.use_cache
+            )
+            s_sum = await run_campaign_scan(
+                db, campaign_id, limit=req.discover_limit, use_pagespeed=req.use_pagespeed
+            )
+            r_sum = await run_campaign_places_enrichment(
+                db, campaign_id, limit=req.discover_limit
+            )
+            e_sum = await run_email_finding(
+                db, campaign_id, limit=req.discover_limit
+            )
+            c_sum = await generate_drafts_for_campaign(
+                db, campaign_id, limit=req.discover_limit
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        return {
+            "discovery": d_sum.to_dict(),
+            "scan": s_sum.to_dict(),
+            "reviews": r_sum.to_dict(),
+            "emails": e_sum.to_dict(),
+            "drafts": c_sum.to_dict(),
+        }
+
+    @app.get("/export/leads.csv", tags=["safety"])
+    def export_leads_csv(db: Session = Depends(get_db)) -> StreamingResponse:
+        leads = db.execute(
+            select(Lead).order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+        ).scalars().all()
+        contacts = {
+            lid: (em, vs)
+            for lid, em, vs in db.execute(
+                select(Contact.lead_id, Contact.email, Contact.verification_status).where(
+                    Contact.is_primary.is_(True)
+                )
+            ).all()
+        }
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "id", "campaign_id", "business_name", "niche", "city", "country",
+            "timezone", "website_url", "social_url", "phone", "primary_email",
+            "email_status", "need_score", "need_bucket", "status", "call_dm_only",
+            "audit_reasons",
+        ])
+        for lead in leads:
+            em, vs = contacts.get(lead.id, ("", ""))
+            reasons = " | ".join(lead.audit.reasons_json) if (lead.audit and lead.audit.reasons_json) else ""
+            writer.writerow([
+                lead.id, lead.campaign_id, lead.business_name, lead.niche_key,
+                lead.city, lead.country_code, lead.timezone, lead.website_url or "",
+                lead.social_url or "", lead.phone or "", em, vs,
+                lead.need_score if lead.need_score is not None else "",
+                lead.need_bucket, lead.status, lead.call_dm_only, reasons,
+            ])
+        buf.seek(0)
+        return StreamingResponse(
+            iter([buf.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="mhide_leads_backup.csv"'},
+        )
+
+    @app.get("/health", tags=["system"])
+    def health() -> dict[str, Any]:
+        cfg = get_settings()
+        db_info = get_db_diagnostics()
+        return {
+            "status": "ok",
+            "version": __version__,
+            "app_env": cfg.app_env,
+            "dry_run": cfg.dry_run,
+            "review_mode": cfg.review_mode,
+            "sender_email": cfg.sender_email,
+            "is_gmail_address": cfg.is_gmail_address,
+            "effective_daily_cap": cfg.effective_daily_cap(),
+            "hard_daily_ceiling": cfg.hard_daily_ceiling,
+            "mail_provider": cfg.mail_provider,
+            "llm_provider": cfg.llm_provider,
+            "database": db_info,
+        }
+
+    @app.get("/presets", tags=["config"])
+    def presets() -> dict[str, Any]:
+        return list_presets()
+
+    @app.post("/campaigns", tags=["campaigns"], status_code=201)
+    def create_campaign(
+        payload: CampaignCreateRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        cfg = get_settings()
+        niche = get_niche_preset(payload.niche_key)
+        if niche is None:
+            raise HTTPException(
+                status_code=400, detail=f"Unknown niche_key '{payload.niche_key}'."
+            )
+
+        city_preset = (
+            get_city_preset(payload.city_preset_key)
+            if payload.city_preset_key
+            else None
+        )
+        if payload.city_preset_key and city_preset is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown city_preset_key '{payload.city_preset_key}'.",
+            )
+
+        if city_preset:
+            country_code = city_preset.country_code
+            city = city_preset.city
+            tz = city_preset.timezone
+        else:
+            if not payload.country_code or not payload.city:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Provide either city_preset_key or both country_code and city.",
+                )
+            country_code = payload.country_code.upper()
+            city = payload.city.strip()
+            tz = (
+                payload.timezone
+                or get_timezone_for_city(country_code, city)
+                or "UTC"
+            )
+
+        campaign_name = payload.name or f"{city} — {niche.label}"
+        daily_cap = cfg.effective_daily_cap(payload.daily_cap)
+        review_mode = cfg.review_mode if payload.review_mode is None else payload.review_mode
+
+        campaign = Campaign(
+            name=campaign_name,
+            country_code=country_code,
+            city=city,
+            city_preset_key=city_preset.key if city_preset else None,
+            timezone=tz,
+            niche_key=niche.key,
+            sources_json=payload.sources or ["overpass"],
+            daily_cap=daily_cap,
+            review_mode=review_mode,
+        )
+        db.add(campaign)
+        db.commit()
+        db.refresh(campaign)
+        return _serialize_campaign(campaign, lead_count=0)
+
+    @app.get("/campaigns", tags=["campaigns"])
+    def list_campaigns(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        counts = dict(
+            db.execute(
+                select(Lead.campaign_id, func.count(Lead.id)).group_by(Lead.campaign_id)
+            ).all()
+        )
+        campaigns = (
+            db.execute(select(Campaign).order_by(Campaign.id.desc())).scalars().all()
+        )
+        return [
+            _serialize_campaign(c, lead_count=int(counts.get(c.id, 0)))
+            for c in campaigns
+        ]
+
+    @app.delete("/campaigns/{campaign_id}", tags=["campaigns"])
+    def delete_campaign(
+        campaign_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        campaign = db.get(Campaign, campaign_id)
+        if campaign is None:
+            raise HTTPException(
+                status_code=404, detail=f"Campaign {campaign_id} not found."
+            )
+        db.delete(campaign)
+        db.commit()
+        return {"deleted": True, "id": campaign_id}
+
+    @app.post("/campaigns/{campaign_id}/discover", tags=["discovery"])
+    async def discover_for_campaign(
+        campaign_id: int,
+        payload: DiscoverRequest | None = None,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        req = payload or DiscoverRequest()
+        try:
+            summary = await run_discovery(
+                db,
+                campaign_id,
+                limit=req.limit,
+                use_cache=req.use_cache,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return summary.to_dict()
+
+    @app.post("/campaigns/{campaign_id}/scan", tags=["audit"])
+    async def scan_campaign_websites(
+        campaign_id: int,
+        payload: ScanRequest | None = None,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        req = payload or ScanRequest()
+        try:
+            summary = await run_campaign_scan(
+                db,
+                campaign_id,
+                limit=req.limit,
+                use_pagespeed=req.use_pagespeed,
+                rescan=req.rescan,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return summary.to_dict()
+
+    @app.post("/campaigns/{campaign_id}/find-emails", tags=["email"])
+    async def find_campaign_emails(
+        campaign_id: int,
+        payload: FindEmailsRequest | None = None,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        req = payload or FindEmailsRequest()
+        try:
+            summary = await run_email_finding(
+                db,
+                campaign_id,
+                limit=req.limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return summary.to_dict()
+
+    @app.post("/campaigns/{campaign_id}/generate-drafts", tags=["copy"])
+    async def generate_campaign_drafts(
+        campaign_id: int,
+        payload: GenerateDraftsRequest | None = None,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        req = payload or GenerateDraftsRequest()
+        try:
+            summary = await generate_drafts_for_campaign(
+                db,
+                campaign_id,
+                limit=req.limit,
+                regenerate=req.regenerate,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return summary.to_dict()
+
+    @app.get("/drafts/counts", tags=["copy"])
+    def draft_sequence_counts(db: Session = Depends(get_db)) -> dict[str, int]:
+        rows = db.execute(
+            select(Sequence.state, func.count(Sequence.id)).group_by(Sequence.state)
+        ).all()
+        counts: dict[str, int] = {
+            "draft": 0,
+            "approved": 0,
+            "active": 0,
+            "replied": 0,
+            "stopped": 0,
+            "completed": 0,
+        }
+        for st, cnt in rows:
+            counts[str(st)] = int(cnt)
+        counts["all_open"] = counts["draft"] + counts["approved"] + counts["active"]
+        return counts
+
+    @app.get("/drafts", tags=["copy"])
+    def list_draft_sequences(
+        state: str | None = Query(default="draft"),
+        campaign_id: int | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        stmt = select(Sequence)
+        if state == "all_open":
+            stmt = stmt.where(Sequence.state.in_(("draft", "approved", "active")))
+        elif state:
+            stmt = stmt.where(Sequence.state == state)
+        if campaign_id is not None:
+            stmt = stmt.where(Sequence.campaign_id == campaign_id)
+        stmt = stmt.order_by(Sequence.id.desc()).limit(limit)
+        sequences = db.execute(stmt).scalars().all()
+        return [_serialize_sequence_review(seq, db) for seq in sequences]
+
+    @app.post("/sequences/approve-all-drafts", tags=["copy"])
+    def approve_all_clean_drafts(db: Session = Depends(get_db)) -> dict[str, int]:
+        drafts = (
+            db.execute(select(Sequence).where(Sequence.state == "draft"))
+            .scalars()
+            .all()
+        )
+        approved = 0
+        skipped_flagged = 0
+        skipped_lint = 0
+        for seq in drafts:
+            contact = db.get(Contact, seq.contact_id)
+            flags = get_lead_quality_flags(
+                seq.lead, recipient_email=contact.email if contact else None
+            )
+            if any(f["level"] == "danger" for f in flags):
+                skipped_flagged += 1
+                continue
+            try:
+                approve_sequence(db, seq.id)
+                approved += 1
+            except (ValueError, PermissionError):
+                skipped_lint += 1
+        return {
+            "approved": approved,
+            "skipped_flagged": skipped_flagged,
+            "skipped_lint": skipped_lint,
+        }
+
+    @app.post("/sequences/bulk-discard", tags=["copy"])
+    def bulk_discard_sequences(
+        payload: BulkSequenceIdsRequest, db: Session = Depends(get_db)
+    ) -> dict[str, int]:
+        """Discard or permanently delete selected sequences and mark their leads skipped."""
+        processed = 0
+        deleted = 0
+        discarded = 0
+        for sid in payload.sequence_ids:
+            seq = db.get(Sequence, sid)
+            if seq is None:
+                continue
+            lead = seq.lead
+            if payload.delete_permanently:
+                for msg in list(seq.messages):
+                    if msg.status != "sent":
+                        db.delete(msg)
+                db.delete(seq)
+                if lead is not None:
+                    lead.status = "skipped"
+                deleted += 1
+                processed += 1
+            else:
+                try:
+                    discard_sequence(db, sid)
+                    if lead is not None:
+                        lead.status = "skipped"
+                    discarded += 1
+                    processed += 1
+                except (ValueError, PermissionError):
+                    continue
+        db.commit()
+        return {"processed": processed, "deleted": deleted, "discarded": discarded}
+
+    @app.post("/sequences/bulk-approve", tags=["copy"])
+    def bulk_approve_sequences(
+        payload: BulkSequenceIdsRequest, db: Session = Depends(get_db)
+    ) -> dict[str, int]:
+        """Approve selected draft sequences cleanly (skipping lint failures)."""
+        approved = 0
+        skipped = 0
+        for sid in payload.sequence_ids:
+            seq = db.get(Sequence, sid)
+            if seq is None or seq.state != "draft":
+                skipped += 1
+                continue
+            try:
+                approve_sequence(db, sid)
+                approved += 1
+            except (ValueError, PermissionError):
+                skipped += 1
+        return {"approved": approved, "skipped": skipped}
+
+    @app.patch("/messages/{message_id}", tags=["copy"])
+    def edit_draft_message(
+        message_id: int,
+        payload: UpdateMessageRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        try:
+            msg, lint = update_draft_message(
+                db, message_id, subject=payload.subject, body=payload.body
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"message": _serialize_message(msg), "lint": lint.to_dict()}
+
+    @app.post("/sequences/{sequence_id}/approve", tags=["copy"])
+    def approve_draft_sequence(
+        sequence_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        try:
+            seq = approve_sequence(db, sequence_id)
+        except ValueError as exc:
+            code = 404 if "not found" in str(exc).lower() else 400
+            raise HTTPException(status_code=code, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return _serialize_sequence_review(seq, db)
+
+    @app.post("/sequences/{sequence_id}/discard", tags=["copy"])
+    def discard_draft_sequence(
+        sequence_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        try:
+            seq = discard_sequence(db, sequence_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return _serialize_sequence_review(seq, db)
+
+    @app.post("/sequences/{sequence_id}/send-now", tags=["outreach"])
+    def send_sequence_now(
+        sequence_id: int,
+        auto_approve: bool = Query(default=False),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Immediately dispatch the current step of one sequence (bypasses local time window)."""
+        from datetime import datetime, timezone
+        from app.adapters.gmail_smtp import GmailSMTPAdapter
+        from app.services.copywriter import lint_draft
+        from app.services.normalization import is_suppressed
+        from app.services.scheduler import (
+            _atomic_claim_message,
+            _get_effective_global_cap,
+            _get_thread_headers,
+            count_sent_today,
+            next_window_start_utc,
+        )
+
+        cfg = get_settings()
+        seq = db.get(Sequence, sequence_id)
+        if seq is None:
+            raise HTTPException(status_code=404, detail=f"Sequence {sequence_id} not found.")
+        if seq.state == "draft" and auto_approve:
+            try:
+                seq = approve_sequence(db, sequence_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except PermissionError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if seq.state not in ("approved", "active"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Sequence is '{seq.state}'. Approve it before sending.",
+            )
+        if bool(get_runtime_setting(db, "global_pause", False)):
+            raise HTTPException(status_code=409, detail="Global pause is ON. Resume sending first.")
+        if bool(get_runtime_setting(db, "circuit_breaker_tripped", False)):
+            raise HTTPException(status_code=409, detail="Bounce circuit breaker is tripped. Reset in Settings first.")
+
+        now = datetime.now(timezone.utc)
+        daily_cap = _get_effective_global_cap(db, cfg)
+        sent_today = count_sent_today(db, now_utc=now)
+        if sent_today >= daily_cap:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Daily send cap reached ({sent_today}/{daily_cap}). Try again tomorrow or raise cap safely.",
+            )
+
+        lead = seq.lead
+        contact = db.get(Contact, seq.contact_id)
+        if contact is None:
+            raise HTTPException(status_code=400, detail="Sequence is missing a contact email.")
+        if is_suppressed(db, email=contact.email, domain=lead.root_domain):
+            raise HTTPException(status_code=409, detail="This contact/domain is on your suppression list.")
+
+        msg = db.execute(
+            select(Message)
+            .where(
+                Message.sequence_id == seq.id,
+                Message.direction == "out",
+                Message.step == seq.current_step,
+                Message.status == "approved",
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if msg is None:
+            raise HTTPException(status_code=409, detail="No approved message found for the current step.")
+
+        lint = lint_draft(msg.step, msg.subject, msg.body)
+        if not lint.passed:
+            raise HTTPException(status_code=400, detail=f"Blocked by lint: {'; '.join(lint.issues)}")
+
+        dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+        if not _atomic_claim_message(db, msg.id, now):
+            raise HTTPException(status_code=409, detail="Message was already claimed/sent.")
+
+        in_reply_to, references = _get_thread_headers(db, seq.id)
+        mailer = GmailSMTPAdapter(settings=cfg)
+        result = mailer.send(
+            OutgoingEmail(
+                to_email=contact.email,
+                subject=msg.subject,
+                body=msg.body,
+                from_email=cfg.sender_email,
+                from_name=cfg.sender_name,
+                in_reply_to=in_reply_to,
+                references=references,
+            ),
+            dry_run=dry_run,
+        )
+        campaign = seq.campaign
+        if result.success:
+            msg.status = "sent"
+            msg.dry_run = result.dry_run
+            msg.rfc_message_id = result.rfc_message_id
+            msg.in_reply_to = in_reply_to
+            msg.thread_ref = result.thread_ref
+            msg.sent_at = now
+            msg.error_message = None
+            lead.status = "sent"
+            if seq.current_step == 1:
+                seq.state = "active"
+                seq.current_step = 2
+                seq.next_send_at = next_window_start_utc(
+                    now,
+                    lead.timezone,
+                    min_days_ahead=campaign.seq_delay_step2_days,
+                    allowed_weekdays=campaign.send_weekdays_json,
+                    settings=cfg,
+                )
+            elif seq.current_step == 2:
+                seq.state = "active"
+                seq.current_step = 3
+                gap_days = max(1, campaign.seq_delay_step3_days - campaign.seq_delay_step2_days)
+                seq.next_send_at = next_window_start_utc(
+                    now,
+                    lead.timezone,
+                    min_days_ahead=gap_days,
+                    allowed_weekdays=campaign.send_weekdays_json,
+                    settings=cfg,
+                )
+            else:
+                seq.state = "completed"
+                seq.next_send_at = None
+            event_type = "dry_run_sent" if result.dry_run else "sent"
+            db.add(
+                SendLog(
+                    log_date=now.strftime("%Y-%m-%d"),
+                    event_type=event_type,
+                    campaign_id=campaign.id,
+                    lead_id=lead.id,
+                    message_id=msg.id,
+                    detail=f"Sent step {msg.step} to {contact.email} ({lead.business_name})",
+                )
+            )
+            db.commit()
+            return {
+                "success": True,
+                "dry_run": result.dry_run,
+                "to": contact.email,
+                "step": msg.step,
+                "rfc_message_id": result.rfc_message_id,
+            }
+        msg.status = "failed"
+        msg.error_message = result.error
+        db.add(
+            SendLog(
+                log_date=now.strftime("%Y-%m-%d"),
+                event_type="send_failed",
+                campaign_id=campaign.id,
+                lead_id=lead.id,
+                message_id=msg.id,
+                detail=f"Failed step {msg.step} to {contact.email}: {result.error}",
+            )
+        )
+        db.commit()
+        raise HTTPException(status_code=502, detail=f"Send failed: {result.error}")
+
+    @app.post("/leads/{lead_id}/regenerate-drafts", tags=["copy"])
+    async def regenerate_lead_drafts(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        seq, outcome, warnings, used_fallback = await generate_drafts_for_lead(
+            db, lead, regenerate=True
+        )
+        db.commit()
+        if seq is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Lead does not have a valid primary email contact for drafting.",
+            )
+        db.refresh(seq)
+        return {
+            "outcome": outcome,
+            "lint_warnings": warnings,
+            "used_fallback": used_fallback,
+            "sequence": _serialize_sequence_review(seq, db),
+        }
+
+    @app.get("/leads/{lead_id}", tags=["leads"])
+    def get_lead_detail(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        contacts = (
+            db.execute(
+                select(Contact)
+                .where(Contact.lead_id == lead.id)
+                .order_by(Contact.is_primary.desc(), Contact.rank_score.desc())
+            )
+            .scalars()
+            .all()
+        )
+        primary_email = next((c.email for c in contacts if c.is_primary), None)
+        data = _serialize_lead(lead, primary_email=primary_email)
+        data["brand_summary"] = lead.brand_summary
+        data["audit"] = _serialize_audit(lead.audit)
+        data["contacts"] = [_serialize_contact(c) for c in contacts]
+        return data
+
+    @app.get("/campaigns/{campaign_id}/leads", tags=["leads"])
+    def list_campaign_leads(
+        campaign_id: int,
+        has_website: bool | None = Query(default=None),
+        has_email: bool | None = Query(default=None),
+        status: str | None = Query(default=None),
+        need_bucket: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        if db.get(Campaign, campaign_id) is None:
+            raise HTTPException(
+                status_code=404, detail=f"Campaign {campaign_id} not found."
+            )
+
+        stmt = select(Lead).where(Lead.campaign_id == campaign_id)
+        if has_website is True:
+            stmt = stmt.where(Lead.website_url.is_not(None))
+        elif has_website is False:
+            stmt = stmt.where(Lead.website_url.is_(None))
+        if status:
+            stmt = stmt.where(Lead.status == status)
+        if need_bucket:
+            stmt = stmt.where(Lead.need_bucket == need_bucket)
+        stmt = stmt.order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc()).limit(limit)
+
+        leads = db.execute(stmt).scalars().all()
+        lead_ids = [lead.id for lead in leads]
+        email_map: dict[int, str] = {}
+        if lead_ids:
+            contact_rows = db.execute(
+                select(Contact.lead_id, Contact.email).where(
+                    Contact.lead_id.in_(lead_ids), Contact.is_primary.is_(True)
+                )
+            ).all()
+            email_map = {lid: email for lid, email in contact_rows}
+
+        results = []
+        for lead in leads:
+            primary_email = email_map.get(lead.id)
+            if has_email is True and not primary_email:
+                continue
+            if has_email is False and primary_email:
+                continue
+            results.append(_serialize_lead(lead, primary_email=primary_email))
+        return results
+
+    @app.patch("/leads/{lead_id}", tags=["leads"])
+    async def update_lead_fields(
+        lead_id: int,
+        payload: LeadUpdateRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+
+        if payload.website_url is not None or payload.social_url is not None:
+            raw_site = payload.website_url if payload.website_url is not None else lead.website_url
+            raw_soc = payload.social_url if payload.social_url is not None else lead.social_url
+            site, root, soc = split_website_and_social(raw_site or None, raw_soc or None)
+            lead.website_url = site
+            lead.root_domain = root
+            lead.social_url = soc
+        if payload.phone is not None:
+            lead.phone = payload.phone.strip() or None
+            lead.normalized_phone = normalize_phone(lead.phone)
+        if payload.address is not None:
+            lead.address = payload.address.strip() or None
+
+        if payload.reaudit:
+            res = await audit_lead_website(lead, use_pagespeed=False)
+            audit = db.execute(
+                select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id)
+            ).scalar_one_or_none()
+            if audit is None:
+                audit = WebsiteAudit(lead_id=lead.id)
+                db.add(audit)
+            audit.final_url = res.final_url
+            audit.http_status = res.http_status
+            audit.reachable = res.reachable
+            audit.is_parked_or_dead = res.is_parked_or_dead
+            audit.redirects_to_social = res.redirects_to_social
+            audit.has_https = res.has_https
+            audit.ssl_valid = res.ssl_valid
+            audit.ssl_error = res.ssl_error
+            audit.has_mobile_viewport = res.has_mobile_viewport
+            audit.copyright_year = res.copyright_year
+            audit.has_contact_form = res.has_contact_form
+            audit.has_booking_cta = res.has_booking_cta
+            audit.has_title = res.has_title
+            audit.has_meta_description = res.has_meta_description
+            audit.has_h1 = res.has_h1
+            audit.has_og_tags = res.has_og_tags
+            audit.detected_tech = res.detected_tech
+            audit.need_score = res.need_score
+            audit.reasons_json = res.reasons
+            lead.need_score = res.need_score
+            lead.need_bucket = res.need_bucket
+            if res.need_bucket == "hot" and lead.status in ("new", "warm", "skipped"):
+                lead.status = "qualified"
+            elif res.need_bucket == "warm" and lead.status in ("new", "skipped"):
+                lead.status = "warm"
+
+        db.commit()
+        db.refresh(lead)
+        return get_lead_detail(lead.id, db)
+
+    @app.post("/leads/{lead_id}/contacts", tags=["email"], status_code=201)
+    async def add_manual_contact(
+        lead_id: int,
+        payload: ManualContactCreateRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        clean = normalize_email(payload.email)
+        if not clean:
+            raise HTTPException(status_code=400, detail="Invalid email format.")
+
+        from app.services.email_finder import classify_and_rank_email
+        from datetime import datetime, timezone
+
+        verifier = MXOnlyVerifier()
+        ver = await verifier.verify(clean)
+        ctype, rank = classify_and_rank_email(clean, lead.root_domain)
+
+        existing = db.execute(
+            select(Contact).where(Contact.lead_id == lead.id, Contact.email == clean)
+        ).scalar_one_or_none()
+        if existing is None:
+            local_part, dom = clean.split("@", 1)
+            existing = Contact(
+                lead_id=lead.id,
+                email=clean,
+                local_part=local_part,
+                domain=dom,
+                source="manual",
+            )
+            db.add(existing)
+        existing.contact_type = ctype
+        existing.rank_score = rank
+        existing.syntax_valid = ver.syntax_valid
+        existing.is_disposable = ver.is_disposable
+        existing.mx_valid = ver.mx_valid
+        existing.mx_hosts_json = ver.mx_hosts
+        existing.verification_status = ver.status
+        existing.verified_at = datetime.now(timezone.utc)
+
+        if payload.set_primary and ver.status in ("valid", "unverified"):
+            for other in db.execute(select(Contact).where(Contact.lead_id == lead.id)).scalars().all():
+                other.is_primary = False
+            existing.is_primary = True
+            lead.call_dm_only = False
+            if lead.status == "no_email":
+                lead.status = "qualified" if lead.need_bucket == "hot" else "warm"
+
+        db.commit()
+        db.refresh(existing)
+        return _serialize_contact(existing)
+
+    @app.get("/outreach/autopilot", tags=["outreach"])
+    def autopilot_status_route(db: Session = Depends(get_db)) -> dict[str, Any]:
+        return get_autopilot_status(db)
+
+    @app.patch("/outreach/autopilot", tags=["outreach"])
+    def update_autopilot_route(
+        payload: AutopilotUpdateRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        if payload.enabled is not None:
+            set_runtime_setting(db, "autopilot_enabled", payload.enabled)
+        if payload.interval_minutes is not None:
+            set_runtime_setting(db, "autopilot_interval_minutes", payload.interval_minutes)
+        if payload.auto_replenish is not None:
+            set_runtime_setting(db, "autopilot_auto_replenish", payload.auto_replenish)
+        if payload.min_queue is not None:
+            set_runtime_setting(db, "autopilot_min_queue", payload.min_queue)
+        return get_autopilot_status(db)
+
+    @app.post("/outreach/autopilot/run-now", tags=["outreach"])
+    async def run_autopilot_now(
+        force_replenish: bool = Query(default=False),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        res = await run_autopilot_cycle(db, force_replenish=force_replenish)
+        return res.to_dict()
+
+    @app.get("/outreach/status", tags=["outreach"])
+    def outreach_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+        cfg = get_settings()
+        tripped, bounce_rate = evaluate_bounce_circuit_breaker(db, settings=cfg)
+        raw_cap = get_runtime_setting(db, "daily_cap", cfg.default_daily_cap)
+        daily_cap = cfg.effective_daily_cap(int(raw_cap))
+        return {
+            "dry_run": bool(get_runtime_setting(db, "dry_run", cfg.dry_run)),
+            "review_mode": bool(get_runtime_setting(db, "review_mode", cfg.review_mode)),
+            "global_pause": bool(get_runtime_setting(db, "global_pause", False)),
+            "circuit_breaker_tripped": bool(
+                get_runtime_setting(db, "circuit_breaker_tripped", tripped)
+            ),
+            "circuit_breaker_reason": str(
+                get_runtime_setting(db, "circuit_breaker_reason", "")
+            ),
+            "sent_today": count_sent_today(db),
+            "daily_cap": daily_cap,
+            "hard_daily_ceiling": cfg.hard_daily_ceiling,
+            "bounce_rate": round(bounce_rate, 4),
+            "sender_email": cfg.sender_email,
+            "sender_portfolio_url": cfg.sender_portfolio_url,
+            "sender_project_urls": cfg.project_links,
+            "smtp_configured": GmailSMTPAdapter(settings=cfg).is_configured,
+            "llm_provider": cfg.llm_provider,
+            "llm_model": cfg.llm_model or ("gemini-2.5-flash" if cfg.llm_provider == "gemini" else ""),
+            "gemini_configured": bool(cfg.gemini_api_key.strip()),
+            "places_api_configured": bool(cfg.google_places_api_key.strip()),
+        }
+
+    @app.patch("/settings/runtime", tags=["outreach"])
+    def update_runtime_settings(
+        payload: RuntimeSettingsUpdate, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        from app.services.env_store import update_env_values
+
+        cfg = get_settings()
+        env_updates: dict[str, str] = {}
+        if payload.dry_run is not None:
+            set_runtime_setting(db, "dry_run", payload.dry_run)
+            env_updates["DRY_RUN"] = "true" if payload.dry_run else "false"
+        if payload.review_mode is not None:
+            set_runtime_setting(db, "review_mode", payload.review_mode)
+            env_updates["REVIEW_MODE"] = "true" if payload.review_mode else "false"
+        if payload.daily_cap is not None:
+            clamped = cfg.effective_daily_cap(payload.daily_cap)
+            set_runtime_setting(db, "daily_cap", clamped)
+            env_updates["DEFAULT_DAILY_CAP"] = str(clamped)
+        if payload.global_pause is not None:
+            set_runtime_setting(db, "global_pause", payload.global_pause)
+        if payload.reset_circuit_breaker:
+            set_runtime_setting(db, "circuit_breaker_tripped", False)
+            set_runtime_setting(db, "circuit_breaker_reason", "")
+        if env_updates and cfg.app_env != "test":
+            update_env_values(env_updates)
+            get_settings.cache_clear()
+        return outreach_status(db)
+
+    @app.post("/outreach/tick", tags=["outreach"])
+    def trigger_scheduler_tick(
+        payload: SchedulerTickRequest | None = None,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        req = payload or SchedulerTickRequest()
+        summary = run_scheduler_tick(
+            db,
+            max_to_send_this_tick=req.max_to_send,
+            ignore_time_window=req.ignore_time_window,
+            dry_run_override=req.dry_run,
+        )
+        return summary.to_dict()
+
+    @app.post("/outreach/poll-inbox", tags=["outreach"])
+    def trigger_inbox_poll(db: Session = Depends(get_db)) -> dict[str, Any]:
+        return poll_inbox_once(db).to_dict()
+
+    @app.get("/inbox", tags=["outreach"])
+    def list_inbox_replies(
+        sentiment: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        stmt = select(Message).where(Message.direction == "in")
+        if sentiment:
+            stmt = stmt.where(Message.sentiment == sentiment)
+        stmt = stmt.order_by(Message.received_at.desc().nulls_last(), Message.id.desc()).limit(limit)
+        rows = db.execute(stmt).scalars().all()
+        items: list[dict[str, Any]] = []
+        for msg in rows:
+            lead = db.get(Lead, msg.lead_id)
+            contact = db.get(Contact, msg.contact_id) if msg.contact_id else None
+            items.append(
+                {
+                    "id": msg.id,
+                    "lead_id": msg.lead_id,
+                    "business_name": lead.business_name if lead else None,
+                    "city": lead.city if lead else None,
+                    "lead_status": lead.status if lead else None,
+                    "from_email": contact.email if contact else None,
+                    "subject": msg.subject,
+                    "body": msg.body,
+                    "status": msg.status,
+                    "sentiment": msg.sentiment,
+                    "received_at": msg.received_at.isoformat() if msg.received_at else None,
+                    "reply_suggestion": build_reply_suggestion(lead, msg),
+                }
+            )
+        return items
+
+    @app.post("/inbox/{message_id}/reply", tags=["outreach"])
+    def send_inbox_reply(
+        message_id: int,
+        payload: InboxReplyRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Send a 1-click threaded reply directly from Inbox & Replies."""
+        from datetime import datetime, timezone
+        from app.services.normalization import is_suppressed
+
+        inbound = db.get(Message, message_id)
+        if inbound is None or inbound.direction != "in":
+            raise HTTPException(
+                status_code=404, detail=f"Inbound message {message_id} not found."
+            )
+        cfg = get_settings()
+        if bool(get_runtime_setting(db, "global_pause", False)):
+            raise HTTPException(status_code=409, detail="Global pause is ON. Resume sending first.")
+
+        lead = db.get(Lead, inbound.lead_id)
+        contact = db.get(Contact, inbound.contact_id) if inbound.contact_id else None
+        if contact is None and lead is not None:
+            contact = db.execute(
+                select(Contact)
+                .where(Contact.lead_id == lead.id, Contact.is_primary.is_(True))
+                .limit(1)
+            ).scalar_one_or_none()
+        if contact is None:
+            raise HTTPException(status_code=400, detail="No recipient email found for this thread.")
+        if is_suppressed(db, email=contact.email, domain=lead.root_domain if lead else None):
+            raise HTTPException(status_code=409, detail="This contact is on your suppression list.")
+
+        in_reply_to = inbound.rfc_message_id
+        references = " ".join(
+            ref for ref in (inbound.in_reply_to, inbound.rfc_message_id) if ref
+        ) or None
+
+        dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+        mailer = GmailSMTPAdapter(settings=cfg)
+        result = mailer.send(
+            OutgoingEmail(
+                to_email=contact.email,
+                subject=payload.subject.strip(),
+                body=payload.body.strip(),
+                from_email=cfg.sender_email,
+                from_name=cfg.sender_name,
+                in_reply_to=in_reply_to,
+                references=references,
+            ),
+            dry_run=dry_run,
+        )
+        now = datetime.now(timezone.utc)
+        if not result.success:
+            raise HTTPException(status_code=502, detail=f"Reply send failed: {result.error}")
+
+        out_msg = Message(
+            sequence_id=inbound.sequence_id,
+            lead_id=inbound.lead_id,
+            contact_id=contact.id,
+            direction="out",
+            step=0,
+            subject=payload.subject.strip(),
+            body=payload.body.strip(),
+            status="sent",
+            dry_run=result.dry_run,
+            rfc_message_id=result.rfc_message_id,
+            in_reply_to=in_reply_to,
+            thread_ref=result.thread_ref or inbound.thread_ref,
+            sent_at=now,
+        )
+        db.add(out_msg)
+        db.flush()
+        db.add(
+            SendLog(
+                log_date=now.strftime("%Y-%m-%d"),
+                event_type="dry_run_sent" if result.dry_run else "sent",
+                campaign_id=lead.campaign_id if lead else None,
+                lead_id=inbound.lead_id,
+                message_id=out_msg.id,
+                detail=f"Replied directly to {contact.email} ({lead.business_name if lead else 'prospect'})",
+            )
+        )
+        db.commit()
+        return {
+            "success": True,
+            "dry_run": result.dry_run,
+            "to": contact.email,
+            "subject": out_msg.subject,
+            "rfc_message_id": result.rfc_message_id,
+            "message_id": out_msg.id,
+        }
+
+    @app.get("/assistant/warmup", tags=["assistant"])
+    def warmup_advice(db: Session = Depends(get_db)) -> dict[str, Any]:
+        cfg = get_settings()
+        real_sent = int(
+            db.execute(
+                select(func.count(Message.id)).where(
+                    Message.direction == "out",
+                    Message.status == "sent",
+                    Message.dry_run.is_(False),
+                )
+            ).scalar()
+            or 0
+        )
+        return {
+            **get_warmup_recommendation(real_sent, cfg.is_gmail_address),
+            "real_sent_total": real_sent,
+            "is_gmail_address": cfg.is_gmail_address,
+        }
+
+    @app.get("/assistant/leads/{lead_id}/dm-script", tags=["assistant"])
+    def lead_dm_script(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        script = build_dm_script(lead)
+        ch = evaluate_lead_free_channels(lead)
+        db.commit()
+        wa_send_url = (
+            build_whatsapp_send_url(ch["whatsapp_e164"], script)
+            if ch["whatsapp_capable"]
+            else None
+        )
+        return {
+            "lead_id": lead.id,
+            "business_name": lead.business_name,
+            "script": script,
+            "search_url": build_google_search_url(lead),
+            "whatsapp_capable": ch["whatsapp_capable"],
+            "whatsapp_status": ch["whatsapp_status"],
+            "whatsapp_e164": ch["whatsapp_e164"],
+            "whatsapp_send_url": wa_send_url,
+            "whatsapp_reason": ch["whatsapp_reason"],
+        }
+
+    @app.get(
+        "/assistant/messages/{message_id}/reply-suggestion", tags=["assistant"]
+    )
+    def reply_suggestion(
+        message_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        message = db.get(Message, message_id)
+        if message is None or message.direction != "in":
+            raise HTTPException(
+                status_code=404, detail=f"Inbound message {message_id} not found."
+            )
+        lead = db.get(Lead, message.lead_id)
+        return build_reply_suggestion(lead, message)
+
+    @app.patch("/leads/{lead_id}/status", tags=["leads"])
+    def update_lead_status(
+        lead_id: int,
+        payload: LeadStatusUpdateRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        lead.status = payload.status
+        db.commit()
+        return {"id": lead.id, "status": lead.status}
+
+    @app.get("/suppression", tags=["safety"])
+    def list_suppression(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        rows = db.execute(
+            select(SuppressionEntry).order_by(SuppressionEntry.id.desc())
+        ).scalars().all()
+        return [
+            {
+                "id": r.id,
+                "value": r.value,
+                "entry_type": r.entry_type,
+                "reason": r.reason,
+                "notes": r.notes,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+
+    @app.post("/suppression", tags=["safety"], status_code=201)
+    def add_suppression_entry(
+        payload: SuppressionCreateRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        raw = payload.value.strip().lower()
+        if payload.entry_type == "email":
+            clean = normalize_email(raw)
+            if not clean:
+                raise HTTPException(status_code=400, detail="Invalid email address.")
+        else:
+            clean = raw.removeprefix("www.")
+        existing = db.execute(
+            select(SuppressionEntry).where(SuppressionEntry.value == clean)
+        ).scalar_one_or_none()
+        if existing is not None:
+            return {"id": existing.id, "value": existing.value, "reason": existing.reason}
+        entry = SuppressionEntry(
+            value=clean,
+            entry_type=payload.entry_type,
+            reason=payload.reason,
+            notes=payload.notes,
+        )
+        db.add(entry)
+        db.commit()
+        db.refresh(entry)
+        return {"id": entry.id, "value": entry.value, "reason": entry.reason}
+
+    @app.post("/mail/test-connection", tags=["safety"])
+    def test_mail_connection() -> dict[str, Any]:
+        adapter = GmailSMTPAdapter(settings=get_settings())
+        return adapter.test_connection()
+
+    @app.post("/settings/mail-credentials", tags=["safety"])
+    def save_mail_credentials(
+        payload: MailCredentialsRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        from app.services.env_store import update_env_values
+
+        clean_email = normalize_email(payload.sender_email)
+        if not clean_email:
+            raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+
+        # Strip accidental spaces Google shows inside 16-char App Passwords (e.g. "abcd efgh ...")
+        clean_pw = payload.smtp_password.strip().replace(" ", "")
+        if not clean_pw:
+            raise HTTPException(status_code=400, detail="App Password cannot be empty.")
+
+        updates = {
+            "SENDER_EMAIL": clean_email,
+            "SENDER_NAME": payload.sender_name.strip(),
+            "SENDER_TITLE": payload.sender_title.strip(),
+            "SENDER_PORTFOLIO_URL": payload.sender_portfolio_url.strip(),
+            "SMTP_PASSWORD": clean_pw,
+            "SMTP_HOST": payload.smtp_host.strip(),
+            "SMTP_PORT": str(payload.smtp_port),
+            "IMAP_HOST": payload.imap_host.strip(),
+            "IMAP_PORT": str(payload.imap_port),
+        }
+        update_env_values(updates)
+        get_settings.cache_clear()
+        cfg = get_settings()
+
+        # Keep non-secret runtime settings in sync
+        set_runtime_setting(db, "sender_email", cfg.sender_email)
+        set_runtime_setting(db, "sender_name", cfg.sender_name)
+        set_runtime_setting(db, "sender_title", cfg.sender_title)
+        set_runtime_setting(db, "sender_portfolio_url", cfg.sender_portfolio_url)
+
+        conn_result = (
+            GmailSMTPAdapter(settings=cfg).test_connection()
+            if payload.test_connection
+            else {"ok": None, "smtp_ok": None, "imap_ok": None, "error": None}
+        )
+        return {
+            "saved": True,
+            "sender_email": cfg.sender_email,
+            "is_gmail_address": cfg.is_gmail_address,
+            "hard_daily_ceiling": cfg.hard_daily_ceiling,
+            "connection": conn_result,
+        }
+
+    @app.post("/settings/search-api", tags=["safety"])
+    def save_search_api_config(payload: SearchAPIConfigRequest) -> dict[str, Any]:
+        from app.services.env_store import update_env_values
+        from app.adapters.search_api import SearchAPIAdapter
+
+        update_env_values(
+            {
+                "SEARCH_API_PROVIDER": payload.provider,
+                "SEARCH_API_KEY": payload.api_key.strip(),
+                "SEARCH_ENGINE_ID": payload.search_engine_id.strip(),
+            }
+        )
+        get_settings.cache_clear()
+        cfg = get_settings()
+        return {
+            "saved": True,
+            "provider": cfg.search_api_provider,
+            "configured": SearchAPIAdapter(settings=cfg).is_configured,
+        }
+
+    @app.post("/settings/llm", tags=["safety"])
+    async def save_llm_config(payload: LLMConfigRequest) -> dict[str, Any]:
+        from app.services.env_store import update_env_values
+
+        cfg_before = get_settings()
+        updates: dict[str, str] = {
+            "LLM_PROVIDER": payload.provider,
+            "LLM_MODEL": payload.model.strip() or "gemini-3-flash-preview",
+        }
+        clean_key = payload.api_key.strip()
+        if payload.provider == "gemini" and clean_key:
+            updates["GEMINI_API_KEY"] = clean_key
+        elif payload.provider == "openai" and clean_key:
+            updates["OPENAI_API_KEY"] = clean_key
+
+        if cfg_before.app_env != "test":
+            update_env_values(updates)
+        get_settings.cache_clear()
+        cfg = get_settings()
+
+        effective_key = clean_key or (
+            cfg.gemini_api_key if payload.provider == "gemini" else cfg.openai_api_key
+        )
+        test_res: dict[str, Any] = {"ok": True, "model": updates["LLM_MODEL"], "error": None}
+        if payload.provider == "gemini" and payload.test_connection:
+            test_res = await test_gemini_api_key(effective_key, updates["LLM_MODEL"])
+        return {
+            "saved": True,
+            "provider": payload.provider,
+            "model": updates["LLM_MODEL"],
+            "configured": bool(effective_key) if payload.provider != "template" else True,
+            "test": test_res,
+        }
+
+    @app.post("/drafts/regenerate-all-open", tags=["copy"])
+    async def regenerate_all_open_drafts(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Regenerate all unsent draft/approved sequences using the active copywriter (e.g. Gemini)."""
+        seqs = (
+            db.execute(
+                select(Sequence).where(Sequence.state.in_(("draft", "approved")))
+            )
+            .scalars()
+            .all()
+        )
+        regenerated = 0
+        used_fallback = 0
+        for seq in seqs:
+            if seq.lead is None:
+                continue
+            _s, outcome, _w, fb = await generate_drafts_for_lead(
+                db, seq.lead, regenerate=True
+            )
+            if outcome in ("created", "regenerated"):
+                regenerated += 1
+                if fb:
+                    used_fallback += 1
+        db.commit()
+        cfg = get_settings()
+        return {
+            "regenerated": regenerated,
+            "used_fallback": used_fallback,
+            "llm_provider": cfg.llm_provider,
+            "llm_model": cfg.llm_model or "gemini-2.5-flash",
+        }
+
+    @app.post("/settings/google-places", tags=["safety"])
+    async def save_google_places_config(payload: GooglePlacesConfigRequest) -> dict[str, Any]:
+        from app.services.env_store import update_env_values
+
+        cfg_before = get_settings()
+        clean_key = payload.api_key.strip()
+        if cfg_before.app_env != "test":
+            update_env_values({"GOOGLE_PLACES_API_KEY": clean_key})
+        get_settings.cache_clear()
+        cfg = get_settings()
+
+        test_res: dict[str, Any] = {"ok": True, "error": None}
+        if clean_key and payload.test_connection:
+            test_res = await test_google_places_key(clean_key)
+        return {
+            "saved": True,
+            "configured": bool(clean_key),
+            "test": test_res,
+        }
+
+    @app.post("/campaigns/{campaign_id}/enrich-reviews", tags=["audit"])
+    async def enrich_campaign_reviews(
+        campaign_id: int,
+        limit: int = Query(default=25, ge=1, le=100),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        try:
+            summary = await run_campaign_places_enrichment(db, campaign_id, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return summary.to_dict()
+
+    @app.post("/mail/send-test", tags=["safety"])
+    def send_test_to_self(db: Session = Depends(get_db)) -> dict[str, Any]:
+        cfg = get_settings()
+        is_dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+        adapter = GmailSMTPAdapter(settings=cfg)
+        result = adapter.send(
+            OutgoingEmail(
+                to_email=cfg.sender_email,
+                subject="Mhide Outreach Engine — self test",
+                body=(
+                    f"Hi {cfg.sender_name},\n\n"
+                    f"Your outreach engine mailer is working cleanly.\n"
+                    f"Mode: {'DRY RUN (simulated)' if is_dry_run else 'LIVE (real email)'}\n"
+                    f"Daily cap: {cfg.effective_daily_cap()}/day\n"
+                ),
+                from_email=cfg.sender_email,
+                from_name=cfg.sender_name,
+            ),
+            dry_run=is_dry_run,
+        )
+        return {
+            "success": result.success,
+            "dry_run": result.dry_run,
+            "rfc_message_id": result.rfc_message_id,
+            "error": result.error,
+        }
+
+    _ = settings
+    return app
+
+
+app = create_app()

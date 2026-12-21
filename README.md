@@ -1,0 +1,47 @@
+# Mhide Client Acquisition Engine
+
+Autonomous, zero-cost-to-start international website client discovery, website auditing, email verification, and deliverability-safe outreach engine (no Apollo, no manual CSV uploads).
+
+## Build Status
+
+- [x] **Phase 1 — Foundation:** Project scaffold, safe config (`DRY_RUN=true`, `REVIEW_MODE=true`), SQLite WAL database schema, international city/niche presets, pluggable adapter interfaces, `/health` & `/presets` endpoints, foundation test suite.
+- [x] **Phase 2 — Discovery:** OpenStreetMap Overpass adapter (with mirror failover & cache) + automatic OpenStreetMap Nominatim fallback (verified live), normalization, deduplication, suppression filtering, and campaign/discovery API routes.
+- [x] **Phase 3 — Audit & Email:** Website qualification scanner (HTTPS/SSL, viewport, parked/404, copyright year, CTA/form, SEO, legacy builder, corporate chain name/domain filter, WAF `401/403/429` safety), Google PageSpeed Insights client, email crawler (`mailto:`, JSON-LD, obfuscated, same-domain contact links, `robots.txt`), junk filter, ranker, and cached DNS/MX verifier.
+- [x] **Phase 4 — Copy Engine:** Grounded 3-step sequence builder (`template` zero-key default + optional `gemini`/`openai` REST adapters with auto-fallback), strict safety linter (blocks placeholders, spam triggers, links in Email 1, out-of-range length, missing opt-out), plus draft review/edit/approve/discard/regenerate API routes.
+- [x] **Phase 5 — Gmail & Safety:** Gmail SMTP/IMAP adapter (`mhide.dev@gmail.com` App Password + custom-domain ready), timezone-aware morning windows, daily warm-up ramp (`15/day` default, `30/day` Gmail ceiling), atomic send claims (zero double-sends), reply/unsubscribe/hard-bounce watcher with quoted-line stripping, and 5% bounce-rate circuit breaker.
+- [x] **Phase 6 — Dashboard & E2E:** Single-server web dashboard with staged background pipeline progress, Overview, Campaigns, Leads Explorer + Audit Drawer, Approval Queue with live lint & editing, Inbox & Replies, Settings & Safety, CSV backup export, and full E2E dry-run verification.
+- [x] **Phase 7 — Autonomous Engine, Live % Loader & Upgraded UI:** Real-time background job progress tracker with radial `0%–100%` loading overlay (minimizable floating pill + per-lead progress), global instant search (`⌘K`), Autonomous Autopilot loop (poll inbox → replenish low campaigns → paced timezone send), Brave/Google CSE Search API adapter, DM/WhatsApp script & smart reply assistant, warm-up stage advisor, editable lead fields + auto re-audit, manual email add with instant MX verification, and campaign deletion.
+
+## Quick Setup
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+> **Important:** Leave `DRY_RUN=true` and `REVIEW_MODE=true` while setting up and testing. Never commit `.env` or your Gmail App Password.
+
+## Launch the Dashboard
+
+```bash
+.venv/bin/uvicorn app.main:app --reload
+```
+
+Then open **`http://127.0.0.1:8000`** in your browser.
+API docs are also available at `http://127.0.0.1:8000/docs`.
+
+## Gmail Setup (When Ready to Send Real Emails)
+
+1. Enable **2-Step Verification** on `mhide.dev@gmail.com`.
+2. Generate a **16-character App Password** in Google Account → Security → App Passwords.
+3. Paste it into `SMTP_PASSWORD` in `.env` (never in code).
+4. In **Settings & Safety**, click **Test SMTP & IMAP**, then **Send Test Email to Self**.
+5. Start safely at **10–15 emails/day** (default cap is `15/day`, clamped at `30/day` for `@gmail.com`). When you land Client #1, switch to a custom domain simply by updating `SENDER_EMAIL`, `SMTP_HOST`, `IMAP_HOST`, and `SMTP_PASSWORD` in `.env`.
+
+## Run Tests
+
+```bash
+.venv/bin/pytest -v
+```

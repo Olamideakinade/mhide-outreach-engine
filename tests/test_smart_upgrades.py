@@ -1,0 +1,748 @@
+"""Tests for expanded international presets, smart filtering, situation classification, and send-now."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings, get_settings
+from app.db import create_db_engine, get_db, init_db
+from app.main import create_app
+from app.models import Campaign, Contact, Lead, Message, Sequence, WebsiteAudit
+from app.presets import INTERNATIONAL_CITIES
+from app.services.scanner import (
+    classify_lead_situation,
+    get_lead_quality_flags,
+    is_domain_country_compatible,
+    is_generic_facility_name,
+)
+
+
+def test_expanded_international_presets_are_valid() -> None:
+    countries = {c.country_code for c in INTERNATIONAL_CITIES.values()}
+    assert len(INTERNATIONAL_CITIES) >= 90
+    assert len(countries) >= 40
+    for key, preset in INTERNATIONAL_CITIES.items():
+        assert preset.key == key
+        # Ensure every timezone is a valid IANA zone
+        ZoneInfo(preset.timezone)
+        south, west, north, east = preset.bbox
+        assert south < north
+        assert west < east
+
+
+def test_generic_names_and_domain_country_compatibility() -> None:
+    assert is_generic_facility_name("Office/Gym") is True
+    assert is_generic_facility_name("Gym") is True
+    assert is_generic_facility_name("Resident Gym") is True
+    assert is_generic_facility_name("Pure Pilates Austin") is False
+
+    # Strict foreign ccTLD mismatch rejected
+    assert is_domain_country_compatible("officegym.lt", "US") is False
+    assert is_domain_country_compatible("clinic.de", "US") is False
+    assert is_domain_country_compatible("clinic.co.uk", "GB") is True
+    assert is_domain_country_compatible("clinic.de", "DE") is True
+    # Generic TLDs allowed globally
+    assert is_domain_country_compatible("purepilatesaustin.com", "US") is True
+    assert is_domain_country_compatible("studio.io", "NG") is True
+
+
+def test_situation_classification_and_quality_flags() -> None:
+    lead_no_site = Lead(
+        campaign_id=1,
+        business_name="Austin Artistic Dental",
+        normalized_name="austin artistic dental",
+        niche_key="dentist",
+        city="Austin",
+        country_code="US",
+        timezone="America/Chicago",
+        source="overpass",
+        source_ref="node/1",
+    )
+    assert classify_lead_situation(lead_no_site) == ("no_website", "No Website")
+
+    lead_bad = Lead(
+        campaign_id=1,
+        business_name="Office/Gym",
+        normalized_name="office gym",
+        niche_key="gym_fitness",
+        city="Austin",
+        country_code="US",
+        timezone="America/Chicago",
+        website_url="https://officegym.lt",
+        root_domain="officegym.lt",
+        source="overpass",
+        source_ref="node/2",
+    )
+    flags = get_lead_quality_flags(lead_bad, recipient_email="deividas@officegym.lt")
+    labels = [f["label"] for f in flags]
+    assert "Generic OSM Name" in labels
+    assert any(".lt" in lb for lb in labels)
+
+
+def test_draft_counts_and_auto_approve_send_now(tmp_path: Path, monkeypatch) -> None:
+    db_file = tmp_path / "smart.db"
+    db_url = f"sqlite:///{db_file}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DRY_RUN", "true")
+    get_settings.cache_clear()
+
+    eng = create_db_engine(db_url)
+    cfg = Settings(_env_file=None, database_url=db_url, app_env="test", dry_run=True)
+    init_db(target_engine=eng, settings=cfg)
+
+    from sqlalchemy.orm import Session, sessionmaker
+
+    SessionLocal = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="Cape Town — Dentists",
+            country_code="ZA",
+            city="Cape Town",
+            city_preset_key="za_cape_town",
+            timezone="Africa/Johannesburg",
+            niche_key="dentist",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+
+        lead = Lead(
+            campaign_id=camp.id,
+            business_name="Sea Point Dental Studio",
+            normalized_name="sea point dental studio",
+            niche_key="dentist",
+            city="Cape Town",
+            country_code="ZA",
+            timezone="Africa/Johannesburg",
+            source="overpass",
+            source_ref="node/99",
+            status="qualified",
+            need_score=85,
+            need_bucket="hot",
+        )
+        db.add(lead)
+        db.flush()
+
+        db.add(WebsiteAudit(lead_id=lead.id, need_score=85, reasons_json=["No website listed"]))
+        contact = Contact(
+            lead_id=lead.id,
+            email="hello@seapointdental.com",
+            local_part="hello",
+            domain="seapointdental.com",
+            source="website",
+            verification_status="valid",
+            is_primary=True,
+        )
+        db.add(contact)
+        db.flush()
+
+        seq = Sequence(
+            campaign_id=camp.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            state="draft",
+            current_step=1,
+            max_steps=3,
+        )
+        db.add(seq)
+        db.flush()
+
+        db.add(
+            Message(
+                sequence_id=seq.id,
+                lead_id=lead.id,
+                contact_id=contact.id,
+                direction="out",
+                step=1,
+                subject="Sea Point Dental Studio website",
+                body=(
+                    "Hi Sea Point Dental Studio team,\n\n"
+                    "I'm a freelance web developer working with independent clinics. "
+                    "Your Cape Town map listing doesn't have a website attached, so new patients "
+                    "don't have one place to check treatments and book.\n\n"
+                    "If you'd like, I can put together a simple homepage layout for you to look at.\n\n"
+                    "Best,\nMhide\nWeb Developer\n\n"
+                    "If this isn't relevant, just reply 'no' and I won't reach out again."
+                ),
+                status="draft",
+            )
+        )
+        db.commit()
+        seq_id = seq.id
+
+    app = create_app()
+
+    def _override_db():
+        with SessionLocal() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    counts = client.get("/drafts/counts").json()
+    assert counts["draft"] == 1
+    assert counts["all_open"] == 1
+
+    items = client.get("/drafts?state=all_open").json()
+    assert len(items) == 1
+    assert items[0]["situation_code"] == "no_website"
+    assert items[0]["situation_label"] == "No Website"
+
+    # Send Now directly from Draft using auto_approve=true
+    resp = client.post(f"/sequences/{seq_id}/send-now?auto_approve=true")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["success"] is True
+    assert payload["dry_run"] is True
+    assert payload["to"] == "hello@seapointdental.com"
+
+    counts_after = client.get("/drafts/counts").json()
+    assert counts_after["draft"] == 0
+    assert counts_after["active"] == 1
+
+
+def test_google_places_review_boost_and_snippet_parser(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    import httpx
+    from sqlalchemy.orm import Session, sessionmaker
+    from app.services.places_enricher import (
+        compute_review_boost,
+        enrich_lead_reviews,
+        extract_rating_from_text,
+    )
+
+    assert extract_rating_from_text("Rated 4.8 ★ (142 reviews) in Austin") == (4.8, 142)
+    assert extract_rating_from_text("4.9 out of 5 based on 85 Google reviews") == (4.9, 85)
+    assert compute_review_boost(4.8, 142)[0] == 15
+    assert compute_review_boost(4.5, 40)[0] == 10
+    assert compute_review_boost(3.2, 200)[0] == 0
+
+    db_file = tmp_path / "places.db"
+    db_url = f"sqlite:///{db_file}"
+    eng = create_db_engine(db_url)
+    cfg = Settings(
+        _env_file=None,
+        database_url=db_url,
+        app_env="test",
+        google_places_api_key="fake-places-key",
+    )
+    init_db(target_engine=eng, settings=cfg)
+
+    def _mock_places(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "places": [
+                    {
+                        "id": "ChIJ123",
+                        "displayName": {"text": "Austin Artistic Dental"},
+                        "rating": 4.9,
+                        "userRatingCount": 168,
+                        "googleMapsUri": "https://maps.google.com/?cid=123",
+                        "nationalPhoneNumber": "(512) 555-0199",
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(_mock_places)
+    SessionLocal = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="Austin — Dentists",
+            country_code="US",
+            city="Austin",
+            city_preset_key="us_austin",
+            timezone="America/Chicago",
+            niche_key="dentist",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            business_name="Austin Artistic Dental",
+            normalized_name="austin artistic dental",
+            niche_key="dentist",
+            city="Austin",
+            country_code="US",
+            timezone="America/Chicago",
+            source="overpass",
+            source_ref="node/101",
+            status="warm",
+            need_score=65,
+            need_bucket="warm",
+        )
+        db.add(lead)
+        db.flush()
+        db.add(WebsiteAudit(lead_id=lead.id, need_score=65, reasons_json=["Footer copyright 2019"]))
+        db.commit()
+
+        enriched, boosted, _site = asyncio.run(
+            enrich_lead_reviews(db, lead, settings=cfg, transport=transport)
+        )
+        db.commit()
+        assert enriched is True
+        assert boosted is True
+        assert lead.need_score == 80
+        assert lead.need_bucket == "hot"
+        assert lead.status == "qualified"
+        assert lead.metadata_json["google_rating"] == 4.9
+        assert lead.metadata_json["google_review_count"] == 168
+
+
+def test_gemini_key_verifier_helper() -> None:
+    import asyncio
+    import httpx
+    from app.adapters.llm import test_gemini_api_key
+
+    def _mock_gemini(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "OK"}]}}]},
+        )
+
+    res = asyncio.run(
+        test_gemini_api_key(
+            "AIza-fake",
+            "gemini-2.5-flash",
+            transport=httpx.MockTransport(_mock_gemini),
+        )
+    )
+    assert res["ok"] is True
+    assert res["reply"] == "OK"
+
+
+def test_inbox_one_click_reply(tmp_path: Path, monkeypatch) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session, sessionmaker
+    from app.models import SuppressionEntry
+
+    db_file = tmp_path / "inbox_reply.db"
+    db_url = f"sqlite:///{db_file}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DRY_RUN", "true")
+    get_settings.cache_clear()
+
+    eng = create_db_engine(db_url)
+    cfg = Settings(_env_file=None, database_url=db_url, app_env="test", dry_run=True)
+    init_db(target_engine=eng, settings=cfg)
+
+    SessionLocal = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="London — Dentists",
+            country_code="GB",
+            city="London",
+            city_preset_key="gb_london",
+            timezone="Europe/London",
+            niche_key="dentist",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            business_name="Mayfair Dental Studio",
+            normalized_name="mayfair dental studio",
+            niche_key="dentist",
+            city="London",
+            country_code="GB",
+            timezone="Europe/London",
+            source="overpass",
+            source_ref="node/77",
+            status="replied",
+            need_score=85,
+            need_bucket="hot",
+        )
+        db.add(lead)
+        db.flush()
+        contact = Contact(
+            lead_id=lead.id,
+            email="owner@mayfairdental.co.uk",
+            local_part="owner",
+            domain="mayfairdental.co.uk",
+            source="website",
+            verification_status="valid",
+            is_primary=True,
+        )
+        db.add(contact)
+        db.flush()
+        seq = Sequence(
+            campaign_id=camp.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            state="replied",
+            current_step=1,
+            max_steps=3,
+        )
+        db.add(seq)
+        db.flush()
+        inbound = Message(
+            sequence_id=seq.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            direction="in",
+            step=0,
+            subject="Re: Mayfair Dental Studio website",
+            body="Sure, happy to see a concept!",
+            status="received",
+            sentiment="positive",
+            rfc_message_id="<inbound-123@mayfairdental.co.uk>",
+            in_reply_to="<orig-001@gmail.com>",
+        )
+        db.add(inbound)
+        db.commit()
+        inbound_id = inbound.id
+
+    app = create_app()
+
+    def _override_db():
+        with SessionLocal() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    # 1. Successful threaded reply in dry_run mode
+    resp = client.post(
+        f"/inbox/{inbound_id}/reply",
+        json={
+            "subject": "Re: Mayfair Dental Studio website",
+            "body": "Thanks! Here is my portfolio and a quick note.",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["success"] is True
+    assert data["dry_run"] is True
+    assert data["to"] == "owner@mayfairdental.co.uk"
+
+    with SessionLocal() as db:
+        out_msg = db.execute(
+            select(Message).where(Message.id == data["message_id"])
+        ).scalar_one()
+        assert out_msg.direction == "out"
+        assert out_msg.in_reply_to == "<inbound-123@mayfairdental.co.uk>"
+        assert out_msg.status == "sent"
+        assert out_msg.dry_run is True
+
+        # 2. Suppress the recipient and confirm reply is blocked with 409
+        db.add(
+            SuppressionEntry(
+                value="owner@mayfairdental.co.uk",
+                entry_type="email",
+                reason="manual",
+            )
+        )
+        db.commit()
+
+    resp_blocked = client.post(
+        f"/inbox/{inbound_id}/reply",
+        json={
+            "subject": "Re: Mayfair Dental Studio website",
+            "body": "Following up again.",
+        },
+    )
+    assert resp_blocked.status_code == 409
+
+
+def test_human_intelligent_linter_and_brief_parser() -> None:
+    import json
+    from app.adapters.llm import _parse_llm_response, _parse_llm_sequence
+    from app.services.assistant import build_dm_script
+    from app.services.copywriter import lint_draft
+
+    # 1. Newly banned corporate/AI phrases are caught by lint_draft
+    bad_body = (
+        "Hi team,\n\n"
+        "I recently looked into your online visibility and noticed a gap in your digital presence. "
+        "I specialise in creating high-converting websites with first-page Google rankings.\n\n"
+        "Best,\nMhide\nWeb Developer\n\n"
+        "If this isn't relevant, just reply 'no' and I won't reach out again."
+    )
+    lint_res = lint_draft(1, "Quick thought", bad_body)
+    assert lint_res.passed is False
+    assert any("online visibility" in i.lower() or "spam-trigger" in i.lower() for i in lint_res.issues)
+
+    # 2. Structured Rule 10 JSON object parses brief + 3 emails
+    structured = {
+        "business_understanding": "Independent dental clinic serving local families.",
+        "research_findings": "Listed site loads over HTTP with no booking link.",
+        "opportunity": "Add HTTPS and a clear appointment request path.",
+        "recommendation": "CONTACT",
+        "recommendation_reason": "Clear verified usability and security issues.",
+        "emails": [
+            {"step": 1, "subject": "Clinic site check", "body": "Hi team, body 1."},
+            {"step": 2, "subject": "Re: Clinic site check", "body": "Hi team, body 2."},
+            {"step": 3, "subject": "Re: Clinic site check", "body": "Hi team, body 3."},
+        ],
+    }
+    drafts, brief = _parse_llm_response(json.dumps(structured))
+    assert len(drafts) == 3
+    assert brief is not None
+    assert brief["recommendation"] == "CONTACT"
+    assert "dental" in brief["business_understanding"].lower()
+
+    # 3. Legacy 3-item JSON list still works cleanly
+    legacy = json.dumps(structured["emails"])
+    legacy_drafts = _parse_llm_sequence(legacy)
+    assert len(legacy_drafts) == 3
+
+    # 4. DM script is conversational without formal email sign-offs
+    lead = Lead(
+        id=42,
+        campaign_id=1,
+        business_name="Studio North",
+        normalized_name="studio north",
+        niche_key="interior_design",
+        city="Amsterdam",
+        country_code="NL",
+        timezone="Europe/Amsterdam",
+        source="overpass",
+        source_ref="node/42",
+    )
+    dm = build_dm_script(lead)
+    assert "Best," not in dm
+    assert "Sincerely" not in dm
+    assert "Studio North" in dm
+    assert "Amsterdam" in dm
+
+
+def test_email_domain_website_inference_and_bulk_delete(tmp_path: Path, monkeypatch) -> None:
+    from sqlalchemy.orm import Session, sessionmaker
+    from app.services.web_enricher import infer_website_from_email
+
+    # Custom domain inferred cleanly with country compatibility
+    assert infer_website_from_email("info@progressivedentistry.co.uk", country_code="GB") == (
+        "https://progressivedentistry.co.uk",
+        "progressivedentistry.co.uk",
+    )
+    # Free & ISP webmail ignored
+    assert infer_website_from_email("owner@gmail.com", country_code="US") == (None, None)
+    assert infer_website_from_email("bolneyct_dental@btconnect.com", country_code="GB") == (None, None)
+    # Country TLD mismatch rejected
+    assert infer_website_from_email("info@officegym.lt", country_code="US") == (None, None)
+
+    # Bulk delete permanently removes sequences and skips their leads
+    db_file = tmp_path / "bulk.db"
+    db_url = f"sqlite:///{db_file}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("APP_ENV", "test")
+    get_settings.cache_clear()
+
+    eng = create_db_engine(db_url)
+    cfg = Settings(_env_file=None, database_url=db_url, app_env="test")
+    init_db(target_engine=eng, settings=cfg)
+
+    SessionLocal = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="Test Bulk",
+            country_code="GB",
+            city="London",
+            city_preset_key="gb_london",
+            timezone="Europe/London",
+            niche_key="dentist",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+        lead_ids = []
+        seq_ids = []
+        for idx in (1, 2):
+            lead = Lead(
+                campaign_id=camp.id,
+                business_name=f"Irrelevant Brand {idx}",
+                normalized_name=f"irrelevant brand {idx}",
+                niche_key="dentist",
+                city="London",
+                country_code="GB",
+                timezone="Europe/London",
+                source="overpass",
+                source_ref=f"node/bulk-{idx}",
+                status="qualified",
+                need_score=80,
+                need_bucket="hot",
+            )
+            db.add(lead)
+            db.flush()
+            contact = Contact(
+                lead_id=lead.id,
+                email=f"hi@brand{idx}.co.uk",
+                local_part="hi",
+                domain=f"brand{idx}.co.uk",
+                source="website",
+                verification_status="valid",
+                is_primary=True,
+            )
+            db.add(contact)
+            db.flush()
+            seq = Sequence(
+                campaign_id=camp.id,
+                lead_id=lead.id,
+                contact_id=contact.id,
+                state="draft",
+                current_step=1,
+                max_steps=3,
+            )
+            db.add(seq)
+            db.flush()
+            db.add(
+                Message(
+                    sequence_id=seq.id,
+                    lead_id=lead.id,
+                    contact_id=contact.id,
+                    direction="out",
+                    step=1,
+                    subject="Hello",
+                    body="Test body for bulk delete.",
+                    status="draft",
+                )
+            )
+            lead_ids.append(lead.id)
+            seq_ids.append(seq.id)
+        db.commit()
+
+    app = create_app()
+
+    def _override_db():
+        with SessionLocal() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    resp = client.post(
+        "/sequences/bulk-discard",
+        json={"sequence_ids": seq_ids, "delete_permanently": True},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["deleted"] == 2
+    assert body["processed"] == 2
+
+    with SessionLocal() as db:
+        for sid in seq_ids:
+            assert db.get(Sequence, sid) is None
+        for lid in lead_ids:
+            assert db.get(Lead, lid).status == "skipped"
+
+
+def test_dashboard_password_gate(monkeypatch) -> None:
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "supersecret123")
+    get_settings.cache_clear()
+
+    app = create_app()
+    client = TestClient(app)
+
+    # /health stays open for cloud health checks
+    assert client.get("/health").status_code == 200
+    # Dashboard & API require login
+    assert client.get("/").status_code == 401
+    assert client.get("/campaigns").status_code == 401
+    # Wrong password rejected
+    assert client.post("/auth/login", json={"password": "wrong"}).status_code == 401
+    # Correct password sets cookie and unlocks
+    assert client.post("/auth/login", json={"password": "supersecret123"}).status_code == 200
+    assert client.get("/").status_code == 200
+    get_settings.cache_clear()
+
+
+def test_whatsapp_verifier_and_business_specialty() -> None:
+    from app.services.copywriter import infer_business_specialty, lint_draft
+    from app.services.whatsapp_verifier import (
+        classify_phone_for_whatsapp,
+        evaluate_lead_free_channels,
+        extract_whatsapp_number_from_html,
+    )
+
+    # 1. Explicit WhatsApp link in HTML
+    assert (
+        extract_whatsapp_number_from_html('<a href="https://wa.me/971501234567">Chat</a>')
+        == "971501234567"
+    )
+
+    # 2. UK mobile (+44 7...) is WhatsApp-capable; UK London landline (020...) is dropped
+    uk_mob = classify_phone_for_whatsapp("07700 900123", "GB")
+    assert uk_mob.whatsapp_capable is True
+    assert uk_mob.e164_digits == "447700900123"
+
+    uk_landline = classify_phone_for_whatsapp("020 7946 0958", "GB")
+    assert uk_landline.whatsapp_capable is False
+    assert uk_landline.status == "landline_no_whatsapp"
+
+    # 3. UAE mobile (050...) vs Dubai landline (04...)
+    ae_mob = classify_phone_for_whatsapp("050 456 7890", "AE")
+    assert ae_mob.whatsapp_capable is True
+    assert ae_mob.e164_digits == "971504567890"
+
+    ae_landline = classify_phone_for_whatsapp("+971 4 333 1122", "AE")
+    assert ae_landline.whatsapp_capable is False
+
+    # 4. US toll-free rejected; US local accepted
+    assert classify_phone_for_whatsapp("1-800-555-1212", "US").whatsapp_capable is False
+    assert classify_phone_for_whatsapp("(512) 480-9911", "US").whatsapp_capable is True
+
+    # 5. Non-WhatsApp landline number is dropped from lead.phone automatically
+    lead_landline = Lead(
+        campaign_id=1,
+        business_name="Soho Clinic",
+        normalized_name="soho clinic",
+        niche_key="dentist",
+        city="London",
+        country_code="GB",
+        timezone="Europe/London",
+        phone="020 7946 0958",
+        normalized_phone="02079460958",
+        source="overpass",
+        source_ref="node/88",
+    )
+    ch = evaluate_lead_free_channels(lead_landline)
+    assert ch["whatsapp_capable"] is False
+    assert lead_landline.phone is None
+    assert lead_landline.metadata_json["dropped_non_whatsapp_phone"] == "020 7946 0958"
+
+    # 6. True business specialty inferred from name rather than wrong campaign niche
+    barber = Lead(
+        campaign_id=1,
+        business_name="Kutting Edge Barber & Beauty Salon",
+        normalized_name="kutting edge barber and beauty salon",
+        niche_key="med_spa",
+        city="Austin",
+        country_code="US",
+        timezone="America/Chicago",
+        source="overpass",
+        source_ref="node/89",
+    )
+    assert "barber" in infer_business_specialty(barber, "Med-Spas & Aesthetics Clinics").lower()
+
+    # 7. Marketing-guru preaching phrases fail lint_draft
+    guru_body = (
+        "Hi team,\n\n"
+        "I build websites that help you start owning the digital experience rather than renting space on a platform.\n\n"
+        "Best,\nMhide\nWeb Developer\n\n"
+        "If this isn't relevant, just reply 'no' and I won't reach out again."
+    )
+    assert lint_draft(1, "Quick note", guru_body).passed is False
+
+
+
+
+
+

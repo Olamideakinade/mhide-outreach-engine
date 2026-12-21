@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: mhide-outreach-engine
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DRY_RUN
+        value: "false"
+      - key: REVIEW_MODE
+        value: "true"
+      - key: SENDER_EMAIL
+        value: mhide.dev@gmail.com
+      - key: SENDER_NAME
+        value: Mhide
+      - key: SENDER_TITLE
+        value: Web Developer
+      - key: SENDER_PORTFOLIO_URL
+        value: https://mhidedev.netlify.app/
+      - key: SENDER_PROJECT_URLS
+        value: https://thusessentials.com/,https://olaverve.co.za/,https://limogroup.ng/,https://famdesignsllc.com/
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-3-flash-preview
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false

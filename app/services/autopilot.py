@@ -1,0 +1,350 @@
+"""Autonomous background autopilot: scheduled pipeline replenishment, sending, and inbox polling."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.adapters.gmail_smtp import GmailSMTPAdapter
+from app.config import Settings, get_settings
+from app.models import Campaign, Lead, SendLog, Sequence
+from app.services.copywriter import generate_drafts_for_campaign
+from app.services.discovery import run_discovery
+from app.services.email_finder import find_and_verify_for_lead, run_email_finding
+from app.services.inbox_monitor import poll_inbox_once
+from app.services.jobs import make_session_factory
+from app.services.places_enricher import (
+    enrich_lead_reviews,
+    run_campaign_places_enrichment,
+)
+from app.services.scanner import run_campaign_scan
+from app.services.scheduler import (
+    get_runtime_setting,
+    run_scheduler_tick,
+    set_runtime_setting,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AutopilotCycleResult:
+    """Summary of one autonomous cycle (poll inbox → replenish low campaigns → send due)."""
+
+    ran_at: str
+    dry_run: bool
+    inbox_polled: bool = False
+    replies_matched: int = 0
+    bounces_processed: int = 0
+    campaigns_replenished: int = 0
+    leads_discovered: int = 0
+    drafts_created: int = 0
+    scheduler_sent: int = 0
+    scheduler_paused: bool = False
+    scheduler_note: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def get_autopilot_status(db: Session, settings: Settings | None = None) -> dict[str, Any]:
+    cfg = settings or get_settings()
+    enabled = bool(get_runtime_setting(db, "autopilot_enabled", False))
+    interval_min = int(get_runtime_setting(db, "autopilot_interval_minutes", 10) or 10)
+    auto_replenish = bool(get_runtime_setting(db, "autopilot_auto_replenish", True))
+    min_queue = int(get_runtime_setting(db, "autopilot_min_queue", 5) or 5)
+    last_run_at = get_runtime_setting(db, "autopilot_last_run_at", None)
+    last_summary = get_runtime_setting(db, "autopilot_last_summary", None)
+    return {
+        "enabled": enabled,
+        "interval_minutes": max(2, min(interval_min, 120)),
+        "auto_replenish": auto_replenish,
+        "min_queue": max(1, min(min_queue, 50)),
+        "last_run_at": last_run_at,
+        "last_summary": last_summary,
+        "dry_run": bool(get_runtime_setting(db, "dry_run", cfg.dry_run)),
+        "global_pause": bool(get_runtime_setting(db, "global_pause", False)),
+        "circuit_breaker_tripped": bool(
+            get_runtime_setting(db, "circuit_breaker_tripped", False)
+        ),
+    }
+
+
+def _count_ready_sequences(db: Session, campaign_id: int) -> int:
+    return int(
+        db.execute(
+            select(func.count(Sequence.id)).where(
+                Sequence.campaign_id == campaign_id,
+                Sequence.state.in_(("draft", "approved", "active")),
+            )
+        ).scalar()
+        or 0
+    )
+
+
+def _campaign_window_priority(camp: Campaign, now_utc: datetime) -> int:
+    """Prioritize campaigns whose local morning send window (8:30-11:30) is active or approaching."""
+    try:
+        local = now_utc.astimezone(ZoneInfo(camp.timezone or "UTC"))
+        mins = local.hour * 60 + local.minute
+        if 8 * 60 + 30 <= mins <= 11 * 60 + 30:
+            return 0  # Window open right now
+        if 6 * 60 <= mins < 8 * 60 + 30:
+            return 1  # Opening soon
+        return 2
+    except Exception:
+        return 2
+
+
+def _cleanup_skip_drafts(db: Session) -> int:
+    """Automatically stop draft sequences that Gemini flagged as SKIP so the queue stays clean."""
+    drafts = (
+        db.execute(select(Sequence).where(Sequence.state == "draft"))
+        .scalars()
+        .all()
+    )
+    cleaned = 0
+    for seq in drafts:
+        lead = seq.lead
+        if lead is None:
+            continue
+        brief = (lead.metadata_json or {}).get("outreach_brief") or {}
+        if brief.get("recommendation") == "SKIP" or lead.need_bucket == "skip":
+            seq.state = "stopped"
+            seq.stop_reason = "autopilot_skip_recommendation"
+            for msg in seq.messages:
+                if msg.status == "draft":
+                    msg.status = "cancelled"
+            cleaned += 1
+    return cleaned
+
+
+async def run_autopilot_cycle(
+    db: Session,
+    *,
+    settings: Settings | None = None,
+    force_replenish: bool = False,
+) -> AutopilotCycleResult:
+    """Execute one safe autonomous outreach cycle."""
+    cfg = settings or get_settings()
+    now = datetime.now(timezone.utc)
+    dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+    result = AutopilotCycleResult(ran_at=now.isoformat(), dry_run=dry_run)
+
+    # 1. Poll mailbox for replies / bounces / unsubscribes first (if credentials configured)
+    mailer = GmailSMTPAdapter(settings=cfg)
+    if mailer.is_configured:
+        try:
+            in_sum = poll_inbox_once(db, mailer=mailer, settings=cfg)
+            result.inbox_polled = True
+            result.replies_matched = in_sum.replies_matched
+            result.bounces_processed = in_sum.bounces_processed
+        except Exception as exc:
+            logger.exception("Autopilot inbox poll failed: %s", exc)
+
+    # 2. Replenish active campaigns running low on draft/approved/active sequences
+    #    Smart cooldown: skip discovery on campaigns scanned within the last 6 hours
+    #    and cap to 2 campaigns per cycle (prioritizing open/upcoming morning windows).
+    auto_replenish = bool(get_runtime_setting(db, "autopilot_auto_replenish", True))
+    min_queue = int(get_runtime_setting(db, "autopilot_min_queue", 5) or 5)
+    cooldown_cutoff = now - timedelta(hours=6)
+    if auto_replenish or force_replenish:
+        active_campaigns = (
+            db.execute(
+                select(Campaign).where(Campaign.status == "active").order_by(Campaign.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        active_campaigns.sort(
+            key=lambda c: (
+                _campaign_window_priority(c, now),
+                c.last_scan_at or datetime(1970, 1, 1, tzinfo=timezone.utc),
+            )
+        )
+        replenished_this_cycle = 0
+        for camp in active_campaigns:
+            if not force_replenish and replenished_this_cycle >= 2:
+                break
+            ready = _count_ready_sequences(db, camp.id)
+            if not force_replenish and ready >= min_queue:
+                continue
+            last_scan = camp.last_scan_at
+            if last_scan is not None and last_scan.tzinfo is None:
+                last_scan = last_scan.replace(tzinfo=timezone.utc)
+            if not force_replenish and last_scan is not None and last_scan > cooldown_cutoff:
+                continue
+            try:
+                d_sum = await run_discovery(db, camp.id, limit=20, use_cache=True)
+                await run_campaign_scan(db, camp.id, limit=20, use_pagespeed=False)
+                await run_campaign_places_enrichment(db, camp.id, limit=15, settings=cfg)
+                await run_email_finding(db, camp.id, limit=20)
+                c_sum = await generate_drafts_for_campaign(db, camp.id, limit=20)
+                result.campaigns_replenished += 1
+                result.leads_discovered += d_sum.inserted
+                result.drafts_created += c_sum.sequences_created
+                replenished_this_cycle += 1
+            except Exception as exc:
+                logger.exception(
+                    "Autopilot replenish failed for campaign %s: %s", camp.id, exc
+                )
+
+        # Auto-clean any SKIP-recommended drafts so the Approval Queue stays high-signal
+        _cleanup_skip_drafts(db)
+
+        # Also gently enrich up to 3 existing no_email hot leads per cycle using Brave/Clearbit
+        no_email_hot = (
+            db.execute(
+                select(Lead)
+                .where(Lead.status == "no_email", Lead.need_bucket == "hot")
+                .order_by(Lead.id.desc())
+                .limit(3)
+            )
+            .scalars()
+            .all()
+        )
+        for lead in no_email_hot:
+            try:
+                has_valid, _saved, _inv = await find_and_verify_for_lead(db, lead)
+                if has_valid:
+                    await generate_drafts_for_campaign(db, lead.campaign_id, limit=5)
+            except Exception:
+                continue
+
+        # Also gently enrich up to 3 unrated hot/warm leads with Google review signals
+        if cfg.google_places_api_key.strip() or (
+            cfg.search_api_provider == "brave" and cfg.search_api_key.strip()
+        ):
+            review_candidates = (
+                db.execute(
+                    select(Lead)
+                    .where(Lead.need_bucket.in_(("hot", "warm")))
+                    .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                    .limit(12)
+                )
+                .scalars()
+                .all()
+            )
+            enriched_count = 0
+            for lead in review_candidates:
+                if enriched_count >= 3:
+                    break
+                if (lead.metadata_json or {}).get("google_rating"):
+                    continue
+                try:
+                    ok, _boosted, _site = await enrich_lead_reviews(db, lead, settings=cfg)
+                    if ok:
+                        enriched_count += 1
+                except Exception:
+                    continue
+        db.commit()
+
+    # 3. Dispatch at most 1 due email per cycle (natural human-paced spacing!)
+    tick = run_scheduler_tick(
+        db,
+        mailer=mailer,
+        now_utc=now,
+        dry_run_override=dry_run,
+        max_to_send_this_tick=1,
+        settings=cfg,
+    )
+    result.scheduler_sent = tick.sent
+    result.scheduler_paused = tick.paused
+    result.scheduler_note = (
+        tick.pause_reason
+        if tick.paused
+        else (
+            f"sent={tick.sent} skipped_window={tick.skipped_window} "
+            f"({tick.sent_today}/{tick.daily_cap})"
+        )
+    )
+
+    set_runtime_setting(db, "autopilot_last_run_at", result.ran_at)
+    set_runtime_setting(db, "autopilot_last_summary", result.to_dict())
+    db.add(
+        SendLog(
+            log_date=now.strftime("%Y-%m-%d"),
+            event_type="autopilot",
+            detail=(
+                f"dry={dry_run} polled={result.inbox_polled} "
+                f"repl={result.campaigns_replenished} sent={result.scheduler_sent} "
+                f"note={result.scheduler_note}"
+            ),
+        )
+    )
+    db.commit()
+    return result
+
+
+class AutopilotLoop:
+    """Lightweight asyncio background loop controlled safely from the dashboard."""
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task[Any] | None = None
+        self._stop_event: asyncio.Event | None = None
+
+    def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(self._run_forever())
+
+    async def stop(self) -> None:
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    async def _run_forever(self) -> None:
+        assert self._stop_event is not None
+        SessionFactory = make_session_factory()
+        while not self._stop_event.is_set():
+            sleep_seconds = 60.0
+            try:
+                with SessionFactory() as db:
+                    status = get_autopilot_status(db)
+                    sleep_seconds = float(status["interval_minutes"]) * 60.0
+                    if status["enabled"] and not status["global_pause"] and not status["circuit_breaker_tripped"]:
+                        # Respect configured interval since last run
+                        last_iso = status.get("last_run_at")
+                        due = True
+                        if last_iso:
+                            try:
+                                last_dt = datetime.fromisoformat(last_iso)
+                                elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
+                                due = elapsed >= sleep_seconds - 5
+                            except ValueError:
+                                due = True
+                        if due:
+                            logger.info("Autopilot executing scheduled cycle…")
+                            await run_autopilot_cycle(db)
+                            sleep_seconds = max(120.0, float(status["interval_minutes"]) * 60.0)
+                        else:
+                            sleep_seconds = 30.0
+                    else:
+                        sleep_seconds = 30.0
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("Autopilot loop error: %s", exc)
+                sleep_seconds = 60.0
+
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=sleep_seconds)
+            except asyncio.TimeoutError:
+                continue
+
+
+autopilot_loop = AutopilotLoop()

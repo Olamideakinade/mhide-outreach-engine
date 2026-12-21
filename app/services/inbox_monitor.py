@@ -1,0 +1,380 @@
+"""Inbound reply, unsubscribe, and hard-bounce watcher with 5% bounce circuit breaker."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.adapters.base import IncomingEmail, MailerAdapter
+from app.adapters.gmail_smtp import GmailSMTPAdapter
+from app.config import Settings, get_settings
+from app.models import Contact, Lead, Message, SendLog, Sequence, SuppressionEntry
+from app.services.normalization import normalize_email
+from app.services.scheduler import set_runtime_setting
+
+logger = logging.getLogger(__name__)
+
+_EMAIL_EXTRACT_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
+
+_UNSUB_RE = re.compile(
+    r"(^\s*no\b[\s.!,]*$|\bunsubscribe\b|\bremove me\b|\btake me off\b|"
+    r"\bstop emailing\b|\bdon'?t contact\b|\bdo not contact\b|\bopt[- ]?out\b)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_OOO_RE = re.compile(
+    r"\b(out of office|automatic reply|auto[- ]reply|on vacation|away from (?:the )?office|"
+    r"annual leave|will respond when i return)\b",
+    re.IGNORECASE,
+)
+_NOT_INTERESTED_RE = re.compile(
+    r"\b(not interested|no thanks|no thank you|we'?re all set|already have a web|"
+    r"don'?t need a website|not looking right now)\b",
+    re.IGNORECASE,
+)
+_POSITIVE_RE = re.compile(
+    r"\b(interested|sounds good|send it over|love to see|would love|let'?s chat|"
+    r"let'?s talk|yes please|sure thing|go ahead|happy to take a look|free to jump on a call)\b",
+    re.IGNORECASE,
+)
+_QUESTION_RE = re.compile(
+    r"(\?|how much|what'?s the cost|pricing|price|timeline|how long|examples|portfolio)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class InboxPollSummary:
+    """Metrics returned after processing inbound replies and bounces."""
+
+    fetched: int = 0
+    replies_matched: int = 0
+    bounces_processed: int = 0
+    unsubscribes_processed: int = 0
+    duplicates_ignored: int = 0
+    circuit_breaker_tripped: bool = False
+    bounce_rate: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def classify_reply_sentiment(body: str, subject: str = "") -> str:
+    """Classify an inbound reply deterministically so urgent leads surface immediately."""
+    # Strip quoted lines starting with '>' so we don't trigger on our own opt-out line!
+    unquoted_lines = [
+        line for line in (body or "").splitlines() if not line.lstrip().startswith(">")
+    ]
+    clean_body = "\n".join(unquoted_lines).strip()
+    # Also stop before standard "On ... wrote:" reply quote header
+    clean_body = re.split(r"\nOn .+ wrote:\s*$", clean_body, maxsplit=1)[0].strip()
+    combined = f"{subject}\n{clean_body}".strip()
+
+    if _OOO_RE.search(combined):
+        return "ooo"
+    if _UNSUB_RE.search(clean_body):
+        return "unsubscribe"
+    if _NOT_INTERESTED_RE.search(clean_body):
+        return "not_interested"
+    if _POSITIVE_RE.search(clean_body):
+        return "positive"
+    if _QUESTION_RE.search(clean_body):
+        return "question"
+    return "unknown"
+
+
+def _add_suppression(db: Session, email_addr: str, *, reason: str, notes: str = "") -> None:
+    clean = normalize_email(email_addr)
+    if not clean:
+        return
+    exists = db.execute(
+        select(SuppressionEntry.id).where(SuppressionEntry.value == clean).limit(1)
+    ).scalar_one_or_none()
+    if exists is None:
+        db.add(
+            SuppressionEntry(
+                value=clean,
+                entry_type="email",
+                reason=reason,
+                notes=notes[:300] if notes else None,
+            )
+        )
+
+
+def _match_bounce_recipient(db: Session, body: str) -> tuple[Contact, Lead] | None:
+    """Locate the contacted lead referenced inside a bounce DSN body."""
+    candidates = {
+        e.lower()
+        for e in _EMAIL_EXTRACT_RE.findall(body or "")
+        if "mailer-daemon" not in e.lower() and "postmaster" not in e.lower()
+    }
+    if not candidates:
+        return None
+    contact = db.execute(
+        select(Contact).where(Contact.email.in_(candidates)).limit(1)
+    ).scalar_one_or_none()
+    if contact is None:
+        return None
+    lead = db.get(Lead, contact.lead_id)
+    if lead is None:
+        return None
+    return contact, lead
+
+
+def _match_reply_target(db: Session, incoming: IncomingEmail) -> tuple[Lead, Sequence | None, Contact | None] | None:
+    """Match an inbound reply by RFC thread headers first, then by sender email."""
+    header_ids: list[str] = []
+    if incoming.in_reply_to:
+        header_ids.append(incoming.in_reply_to.strip())
+    if incoming.references:
+        header_ids.extend(tok.strip() for tok in incoming.references.split() if tok.strip())
+
+    if header_ids:
+        orig_msg = db.execute(
+            select(Message).where(Message.rfc_message_id.in_(header_ids)).limit(1)
+        ).scalar_one_or_none()
+        if orig_msg is not None:
+            lead = db.get(Lead, orig_msg.lead_id)
+            seq = db.get(Sequence, orig_msg.sequence_id) if orig_msg.sequence_id else None
+            contact = db.get(Contact, orig_msg.contact_id) if orig_msg.contact_id else None
+            if lead is not None:
+                return lead, seq, contact
+
+    sender = normalize_email(incoming.from_email)
+    if sender:
+        contact = db.execute(
+            select(Contact).where(Contact.email == sender).limit(1)
+        ).scalar_one_or_none()
+        if contact is not None:
+            lead = db.get(Lead, contact.lead_id)
+            if lead is not None:
+                seq = db.execute(
+                    select(Sequence).where(Sequence.lead_id == lead.id).limit(1)
+                ).scalar_one_or_none()
+                return lead, seq, contact
+    return None
+
+
+def _cancel_pending_outbound(db: Session, seq: Sequence | None, *, new_state: str, reason: str) -> None:
+    if seq is None:
+        return
+    seq.state = new_state
+    seq.stop_reason = reason
+    seq.next_send_at = None
+    for m in seq.messages:
+        if m.direction == "out" and m.status in ("draft", "approved"):
+            m.status = "discarded"
+
+
+def evaluate_bounce_circuit_breaker(
+    db: Session,
+    *,
+    settings: Settings | None = None,
+    window_days: int = 14,
+) -> tuple[bool, float]:
+    """Trip global pause if rolling real-send bounce rate exceeds configured threshold."""
+    cfg = settings or get_settings()
+    cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
+
+    total_sent = int(
+        db.execute(
+            select(func.count(Message.id)).where(
+                Message.direction == "out",
+                Message.dry_run.is_(False),
+                Message.status.in_(("sent", "bounced")),
+                Message.sent_at >= cutoff,
+            )
+        ).scalar()
+        or 0
+    )
+    total_bounced = int(
+        db.execute(
+            select(func.count(Message.id)).where(
+                Message.direction == "out",
+                Message.dry_run.is_(False),
+                Message.status == "bounced",
+                Message.sent_at >= cutoff,
+            )
+        ).scalar()
+        or 0
+    )
+
+    if total_sent == 0:
+        return False, 0.0
+
+    rate = total_bounced / total_sent
+    if total_sent >= cfg.bounce_min_sent_sample and rate > cfg.bounce_rate_pause_threshold:
+        reason = (
+            f"Bounce rate {rate:.1%} ({total_bounced}/{total_sent}) exceeded "
+            f"{cfg.bounce_rate_pause_threshold:.1%} limit — sending auto-paused."
+        )
+        set_runtime_setting(db, "circuit_breaker_tripped", True)
+        set_runtime_setting(db, "circuit_breaker_reason", reason)
+        db.add(
+            SendLog(
+                log_date=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                event_type="circuit_breaker",
+                detail=reason,
+            )
+        )
+        db.commit()
+        logger.error(reason)
+        return True, rate
+
+    return False, rate
+
+
+def process_inbound_messages(
+    db: Session,
+    messages: list[IncomingEmail],
+    *,
+    settings: Settings | None = None,
+) -> InboxPollSummary:
+    """Apply reply stops, unsubscribes, hard bounces, and circuit breaker checks."""
+    summary = InboxPollSummary(fetched=len(messages))
+    now = datetime.now(timezone.utc)
+
+    for incoming in messages:
+        # Deduplicate already-ingested inbound emails by RFC Message-ID
+        if incoming.rfc_message_id:
+            dup = db.execute(
+                select(Message.id)
+                .where(Message.rfc_message_id == incoming.rfc_message_id)
+                .limit(1)
+            ).scalar_one_or_none()
+            if dup is not None:
+                summary.duplicates_ignored += 1
+                continue
+
+        if incoming.is_bounce:
+            match = _match_bounce_recipient(db, incoming.body)
+            if match is None:
+                continue
+            contact, lead = match
+            contact.verification_status = "bounced"
+            lead.status = "bounced"
+            seq = db.execute(
+                select(Sequence).where(Sequence.lead_id == lead.id).limit(1)
+            ).scalar_one_or_none()
+            _cancel_pending_outbound(db, seq, new_state="stopped", reason="hard_bounce")
+            # Mark most recent outbound message as bounced
+            last_out = db.execute(
+                select(Message)
+                .where(
+                    Message.lead_id == lead.id,
+                    Message.direction == "out",
+                    Message.status == "sent",
+                )
+                .order_by(Message.sent_at.desc().nulls_last(), Message.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if last_out is not None:
+                last_out.status = "bounced"
+            _add_suppression(db, contact.email, reason="hard_bounce", notes=incoming.subject)
+            db.add(
+                Message(
+                    sequence_id=seq.id if seq else None,
+                    lead_id=lead.id,
+                    contact_id=contact.id,
+                    direction="in",
+                    step=seq.current_step if seq else 0,
+                    subject=incoming.subject[:300] or "Delivery failure",
+                    body=incoming.body[:4000],
+                    rfc_message_id=incoming.rfc_message_id,
+                    in_reply_to=incoming.in_reply_to,
+                    status="bounced",
+                    received_at=incoming.received_at or now,
+                )
+            )
+            db.add(
+                SendLog(
+                    log_date=now.strftime("%Y-%m-%d"),
+                    event_type="hard_bounce",
+                    lead_id=lead.id,
+                    detail=f"bounced={contact.email}",
+                )
+            )
+            summary.bounces_processed += 1
+            db.commit()
+            continue
+
+        target = _match_reply_target(db, incoming)
+        if target is None:
+            continue
+
+        lead, seq, contact = target
+        sentiment = classify_reply_sentiment(incoming.body, incoming.subject)
+        db.add(
+            Message(
+                sequence_id=seq.id if seq else None,
+                lead_id=lead.id,
+                contact_id=contact.id if contact else None,
+                direction="in",
+                step=seq.current_step if seq else 0,
+                subject=incoming.subject[:300] or "(no subject)",
+                body=incoming.body[:4000],
+                rfc_message_id=incoming.rfc_message_id,
+                in_reply_to=incoming.in_reply_to,
+                thread_ref=incoming.references,
+                status="received",
+                sentiment=sentiment,
+                received_at=incoming.received_at or now,
+            )
+        )
+
+        if sentiment == "unsubscribe":
+            _cancel_pending_outbound(db, seq, new_state="stopped", reason="unsubscribe")
+            lead.status = "suppressed"
+            if contact:
+                _add_suppression(db, contact.email, reason="unsubscribe", notes=incoming.body[:200])
+            summary.unsubscribes_processed += 1
+        elif sentiment == "not_interested":
+            _cancel_pending_outbound(db, seq, new_state="stopped", reason="not_interested")
+            lead.status = "replied"
+            if contact:
+                _add_suppression(db, contact.email, reason="not_interested", notes=incoming.body[:200])
+        elif sentiment == "ooo":
+            # Keep sequence paused gently rather than marking a hard stop
+            if seq is not None and seq.state == "active":
+                seq.state = "paused"
+                seq.stop_reason = "out_of_office"
+        else:
+            # Real human reply — stop follow-ups immediately so the user replies personally!
+            _cancel_pending_outbound(db, seq, new_state="replied", reason=f"replied:{sentiment}")
+            lead.status = "replied"
+
+        db.add(
+            SendLog(
+                log_date=now.strftime("%Y-%m-%d"),
+                event_type="reply",
+                lead_id=lead.id,
+                detail=f"sentiment={sentiment} from={incoming.from_email}",
+            )
+        )
+        summary.replies_matched += 1
+        db.commit()
+
+    tripped, rate = evaluate_bounce_circuit_breaker(db, settings=settings)
+    summary.circuit_breaker_tripped = tripped
+    summary.bounce_rate = round(rate, 4)
+    return summary
+
+
+def poll_inbox_once(
+    db: Session,
+    *,
+    mailer: MailerAdapter | None = None,
+    since_hours: int = 72,
+    settings: Settings | None = None,
+) -> InboxPollSummary:
+    """Poll the configured mailbox once and process new replies/bounces."""
+    cfg = settings or get_settings()
+    active_mailer = mailer or GmailSMTPAdapter(settings=cfg)
+    since = datetime.now(timezone.utc) - timedelta(hours=since_hours)
+    inbound = active_mailer.fetch_recent_inbound(since=since)
+    return process_inbound_messages(db, inbound, settings=cfg)
