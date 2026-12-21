@@ -861,6 +861,108 @@ def test_stale_claim_recovery_and_auto_approve_clean_drafts(tmp_path: Path) -> N
         assert seq_flag.state == "draft"
 
 
+def test_two_way_cloud_sync_snapshot_merge(tmp_path: Path) -> None:
+    from sqlalchemy.orm import Session, sessionmaker
+    from app.services.sync_store import export_full_snapshot, import_full_snapshot
+
+    src_url = f"sqlite:///{tmp_path / 'src.db'}"
+    dst_url = f"sqlite:///{tmp_path / 'dst.db'}"
+    src_eng = create_db_engine(src_url)
+    dst_eng = create_db_engine(dst_url)
+    init_db(target_engine=src_eng, settings=Settings(_env_file=None, database_url=src_url, app_env="test"))
+    init_db(target_engine=dst_eng, settings=Settings(_env_file=None, database_url=dst_url, app_env="test"))
+
+    SrcSession = sessionmaker(bind=src_eng, autoflush=False, autocommit=False, class_=Session)
+    DstSession = sessionmaker(bind=dst_eng, autoflush=False, autocommit=False, class_=Session)
+
+    with SrcSession() as sdb:
+        camp = Campaign(
+            name="Austin — Dentists",
+            country_code="US",
+            city="Austin",
+            city_preset_key="us_austin",
+            timezone="America/Chicago",
+            niche_key="dentist",
+            sources_json=["overpass", "search_api"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        sdb.add(camp)
+        sdb.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            business_name="Austin Smile Studio",
+            normalized_name="austin smile studio",
+            niche_key="dentist",
+            city="Austin",
+            country_code="US",
+            timezone="America/Chicago",
+            source="overpass",
+            source_ref="node/sync-1",
+            status="sent",
+            need_score=85,
+            need_bucket="hot",
+        )
+        sdb.add(lead)
+        sdb.flush()
+        sdb.add(WebsiteAudit(lead_id=lead.id, need_score=85, reasons_json=["No website listed"]))
+        contact = Contact(
+            lead_id=lead.id,
+            email="hello@austinsmile.com",
+            local_part="hello",
+            domain="austinsmile.com",
+            source="website",
+            verification_status="valid",
+            is_primary=True,
+        )
+        sdb.add(contact)
+        sdb.flush()
+        seq = Sequence(
+            campaign_id=camp.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            state="active",
+            current_step=2,
+            max_steps=3,
+        )
+        sdb.add(seq)
+        sdb.flush()
+        sdb.add(
+            Message(
+                sequence_id=seq.id,
+                lead_id=lead.id,
+                contact_id=contact.id,
+                direction="out",
+                step=1,
+                subject="Austin Smile Studio",
+                body="Sent body.",
+                status="sent",
+                rfc_message_id="<sent-001@gmail.com>",
+            )
+        )
+        sdb.commit()
+        snap = export_full_snapshot(sdb)
+
+    assert len(snap["campaigns"]) == 1
+    assert len(snap["leads"]) == 1
+
+    with DstSession() as ddb:
+        r1 = import_full_snapshot(ddb, snap, sync_settings=True)
+        assert r1["campaigns_added"] == 1
+        assert r1["leads_added"] == 1
+        assert r1["contacts_added"] == 1
+        assert r1["sequences_synced"] == 1
+        assert r1["messages_synced"] == 1
+
+        # Re-importing the exact same snapshot creates ZERO duplicates
+        r2 = import_full_snapshot(ddb, snap, sync_settings=True)
+        assert r2["campaigns_added"] == 0
+        assert r2["leads_added"] == 0
+        assert r2["contacts_added"] == 0
+        assert r2["messages_synced"] == 0
+
+
+
 
 
 

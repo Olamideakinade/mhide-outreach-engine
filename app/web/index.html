@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261221a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261221s" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -523,6 +523,33 @@
           </div>
 
           <div class="card">
+            <h2>☁️ Cloud Sync (PC ↔ Render Cloud)</h2>
+            <p class="muted" style="margin-top:0;font-size:12.5px;">
+              Push all your PC campaigns, leads, audits, verified emails, and sequences straight to your Render cloud dashboard (or pull cloud replies/sends back down) in one click. Zero duplicates — already-sent emails are never sent twice!
+            </p>
+            <div style="display:grid;gap:10px;margin-bottom:10px;">
+              <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:10px;">
+                <label class="field">Cloud Dashboard URL
+                  <input id="sync-cloud-url" value="https://mhide-outreach-engine.onrender.com" placeholder="https://mhide-outreach-engine.onrender.com" />
+                </label>
+                <label class="field">Cloud Passcode (DASHBOARD_PASSWORD)
+                  <input id="sync-cloud-pw" type="password" placeholder="Your Render passcode…" autocomplete="off" />
+                </label>
+              </div>
+              <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);cursor:pointer;">
+                <input type="checkbox" class="checkbox" id="sync-pause-local" checked style="width:16px;height:16px;" />
+                <span>Pause local Mac Autopilot after pushing (prevents PC &amp; Cloud from sending duplicates)</span>
+              </label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-sync-push">☁️ Push PC Data to Cloud</button>
+                <button type="button" class="btn btn-sm" id="btn-sync-pull">⬇ Pull Cloud Data to PC</button>
+                <a class="btn btn-sm" href="/sync/export" download="mhide_outreach_backup.json">📦 Download JSON Backup</a>
+              </div>
+            </div>
+            <pre id="sync-status-out" class="mono" style="background:rgba(20,29,49,0.92);padding:10px;border-radius:9px;border:1px solid var(--border);margin:0;white-space:pre-wrap;min-height:44px;">Ready. Enter your Render passcode above and click Push PC Data to Cloud.</pre>
+          </div>
+
+          <div class="card">
             <h2>Automatic Web Search Enrichment (Optional — Supercharges No-Email Leads)</h2>
             <p class="muted" style="margin-top:0;font-size:12.5px;">
               Free zero-key enrichment (OpenStreetMap + Clearbit domain suggest + website crawl + IG/FB extractor) runs automatically.
@@ -612,6 +639,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261221a"></script>
+  <script src="/static/app.js?v=20261221s"></script>
 </body>
 </html>

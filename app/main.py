@@ -262,6 +262,15 @@ class BulkSequenceIdsRequest(BaseModel):
     delete_permanently: bool = False
 
 
+class CloudSyncRequest(BaseModel):
+    """Target cloud URL and passcode for 1-click PC <-> Cloud data sync."""
+
+    cloud_url: str = Field(min_length=8, max_length=300)
+    password: str = Field(default="", max_length=200)
+    sync_settings: bool = True
+    pause_local_after_push: bool = False
+
+
 def _detect_lan_ip() -> str | None:
     """Return this machine's local Wi-Fi/LAN IPv4 address for same-network phone access."""
     import socket
@@ -2419,6 +2428,73 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return summary.to_dict()
+
+    @app.get("/sync/export", tags=["sync"])
+    def sync_export_snapshot(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Export full non-secret database snapshot for cloud sync or backup."""
+        from app.services.sync_store import export_full_snapshot
+
+        return export_full_snapshot(db)
+
+    @app.post("/sync/import", tags=["sync"])
+    def sync_import_snapshot(
+        snapshot: dict[str, Any],
+        sync_settings: bool = Query(default=True),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Idempotently merge a JSON snapshot into this database."""
+        from app.services.sync_store import import_full_snapshot
+
+        try:
+            stats = import_full_snapshot(db, snapshot, sync_settings=sync_settings)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "stats": stats}
+
+    @app.post("/sync/push-to-cloud", tags=["sync"])
+    async def sync_push_to_cloud(
+        payload: CloudSyncRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Push this PC's campaigns, leads, audits, contacts, and sequences up to Render."""
+        from app.services.sync_store import push_snapshot_to_cloud
+
+        try:
+            res = await push_snapshot_to_cloud(
+                db,
+                cloud_url=payload.cloud_url,
+                password=payload.password,
+                sync_settings=payload.sync_settings,
+            )
+            if payload.pause_local_after_push:
+                set_runtime_setting(db, "autopilot_enabled", False)
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Cloud sync failed: {exc}") from exc
+        return res
+
+    @app.post("/sync/pull-from-cloud", tags=["sync"])
+    async def sync_pull_from_cloud(
+        payload: CloudSyncRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Pull new leads, replies, and sent status from Render down to this PC."""
+        from app.services.sync_store import pull_snapshot_from_cloud
+
+        try:
+            return await pull_snapshot_from_cloud(
+                db,
+                cloud_url=payload.cloud_url,
+                password=payload.password,
+                sync_settings=False,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Cloud pull failed: {exc}") from exc
 
     @app.post("/mail/send-test", tags=["safety"])
     def send_test_to_self(db: Session = Depends(get_db)) -> dict[str, Any]:

@@ -1752,6 +1752,90 @@ document.getElementById("search-api-form").addEventListener("submit", async (e) 
   }
 });
 
+const btnSyncPush = document.getElementById("btn-sync-push");
+if (btnSyncPush) {
+  btnSyncPush.addEventListener("click", async () => {
+    const cloudUrl = document.getElementById("sync-cloud-url").value.trim();
+    const password = document.getElementById("sync-cloud-pw").value.trim();
+    const pauseLocal = document.getElementById("sync-pause-local").checked;
+    const out = document.getElementById("sync-status-out");
+    if (!cloudUrl) {
+      toast("Enter your Render cloud URL first.", "err");
+      return;
+    }
+    openLoader({
+      title: "Syncing PC Data to Cloud…",
+      stage: "Exporting & uploading campaigns, leads, and sequences",
+      detail: cloudUrl,
+      percent: 45,
+    });
+    try {
+      const res = await api("/sync/push-to-cloud", {
+        method: "POST",
+        body: JSON.stringify({
+          cloud_url: cloudUrl,
+          password,
+          sync_settings: true,
+          pause_local_after_push: pauseLocal,
+        }),
+      });
+      setRingPercent(100);
+      setTimeout(closeLoader, 400);
+      const st = (res.remote_result && res.remote_result.stats) || {};
+      out.textContent =
+        `✅ Pushed to ${res.cloud_url}!\n` +
+        `Sent ${res.pushed_campaigns} campaigns & ${res.pushed_leads} leads.\n` +
+        `Cloud added: ${st.campaigns_added ?? 0} campaigns, ${st.leads_added ?? 0} leads, ` +
+        `${st.contacts_added ?? 0} contacts, ${st.sequences_synced ?? 0} sequences.` +
+        (pauseLocal ? "\nLocal Mac Autopilot paused so Cloud handles sending cleanly." : "");
+      toast("All PC data synced to Cloud!", "ok");
+      loadOverview();
+    } catch (err) {
+      closeLoader();
+      out.textContent = `❌ Push failed: ${err.message}`;
+      toast(`Push failed: ${err.message}`, "err");
+    }
+  });
+}
+
+const btnSyncPull = document.getElementById("btn-sync-pull");
+if (btnSyncPull) {
+  btnSyncPull.addEventListener("click", async () => {
+    const cloudUrl = document.getElementById("sync-cloud-url").value.trim();
+    const password = document.getElementById("sync-cloud-pw").value.trim();
+    const out = document.getElementById("sync-status-out");
+    if (!cloudUrl) {
+      toast("Enter your Render cloud URL first.", "err");
+      return;
+    }
+    openLoader({
+      title: "Pulling Cloud Data to PC…",
+      stage: "Downloading remote leads, replies & sent emails",
+      detail: cloudUrl,
+      percent: 45,
+    });
+    try {
+      const res = await api("/sync/pull-from-cloud", {
+        method: "POST",
+        body: JSON.stringify({ cloud_url: cloudUrl, password }),
+      });
+      setRingPercent(100);
+      setTimeout(closeLoader, 400);
+      const st = res.local_result || {};
+      out.textContent =
+        `✅ Pulled from ${res.cloud_url}!\n` +
+        `Merged: +${st.campaigns_added ?? 0} campaigns, +${st.leads_added ?? 0} leads, ` +
+        `${st.leads_updated ?? 0} updated, ${st.sequences_synced ?? 0} sequences synced.`;
+      toast("Pulled latest cloud data to PC!", "ok");
+      loadOverview();
+    } catch (err) {
+      closeLoader();
+      out.textContent = `❌ Pull failed: ${err.message}`;
+      toast(`Pull failed: ${err.message}`, "err");
+    }
+  });
+}
+
 document.getElementById("llm-config-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const out = document.getElementById("llm-status-out");

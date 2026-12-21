@@ -196,7 +196,32 @@ async def run_autopilot_cycle(
         except Exception as exc:
             logger.exception("Autopilot inbox poll failed: %s", exc)
 
-    # 2. Replenish active campaigns running low on draft/approved/active sequences
+    # 2. Clean SKIP drafts & auto-approve clean verified CONTACT drafts BEFORE sending
+    _cleanup_skip_drafts(db)
+    if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
+        result.drafts_auto_approved = _auto_approve_clean_drafts(db)
+
+    # 3. Dispatch due email FIRST so slow discovery/enrichment never misses a local morning window!
+    tick = run_scheduler_tick(
+        db,
+        mailer=mailer,
+        now_utc=now,
+        dry_run_override=dry_run,
+        max_to_send_this_tick=1,
+        settings=cfg,
+    )
+    result.scheduler_sent = tick.sent
+    result.scheduler_paused = tick.paused
+    result.scheduler_note = (
+        tick.pause_reason
+        if tick.paused
+        else (
+            f"sent={tick.sent} skipped_window={tick.skipped_window} "
+            f"({tick.sent_today}/{tick.daily_cap})"
+        )
+    )
+
+    # 4. Replenish active campaigns running low on draft/approved/active sequences
     #    Smart cooldown: skip discovery on campaigns scanned within the last 6 hours
     #    and cap to 2 campaigns per cycle (prioritizing open/upcoming morning windows).
     auto_replenish = bool(get_runtime_setting(db, "autopilot_auto_replenish", True))
@@ -243,8 +268,10 @@ async def run_autopilot_cycle(
                     "Autopilot replenish failed for campaign %s: %s", camp.id, exc
                 )
 
-        # Auto-clean any SKIP-recommended drafts so the Approval Queue stays high-signal
+        # Auto-clean any new SKIP drafts & approve clean verified CONTACT drafts
         _cleanup_skip_drafts(db)
+        if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
+            result.drafts_auto_approved += _auto_approve_clean_drafts(db)
 
         # Also gently enrich up to 3 existing no_email hot leads per cycle using Brave/Clearbit
         no_email_hot = (
@@ -292,30 +319,6 @@ async def run_autopilot_cycle(
                 except Exception:
                     continue
         db.commit()
-
-    # 2b. Optional hands-free auto-approval of strictly verified, clean CONTACT drafts
-    if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
-        result.drafts_auto_approved = _auto_approve_clean_drafts(db)
-
-    # 3. Dispatch at most 1 due email per cycle (natural human-paced spacing!)
-    tick = run_scheduler_tick(
-        db,
-        mailer=mailer,
-        now_utc=now,
-        dry_run_override=dry_run,
-        max_to_send_this_tick=1,
-        settings=cfg,
-    )
-    result.scheduler_sent = tick.sent
-    result.scheduler_paused = tick.paused
-    result.scheduler_note = (
-        tick.pause_reason
-        if tick.paused
-        else (
-            f"sent={tick.sent} skipped_window={tick.skipped_window} "
-            f"({tick.sent_today}/{tick.daily_cap})"
-        )
-    )
 
     set_runtime_setting(db, "autopilot_last_run_at", result.ran_at)
     set_runtime_setting(db, "autopilot_last_summary", result.to_dict())
