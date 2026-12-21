@@ -742,6 +742,126 @@ def test_whatsapp_verifier_and_business_specialty() -> None:
     assert lint_draft(1, "Quick note", guru_body).passed is False
 
 
+def test_stale_claim_recovery_and_auto_approve_clean_drafts(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy.orm import Session, sessionmaker
+    from app.services.autopilot import _auto_approve_clean_drafts
+    from app.services.scheduler import recover_stale_sending_claims
+
+    db_file = tmp_path / "auto_send.db"
+    db_url = f"sqlite:///{db_file}"
+    eng = create_db_engine(db_url)
+    cfg = Settings(_env_file=None, database_url=db_url, app_env="test", dry_run=True)
+    init_db(target_engine=eng, settings=cfg)
+
+    SessionLocal = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
+    now = datetime.now(timezone.utc)
+    clean_body = (
+        "Hi Harbor Dental team,\n\n"
+        "I'm an independent web developer and tried opening your clinic site, but it returned an error page on my end. "
+        "I wanted to flag it in case you weren't aware.\n\n"
+        "If you'd like help getting a simple replacement up, let me know.\n\n"
+        "Best,\nMhide\nWeb Developer\n\n"
+        "If this isn't relevant, just reply 'no' and I won't reach out again."
+    )
+
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="London — Dentists",
+            country_code="GB",
+            city="London",
+            city_preset_key="gb_london",
+            timezone="Europe/London",
+            niche_key="dentist",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+
+        def _make_seq(idx: int, name: str, email: str, ver_status: str, rec: str, bucket: str = "hot", msg_status: str = "draft", sent_at=None):
+            lead = Lead(
+                campaign_id=camp.id,
+                business_name=name,
+                normalized_name=name.lower(),
+                niche_key="dentist",
+                city="London",
+                country_code="GB",
+                timezone="Europe/London",
+                source="overpass",
+                source_ref=f"node/auto-{idx}",
+                status="qualified",
+                need_score=85 if bucket == "hot" else 10,
+                need_bucket=bucket,
+                metadata_json={"outreach_brief": {"recommendation": rec}},
+            )
+            db.add(lead)
+            db.flush()
+            contact = Contact(
+                lead_id=lead.id,
+                email=email,
+                local_part=email.split("@")[0],
+                domain=email.split("@")[1],
+                source="website",
+                verification_status=ver_status,
+                is_primary=True,
+            )
+            db.add(contact)
+            db.flush()
+            seq = Sequence(
+                campaign_id=camp.id,
+                lead_id=lead.id,
+                contact_id=contact.id,
+                state="draft" if msg_status == "draft" else "approved",
+                current_step=1,
+                max_steps=3,
+            )
+            db.add(seq)
+            db.flush()
+            msg = Message(
+                sequence_id=seq.id,
+                lead_id=lead.id,
+                contact_id=contact.id,
+                direction="out",
+                step=1,
+                subject="Quick heads-up about your site",
+                body=clean_body,
+                status=msg_status,
+                sent_at=sent_at,
+            )
+            db.add(msg)
+            return seq, msg
+
+        seq_clean, _ = _make_seq(1, "Harbor Dental Clinic", "info@harbordental.co.uk", "valid", "CONTACT")
+        seq_skip, _ = _make_seq(2, "Good Site Dental", "info@goodsitedental.co.uk", "valid", "SKIP")
+        seq_unver, _ = _make_seq(3, "Unverified Clinic", "info@unverclinic.co.uk", "unverified", "CONTACT")
+        seq_flag, _ = _make_seq(4, "Foreign TLD Clinic", "info@clinic.de", "valid", "CONTACT")
+        _seq_stuck, msg_stuck = _make_seq(
+            5, "Stuck Send Clinic", "info@stuckclinic.co.uk", "valid", "CONTACT",
+            msg_status="sending", sent_at=now - timedelta(minutes=25),
+        )
+        db.commit()
+
+        # Stale sending claim resets cleanly to approved
+        assert recover_stale_sending_claims(db, now_utc=now, stale_after_minutes=10) == 1
+        db.refresh(msg_stuck)
+        assert msg_stuck.status == "approved"
+        assert msg_stuck.sent_at is None
+
+        # Only the clean, valid, CONTACT, zero-danger-flag draft is auto-approved
+        assert _auto_approve_clean_drafts(db) == 1
+        db.refresh(seq_clean)
+        db.refresh(seq_skip)
+        db.refresh(seq_unver)
+        db.refresh(seq_flag)
+        assert seq_clean.state == "approved"
+        assert seq_skip.state == "draft"
+        assert seq_unver.state == "draft"
+        assert seq_flag.state == "draft"
+
+
+
 
 
 

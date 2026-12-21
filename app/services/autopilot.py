@@ -14,8 +14,12 @@ from sqlalchemy.orm import Session
 
 from app.adapters.gmail_smtp import GmailSMTPAdapter
 from app.config import Settings, get_settings
-from app.models import Campaign, Lead, SendLog, Sequence
-from app.services.copywriter import generate_drafts_for_campaign
+from app.models import Campaign, Contact, Lead, SendLog, Sequence
+from app.services.copywriter import (
+    approve_sequence,
+    generate_drafts_for_campaign,
+    lint_draft,
+)
 from app.services.discovery import run_discovery
 from app.services.email_finder import find_and_verify_for_lead, run_email_finding
 from app.services.inbox_monitor import poll_inbox_once
@@ -24,7 +28,7 @@ from app.services.places_enricher import (
     enrich_lead_reviews,
     run_campaign_places_enrichment,
 )
-from app.services.scanner import run_campaign_scan
+from app.services.scanner import get_lead_quality_flags, run_campaign_scan
 from app.services.scheduler import (
     get_runtime_setting,
     run_scheduler_tick,
@@ -46,6 +50,7 @@ class AutopilotCycleResult:
     campaigns_replenished: int = 0
     leads_discovered: int = 0
     drafts_created: int = 0
+    drafts_auto_approved: int = 0
     scheduler_sent: int = 0
     scheduler_paused: bool = False
     scheduler_note: str | None = None
@@ -59,6 +64,7 @@ def get_autopilot_status(db: Session, settings: Settings | None = None) -> dict[
     enabled = bool(get_runtime_setting(db, "autopilot_enabled", False))
     interval_min = int(get_runtime_setting(db, "autopilot_interval_minutes", 10) or 10)
     auto_replenish = bool(get_runtime_setting(db, "autopilot_auto_replenish", True))
+    auto_approve_clean = bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False))
     min_queue = int(get_runtime_setting(db, "autopilot_min_queue", 5) or 5)
     last_run_at = get_runtime_setting(db, "autopilot_last_run_at", None)
     last_summary = get_runtime_setting(db, "autopilot_last_summary", None)
@@ -66,6 +72,7 @@ def get_autopilot_status(db: Session, settings: Settings | None = None) -> dict[
         "enabled": enabled,
         "interval_minutes": max(2, min(interval_min, 120)),
         "auto_replenish": auto_replenish,
+        "auto_approve_clean": auto_approve_clean,
         "min_queue": max(1, min(min_queue, 50)),
         "last_run_at": last_run_at,
         "last_summary": last_summary,
@@ -124,6 +131,46 @@ def _cleanup_skip_drafts(db: Session) -> int:
                     msg.status = "cancelled"
             cleaned += 1
     return cleaned
+
+
+def _auto_approve_clean_drafts(db: Session) -> int:
+    """Safely auto-approve verified, clean CONTACT drafts so Autopilot sends on schedule.
+
+    Strict guardrails — ALL must pass before a draft is auto-approved:
+      1. Lead need_bucket is 'hot' or 'warm' (never 'skip').
+      2. outreach_brief.recommendation == 'CONTACT'.
+      3. Primary contact email is MX-verified ('valid', never 'unverified'/'invalid').
+      4. Zero 'danger' quality flags (no generic OSM name, franchise, foreign TLD mismatch).
+      5. All outbound draft messages pass lint_draft cleanly.
+    """
+    drafts = (
+        db.execute(select(Sequence).where(Sequence.state == "draft"))
+        .scalars()
+        .all()
+    )
+    approved = 0
+    for seq in drafts:
+        lead = seq.lead
+        if lead is None or lead.need_bucket not in ("hot", "warm"):
+            continue
+        brief = (lead.metadata_json or {}).get("outreach_brief") or {}
+        if brief.get("recommendation") != "CONTACT":
+            continue
+        contact = db.get(Contact, seq.contact_id)
+        if contact is None or contact.verification_status != "valid":
+            continue
+        flags = get_lead_quality_flags(lead, recipient_email=contact.email)
+        if any(f.get("level") == "danger" for f in flags):
+            continue
+        outbound = [m for m in seq.messages if m.direction == "out" and m.status == "draft"]
+        if not outbound or any(not lint_draft(m.step, m.subject, m.body).passed for m in outbound):
+            continue
+        try:
+            approve_sequence(db, seq.id)
+            approved += 1
+        except (ValueError, PermissionError):
+            continue
+    return approved
 
 
 async def run_autopilot_cycle(
@@ -246,6 +293,10 @@ async def run_autopilot_cycle(
                     continue
         db.commit()
 
+    # 2b. Optional hands-free auto-approval of strictly verified, clean CONTACT drafts
+    if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
+        result.drafts_auto_approved = _auto_approve_clean_drafts(db)
+
     # 3. Dispatch at most 1 due email per cycle (natural human-paced spacing!)
     tick = run_scheduler_tick(
         db,
@@ -274,8 +325,8 @@ async def run_autopilot_cycle(
             event_type="autopilot",
             detail=(
                 f"dry={dry_run} polled={result.inbox_polled} "
-                f"repl={result.campaigns_replenished} sent={result.scheduler_sent} "
-                f"note={result.scheduler_note}"
+                f"repl={result.campaigns_replenished} auto_ok={result.drafts_auto_approved} "
+                f"sent={result.scheduler_sent} note={result.scheduler_note}"
             ),
         )
     )

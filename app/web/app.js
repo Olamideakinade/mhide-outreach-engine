@@ -482,6 +482,8 @@ async function loadOverview() {
 
     // Autopilot card
     document.getElementById("ap-toggle").checked = !!ap.enabled;
+    const apAutoEl = document.getElementById("ap-auto-approve");
+    if (apAutoEl) apAutoEl.checked = !!ap.auto_approve_clean;
     document.getElementById("ap-interval").value = String(ap.interval_minutes || 10);
     document.getElementById("ap-pulse").className = `pulse-dot ${ap.enabled && !ap.global_pause && !ap.circuit_breaker_tripped ? "" : "off"}`;
     document.getElementById("ap-headline").textContent = ap.enabled
@@ -1359,6 +1361,28 @@ document.getElementById("ap-interval").addEventListener("change", async (e) => {
     toast(err.message, "err");
   }
 });
+const apAutoApproveEl = document.getElementById("ap-auto-approve");
+if (apAutoApproveEl) {
+  apAutoApproveEl.addEventListener("change", async (e) => {
+    const checked = e.target.checked;
+    try {
+      await api("/outreach/autopilot", {
+        method: "PATCH",
+        body: JSON.stringify({ auto_approve_clean: checked }),
+      });
+      toast(
+        checked
+          ? "Hands-free ON: clean verified CONTACT drafts will auto-approve and send in local morning windows."
+          : "Auto-approve OFF: drafts wait for manual approval.",
+        checked ? "ok" : "info"
+      );
+      loadOverview();
+    } catch (err) {
+      e.target.checked = !checked;
+      toast(err.message, "err");
+    }
+  });
+}
 document.getElementById("btn-ap-run-now").addEventListener("click", async () => {
   openLoader({
     title: "Running Autonomous Cycle",

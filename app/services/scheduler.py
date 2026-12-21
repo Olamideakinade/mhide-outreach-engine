@@ -176,6 +176,49 @@ def _atomic_claim_message(db: Session, message_id: int, now_utc: datetime) -> bo
     return (result.rowcount or 0) == 1
 
 
+def recover_stale_sending_claims(
+    db: Session,
+    *,
+    now_utc: datetime | None = None,
+    stale_after_minutes: int = 10,
+) -> int:
+    """Reset messages stuck in 'sending' (e.g. after a crash/restart) back to 'approved'."""
+    now = now_utc or datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=stale_after_minutes)
+    stuck = (
+        db.execute(
+            select(Message).where(
+                Message.direction == "out",
+                Message.status == "sending",
+                Message.sent_at.is_not(None),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    recovered = 0
+    for msg in stuck:
+        claimed_at = msg.sent_at
+        if claimed_at is None:
+            continue
+        if claimed_at.tzinfo is None:
+            claimed_at = claimed_at.replace(tzinfo=timezone.utc)
+        if claimed_at <= cutoff:
+            msg.status = "approved"
+            msg.sent_at = None
+            recovered += 1
+    if recovered:
+        db.add(
+            SendLog(
+                log_date=now.strftime("%Y-%m-%d"),
+                event_type="recovery",
+                detail=f"Recovered {recovered} message(s) stuck in 'sending' state.",
+            )
+        )
+        db.commit()
+    return recovered
+
+
 def run_scheduler_tick(
     db: Session,
     *,
@@ -189,6 +232,7 @@ def run_scheduler_tick(
     """Evaluate safety guards, pick due follow-ups first, claim atomically, and send."""
     cfg = settings or get_settings()
     now = now_utc or datetime.now(timezone.utc)
+    recover_stale_sending_claims(db, now_utc=now)
     dry_run = (
         bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
         if dry_run_override is None

@@ -188,6 +188,7 @@ class AutopilotUpdateRequest(BaseModel):
     enabled: bool | None = None
     interval_minutes: int | None = Field(default=None, ge=2, le=120)
     auto_replenish: bool | None = None
+    auto_approve_clean: bool | None = None
     min_queue: int | None = Field(default=None, ge=1, le=50)
 
 
@@ -1916,6 +1917,8 @@ def create_app() -> FastAPI:
             set_runtime_setting(db, "autopilot_interval_minutes", payload.interval_minutes)
         if payload.auto_replenish is not None:
             set_runtime_setting(db, "autopilot_auto_replenish", payload.auto_replenish)
+        if payload.auto_approve_clean is not None:
+            set_runtime_setting(db, "autopilot_auto_approve_clean", payload.auto_approve_clean)
         if payload.min_queue is not None:
             set_runtime_setting(db, "autopilot_min_queue", payload.min_queue)
         return get_autopilot_status(db)

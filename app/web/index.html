@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261221w" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261221a" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -134,6 +134,10 @@
                   <option value="30">Every 30 min</option>
                   <option value="60">Every 60 min</option>
                 </select>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
+                  <input type="checkbox" class="checkbox" id="ap-auto-approve" style="width:16px;height:16px;" />
+                  <span>Auto-send clean verified drafts</span>
+                </label>
                 <button class="btn btn-primary btn-sm" id="btn-ap-run-now">Run Autonomous Cycle Now</button>
               </div>
             </div>
@@ -608,6 +612,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261221w"></script>
+  <script src="/static/app.js?v=20261221a"></script>
 </body>
 </html>
