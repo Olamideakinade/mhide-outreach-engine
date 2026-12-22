@@ -30,7 +30,7 @@ services:
       - key: PUBLIC_BASE_URL
         value: https://mhide-outreach-engine.onrender.com
       - key: DATABASE_URL
-        value: sqlite:///./data/outreach.db
+        sync: false
       - key: SMTP_PASSWORD
         sync: false
       - key: GEMINI_API_KEY
