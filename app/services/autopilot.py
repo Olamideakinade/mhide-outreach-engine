@@ -99,17 +99,40 @@ def _count_ready_sequences(db: Session, campaign_id: int) -> int:
 
 
 def _campaign_window_priority(camp: Campaign, now_utc: datetime) -> int:
-    """Prioritize campaigns whose local morning send window (8:30-11:30) is active or approaching."""
+    """Prioritize campaigns whose local weekday send window (8:30 AM – 5:00 PM) is active or approaching."""
     try:
         local = now_utc.astimezone(ZoneInfo(camp.timezone or "UTC"))
         mins = local.hour * 60 + local.minute
-        if 8 * 60 + 30 <= mins <= 11 * 60 + 30:
+        if 8 * 60 + 30 <= mins < 17 * 60:
             return 0  # Window open right now
         if 6 * 60 <= mins < 8 * 60 + 30:
             return 1  # Opening soon
         return 2
     except Exception:
         return 2
+
+
+def _campaign_engagement_momentum(db: Session, campaign_id: int) -> float:
+    """Score a campaign's real open + reply momentum so Autopilot leans into winning markets."""
+    replies = int(
+        db.execute(
+            select(func.count(Lead.id)).where(
+                Lead.campaign_id == campaign_id,
+                Lead.status.in_(("replied", "won")),
+            )
+        ).scalar()
+        or 0
+    )
+    opens = int(
+        db.execute(
+            select(func.count(SendLog.id)).where(
+                SendLog.campaign_id == campaign_id,
+                SendLog.event_type == "email_open",
+            )
+        ).scalar()
+        or 0
+    )
+    return replies * 10.0 + opens * 1.5
 
 
 def _cleanup_skip_drafts(db: Session) -> int:
@@ -268,9 +291,11 @@ async def run_autopilot_cycle(
             .scalars()
             .all()
         )
+        momentum_map = {c.id: _campaign_engagement_momentum(db, c.id) for c in active_campaigns}
         active_campaigns.sort(
             key=lambda c: (
                 _campaign_window_priority(c, now),
+                -momentum_map.get(c.id, 0.0),
                 c.last_scan_at or datetime(1970, 1, 1, tzinfo=timezone.utc),
             )
         )
@@ -301,31 +326,7 @@ async def run_autopilot_cycle(
                     "Autopilot replenish failed for campaign %s: %s", camp.id, exc
                 )
 
-        # Auto-clean any new SKIP drafts & approve clean verified CONTACT drafts
-        _cleanup_skip_drafts(db)
-        if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
-            result.drafts_auto_approved += _auto_approve_clean_drafts(db)
-
-        # Also gently enrich up to 3 existing no_email hot leads per cycle using Brave/Clearbit
-        no_email_hot = (
-            db.execute(
-                select(Lead)
-                .where(Lead.status == "no_email", Lead.need_bucket == "hot")
-                .order_by(Lead.id.desc())
-                .limit(3)
-            )
-            .scalars()
-            .all()
-        )
-        for lead in no_email_hot:
-            try:
-                has_valid, _saved, _inv = await find_and_verify_for_lead(db, lead)
-                if has_valid:
-                    await generate_drafts_for_campaign(db, lead.campaign_id, limit=5)
-            except Exception:
-                continue
-
-        # Also gently enrich up to 3 unrated hot/warm leads with Google review signals
+        # Enrich up to 3 unrated hot/warm leads with Google review signals BEFORE auto-approval
         if cfg.google_places_api_key.strip() or (
             cfg.search_api_provider == "brave" and cfg.search_api_key.strip()
         ):
@@ -351,6 +352,30 @@ async def run_autopilot_cycle(
                         enriched_count += 1
                 except Exception:
                     continue
+
+        # Auto-clean any new SKIP drafts & approve clean verified CONTACT drafts
+        _cleanup_skip_drafts(db)
+        if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
+            result.drafts_auto_approved += _auto_approve_clean_drafts(db)
+
+        # Also gently enrich up to 3 existing no_email hot leads per cycle using Brave/Clearbit
+        no_email_hot = (
+            db.execute(
+                select(Lead)
+                .where(Lead.status == "no_email", Lead.need_bucket == "hot")
+                .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                .limit(3)
+            )
+            .scalars()
+            .all()
+        )
+        for lead in no_email_hot:
+            try:
+                has_valid, _saved, _inv = await find_and_verify_for_lead(db, lead)
+                if has_valid:
+                    await generate_drafts_for_campaign(db, lead.campaign_id, limit=5)
+            except Exception:
+                continue
         db.commit()
 
     set_runtime_setting(db, "autopilot_last_run_at", result.ran_at)

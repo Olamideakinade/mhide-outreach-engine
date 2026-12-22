@@ -558,10 +558,11 @@ async function copyHitListDm(leadId) {
 
 async function loadOverview() {
   try {
-    const [data, jobs, hitList] = await Promise.all([
+    const [data, jobs, hitList, perf] = await Promise.all([
       api("/overview"),
       api("/jobs?limit=8"),
       api("/assistant/hit-list?limit=10").catch(() => []),
+      api("/analytics/performance").catch(() => ({ campaigns: [], ab_tracking: {} })),
     ]);
     state.overview = data;
     const st = data.status;
@@ -676,6 +677,7 @@ async function loadOverview() {
             return `<tr>
               <td>
                 <strong class="clickable" onclick="openLeadDrawer(${h.lead_id})">${esc(h.business_name)}</strong>
+                ${h.decision_maker_name ? `<span class="badge info" style="margin-left:5px;">👤 ${esc(h.decision_maker_name)}</span>` : ""}
                 <div class="muted" style="font-size:11.5px;">
                   ${h.primary_email ? `<span class="mono">${esc(h.primary_email)}</span>` : "DM / Social Channel"}
                 </div>
@@ -688,7 +690,7 @@ async function loadOverview() {
                 </div>
               </td>
               <td>
-                ${h.email_opens > 0 ? `<div style="margin-bottom:4px;"><span class="badge ok">📖 Opened ${h.email_opens}×${h.last_open_client ? ` (${esc(h.last_open_client)})` : ""}</span></div>` : ""}
+                ${h.hot_opener ? `<div style="margin-bottom:4px;"><span class="badge danger">🔥 Hot Opener (${h.email_opens}× · Follow-Up Escalated)</span></div>` : (h.email_opens > 0 ? `<div style="margin-bottom:4px;"><span class="badge ok">📖 Opened ${h.email_opens}×${h.last_open_client ? ` (${esc(h.last_open_client)})` : ""}</span></div>` : "")}
                 <span class="badge sit-${esc(h.situation_code || "no_website")}">${esc(h.situation_label || "Opportunity")}</span>
               </td>
               <td>
@@ -700,6 +702,34 @@ async function loadOverview() {
               </td>
             </tr>`;
           })
+          .join("");
+      }
+    }
+
+    const perfBody = document.getElementById("perf-leaderboard-body");
+    const abBadge = document.getElementById("ab-tracking-summary");
+    if (abBadge && perf && perf.ab_tracking) {
+      const ab = perf.ab_tracking;
+      abBadge.textContent =
+        ab.mode === "ab_50"
+          ? `A/B 50/50 · Pixel: ${ab.pixel_arm_replies}/${ab.pixel_arm_sent} replies · Plain: ${ab.plain_arm_replies}/${ab.plain_arm_sent} replies`
+          : `Open Tracking: ${(ab.mode || "all").toUpperCase()}`;
+    }
+    if (perfBody) {
+      const rows = (perf && perf.campaigns) || [];
+      if (!rows.length) {
+        perfBody.innerHTML = `<tr><td colspan="5" class="empty">No campaigns tracked yet.</td></tr>`;
+      } else {
+        perfBody.innerHTML = rows
+          .map(
+            (r) => `<tr>
+              <td><strong>${esc(r.name)}</strong></td>
+              <td>${esc(r.city)}, ${esc(r.country_code)}</td>
+              <td class="mono">${r.leads_emailed}</td>
+              <td><span class="badge ${r.leads_opened > 0 ? "ok" : "info"}">${r.leads_opened} (${(r.open_rate * 100).toFixed(0)}%)</span></td>
+              <td><span class="badge ${r.replies > 0 ? "ok" : "info"}">${r.replies} (${(r.reply_rate * 100).toFixed(0)}%)</span></td>
+            </tr>`
+          )
           .join("");
       }
     }
@@ -1127,6 +1157,7 @@ function renderDrafts() {
             <div style="min-width:0;">
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
                 <h2 style="margin:0;font-size:17px;">${esc(seq.business_name)}</h2>
+                ${seq.decision_maker_name ? `<span class="badge info">👤 ${esc(seq.decision_maker_name)}</span>` : ""}
                 <span class="muted" style="font-size:12px;">${esc((seq.niche_key || "").replaceAll("_", " "))} · ${esc(seq.city)}, ${esc(seq.country_code)}</span>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1405,8 +1436,10 @@ async function loadSettings() {
     document.getElementById("set-dry-run").checked = st.dry_run;
     document.getElementById("set-review-mode").checked = st.review_mode;
     document.getElementById("set-global-pause").checked = st.global_pause;
-    const openTrackEl = document.getElementById("set-open-tracking");
-    if (openTrackEl) openTrackEl.checked = st.open_tracking_enabled !== false;
+    const openModeEl = document.getElementById("set-open-tracking-mode");
+    if (openModeEl) openModeEl.value = st.open_tracking_mode || (st.open_tracking_enabled === false ? "off" : "all");
+    const offerEl = document.getElementById("set-offer-summary");
+    if (offerEl && st.offer_summary !== undefined) offerEl.value = st.offer_summary;
     document.getElementById("set-daily-cap").value = st.daily_cap;
     document.getElementById("set-daily-cap").max = st.hard_daily_ceiling;
     document.getElementById("set-cap-hint").textContent = `Max safe ceiling for ${st.sender_email}: ${st.hard_daily_ceiling}/day.`;
@@ -1862,7 +1895,8 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
         dry_run: document.getElementById("set-dry-run").checked,
         review_mode: document.getElementById("set-review-mode").checked,
         global_pause: document.getElementById("set-global-pause").checked,
-        open_tracking_enabled: document.getElementById("set-open-tracking")?.checked ?? true,
+        open_tracking_mode: document.getElementById("set-open-tracking-mode")?.value || "all",
+        offer_summary: document.getElementById("set-offer-summary")?.value.trim() || "",
         daily_cap: Number(document.getElementById("set-daily-cap").value) || 15,
       }),
     });
@@ -1914,6 +1948,41 @@ document.getElementById("btn-send-test").addEventListener("click", async () => {
     out.textContent = e.message;
   }
 });
+
+const seedForm = document.getElementById("seed-test-form");
+if (seedForm) {
+  seedForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = document.getElementById("diag-output");
+    const seedEmail = document.getElementById("seed-test-email").value.trim();
+    const withPixel = document.getElementById("seed-test-pixel").checked;
+    openLoader({
+      title: "Sending Inbox Placement Seed Check…",
+      stage: `Sending realistic sample email to ${seedEmail}`,
+      detail: withPixel ? "With 1x1 open-tracking pixel" : "100% pure plain text",
+      percent: 55,
+    });
+    try {
+      const res = await api("/mail/deliverability-check", {
+        method: "POST",
+        body: JSON.stringify({ seed_email: seedEmail, include_open_pixel: withPixel }),
+      });
+      setRingPercent(100);
+      setTimeout(closeLoader, 350);
+      out.textContent = JSON.stringify(res, null, 2);
+      toast(
+        res.success
+          ? `Seed email sent to ${res.to}! Open that inbox and confirm it landed in Primary.`
+          : `Seed check failed: ${res.error}`,
+        res.success ? "ok" : "err"
+      );
+    } catch (err) {
+      closeLoader();
+      out.textContent = err.message;
+      toast(`Seed test failed: ${err.message}`, "err");
+    }
+  });
+}
 
 document.getElementById("suppression-form").addEventListener("submit", async (e) => {
   e.preventDefault();

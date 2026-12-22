@@ -153,6 +153,9 @@ class CopyContext:
     opening_hours: str | None = None
     has_phone: bool = False
     final_url: str | None = None
+    decision_maker_name: str | None = None
+    matching_project_proof: str | None = None
+    offer_summary: str | None = None
 
 
 @dataclass

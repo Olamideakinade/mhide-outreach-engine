@@ -81,7 +81,8 @@ from app.services.open_tracker import (
     TRANSPARENT_1X1_GIF,
     build_open_pixel_url,
     build_tracked_html_body,
-    classify_open_user_agent,
+    classify_open_user_agent_detailed,
+    should_attach_open_pixel,
     verify_open_pixel_token,
 )
 from app.services.telegram_notifier import (
@@ -168,6 +169,8 @@ class RuntimeSettingsUpdate(BaseModel):
     daily_cap: int | None = Field(default=None, ge=1, le=100)
     global_pause: bool | None = None
     open_tracking_enabled: bool | None = None
+    open_tracking_mode: str | None = Field(default=None, pattern="^(all|ab_50|off)$")
+    offer_summary: str | None = Field(default=None, max_length=260)
     reset_circuit_breaker: bool = False
 
 
@@ -302,6 +305,13 @@ class TelegramConfigRequest(BaseModel):
     send_test: bool = True
 
 
+class SeedDeliverabilityRequest(BaseModel):
+    """Send a realistic sample outreach email to a seed Gmail/Outlook inbox to verify Primary placement."""
+
+    seed_email: str = Field(min_length=5, max_length=320)
+    include_open_pixel: bool = True
+
+
 def _detect_lan_ip() -> str | None:
     """Return this machine's local Wi-Fi/LAN IPv4 address for same-network phone access."""
     import socket
@@ -373,6 +383,9 @@ def _serialize_sequence_review(
         "google_maps_url": meta.get("google_maps_url"),
         "google_search_url": build_google_search_url(lead),
         "email_opens": int(meta.get("email_opens") or 0),
+        "human_opens": int(meta.get("human_opens") or 0),
+        "hot_opener": bool(meta.get("hot_opener")),
+        "decision_maker_name": meta.get("decision_maker_name"),
         "first_opened_at": meta.get("first_opened_at"),
         "last_opened_at": meta.get("last_opened_at"),
         "last_open_client": meta.get("last_open_client"),
@@ -502,6 +515,9 @@ def _serialize_lead(lead: Lead, primary_email: str | None = None) -> dict[str, A
         "whatsapp_e164": wa_e164,
         "whatsapp_url": wa_url,
         "email_opens": int(meta.get("email_opens") or 0),
+        "human_opens": int(meta.get("human_opens") or 0),
+        "hot_opener": bool(meta.get("hot_opener")),
+        "decision_maker_name": meta.get("decision_maker_name"),
         "first_opened_at": meta.get("first_opened_at"),
         "last_opened_at": meta.get("last_opened_at"),
         "last_open_client": meta.get("last_open_client"),
@@ -662,10 +678,12 @@ def create_app() -> FastAPI:
             return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
 
         ua = request.headers.get("user-agent", "")
-        client_label = classify_open_user_agent(ua)
+        client_label, is_auto_proxy = classify_open_user_agent_detailed(ua)
         meta = dict(lead.metadata_json or {})
         opens = int(meta.get("email_opens") or 0) + 1
+        human_opens = int(meta.get("human_opens") or 0) + (0 if is_auto_proxy else 1)
         meta["email_opens"] = opens
+        meta["human_opens"] = human_opens
         if not meta.get("first_opened_at"):
             meta["first_opened_at"] = now.isoformat()
         meta["last_opened_at"] = now.isoformat()
@@ -676,9 +694,28 @@ def create_app() -> FastAPI:
         msg_opens[str(msg.id)] = int(msg_opens.get(str(msg.id)) or 0) + 1
         meta["msg_opens"] = msg_opens
 
+        # Hot-Open Escalation: when a client opens 2+ times (excluding single Apple Privacy Proxy fetch),
+        # pull their next follow-up forward to the next local business window while top-of-mind!
+        if human_opens >= 2 or opens >= 3:
+            meta["hot_opener"] = True
+            seq = db.execute(select(Sequence).where(Sequence.lead_id == lead.id)).scalar_one_or_none()
+            if seq is not None and seq.state == "active" and seq.next_send_at is not None:
+                due_dt = seq.next_send_at if seq.next_send_at.tzinfo else seq.next_send_at.replace(tzinfo=timezone.utc)
+                if (due_dt - now).total_seconds() > 12 * 3600:
+                    from app.services.scheduler import next_window_start_utc
+
+                    camp = db.get(Campaign, seq.campaign_id)
+                    seq.next_send_at = next_window_start_utc(
+                        now,
+                        lead.timezone,
+                        min_days_ahead=0,
+                        allowed_weekdays=camp.send_weekdays_json if camp else None,
+                        settings=cfg,
+                    )
+
         # Alert on first genuine open, and again on high-intent 3rd+ re-open (throttled 15 min)
-        should_notify = opens == 1
-        if opens >= 3:
+        should_notify = (opens == 1 and not is_auto_proxy) or (human_opens == 1 and not meta.get("last_open_tg_at"))
+        if human_opens >= 3 or opens >= 3:
             last_tg_raw = meta.get("last_open_tg_at")
             if not last_tg_raw:
                 should_notify = True
@@ -814,6 +851,17 @@ def create_app() -> FastAPI:
                 "shared_postgres_active": not cfg.is_sqlite,
                 "open_tracking_enabled": bool(
                     get_runtime_setting(db, "open_tracking_enabled", True)
+                ),
+                "open_tracking_mode": str(
+                    get_runtime_setting(db, "open_tracking_mode", "all") or "all"
+                ),
+                "offer_summary": str(
+                    get_runtime_setting(
+                        db,
+                        "offer_summary",
+                        "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote",
+                    )
+                    or ""
                 ),
                 "autopilot_auto_sync": bool(
                     get_runtime_setting(db, "autopilot_auto_sync", True)
@@ -1760,8 +1808,10 @@ def create_app() -> FastAPI:
         in_reply_to, references = _get_thread_headers(db, seq.id)
         html_body: str | None = None
         if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
-            pixel_url = build_open_pixel_url(msg.id, settings=cfg)
-            html_body = build_tracked_html_body(msg.body, pixel_url)
+            track_mode = get_runtime_setting(db, "open_tracking_mode", "all")
+            if should_attach_open_pixel(msg.id, track_mode):
+                pixel_url = build_open_pixel_url(msg.id, settings=cfg)
+                html_body = build_tracked_html_body(msg.body, pixel_url)
         mailer = GmailSMTPAdapter(settings=cfg)
         result = mailer.send(
             OutgoingEmail(
@@ -2133,6 +2183,17 @@ def create_app() -> FastAPI:
             "open_tracking_enabled": bool(
                 get_runtime_setting(db, "open_tracking_enabled", True)
             ),
+            "open_tracking_mode": str(
+                get_runtime_setting(db, "open_tracking_mode", "all") or "all"
+            ),
+            "offer_summary": str(
+                get_runtime_setting(
+                    db,
+                    "offer_summary",
+                    "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote",
+                )
+                or ""
+            ),
             "autopilot_auto_sync": bool(
                 get_runtime_setting(db, "autopilot_auto_sync", True)
             ),
@@ -2161,6 +2222,11 @@ def create_app() -> FastAPI:
             set_runtime_setting(db, "global_pause", payload.global_pause)
         if payload.open_tracking_enabled is not None:
             set_runtime_setting(db, "open_tracking_enabled", payload.open_tracking_enabled)
+        if payload.open_tracking_mode is not None:
+            set_runtime_setting(db, "open_tracking_mode", payload.open_tracking_mode)
+            set_runtime_setting(db, "open_tracking_enabled", payload.open_tracking_mode != "off")
+        if payload.offer_summary is not None:
+            set_runtime_setting(db, "offer_summary", payload.offer_summary.strip())
         if payload.reset_circuit_breaker:
             set_runtime_setting(db, "circuit_breaker_tripped", False)
             set_runtime_setting(db, "circuit_breaker_reason", "")
@@ -2425,8 +2491,10 @@ def create_app() -> FastAPI:
             seq = lead.sequence
             sit_code, sit_label = classify_lead_situation(lead)
             opens = int(meta.get("email_opens") or 0)
+            human_opens = int(meta.get("human_opens") or 0)
             priority = (
                 int(lead.need_score or 0)
+                + (85 if human_opens >= 2 else 0)
                 + (55 if opens > 0 else 0)
                 + (40 if wa_capable else 0)
                 + (18 if has_social else 0)
@@ -2439,6 +2507,7 @@ def create_app() -> FastAPI:
                     {
                         "lead_id": lead.id,
                         "business_name": lead.business_name,
+                        "decision_maker_name": meta.get("decision_maker_name"),
                         "city": lead.city,
                         "country_code": lead.country_code,
                         "need_score": lead.need_score,
@@ -2454,6 +2523,8 @@ def create_app() -> FastAPI:
                         "whatsapp_send_url": wa_send_url,
                         "dm_script": dm_text,
                         "email_opens": opens,
+                        "human_opens": human_opens,
+                        "hot_opener": bool(meta.get("hot_opener")),
                         "last_open_client": meta.get("last_open_client"),
                         "sequence_id": seq.id if seq else None,
                         "sequence_state": seq.state if seq else None,
@@ -2464,6 +2535,128 @@ def create_app() -> FastAPI:
 
         scored_items.sort(key=lambda pair: pair[0], reverse=True)
         return [item for _prio, item in scored_items[:limit]]
+
+    @app.get("/analytics/performance", tags=["dashboard"])
+    def analytics_performance(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Live conversion leaderboard across campaigns/niches + A/B open-pixel comparison."""
+        campaigns = db.execute(select(Campaign)).scalars().all()
+        sent_by_camp = dict(
+            db.execute(
+                select(Lead.campaign_id, func.count(func.distinct(Message.lead_id)))
+                .join(Message, Message.lead_id == Lead.id)
+                .where(Message.direction == "out", Message.status == "sent")
+                .group_by(Lead.campaign_id)
+            ).all()
+        )
+        opened_by_camp = dict(
+            db.execute(
+                select(SendLog.campaign_id, func.count(func.distinct(SendLog.lead_id)))
+                .where(SendLog.event_type == "email_open")
+                .group_by(SendLog.campaign_id)
+            ).all()
+        )
+        replied_by_camp = dict(
+            db.execute(
+                select(Lead.campaign_id, func.count(Lead.id))
+                .where(Lead.status.in_(("replied", "won")))
+                .group_by(Lead.campaign_id)
+            ).all()
+        )
+
+        rows: list[dict[str, Any]] = []
+        for c in campaigns:
+            sent_cnt = int(sent_by_camp.get(c.id, 0))
+            open_cnt = int(opened_by_camp.get(c.id, 0))
+            rep_cnt = int(replied_by_camp.get(c.id, 0))
+            rows.append(
+                {
+                    "campaign_id": c.id,
+                    "name": c.name,
+                    "city": c.city,
+                    "country_code": c.country_code,
+                    "niche_key": c.niche_key,
+                    "leads_emailed": sent_cnt,
+                    "leads_opened": open_cnt,
+                    "open_rate": round(open_cnt / sent_cnt, 3) if sent_cnt else 0.0,
+                    "replies": rep_cnt,
+                    "reply_rate": round(rep_cnt / sent_cnt, 3) if sent_cnt else 0.0,
+                }
+            )
+        rows.sort(
+            key=lambda r: (r["replies"], r["leads_opened"], r["leads_emailed"]),
+            reverse=True,
+        )
+
+        sent_msgs = db.execute(
+            select(Message.id, Message.lead_id).where(
+                Message.direction == "out", Message.status == "sent", Message.step == 1
+            )
+        ).all()
+        replied_lead_ids = set(
+            db.execute(
+                select(Lead.id).where(Lead.status.in_(("replied", "won")))
+            ).scalars().all()
+        )
+        even_sent = sum(1 for mid, _ in sent_msgs if mid % 2 == 0)
+        odd_sent = sum(1 for mid, _ in sent_msgs if mid % 2 == 1)
+        even_rep = sum(1 for mid, lid in sent_msgs if mid % 2 == 0 and lid in replied_lead_ids)
+        odd_rep = sum(1 for mid, lid in sent_msgs if mid % 2 == 1 and lid in replied_lead_ids)
+
+        return {
+            "campaigns": rows,
+            "ab_tracking": {
+                "mode": str(get_runtime_setting(db, "open_tracking_mode", "all") or "all"),
+                "pixel_arm_sent": even_sent,
+                "pixel_arm_replies": even_rep,
+                "plain_arm_sent": odd_sent,
+                "plain_arm_replies": odd_rep,
+            },
+        }
+
+    @app.post("/mail/deliverability-check", tags=["safety"])
+    def run_seed_deliverability_check(
+        payload: SeedDeliverabilityRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Send a realistic sample outreach email to a seed Gmail/Outlook inbox to verify Primary tab landing."""
+        clean_seed = normalize_email(payload.seed_email)
+        if not clean_seed:
+            raise HTTPException(status_code=400, detail="Enter a valid seed email address.")
+        cfg = get_settings()
+        is_dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+        sample_subject = "your clinic on 17b street"
+        sample_body = (
+            "Hi Dr. Sarah,\n\n"
+            "Noticed Oakwood Dental on 17B Street doesn't have a standalone website linked on Google right now. "
+            "I'm an independent web developer and build clean, mobile-ready 3–5 page sites in 5–7 days for a flat fixed quote "
+            "so patients can check treatments and request appointments easily.\n\n"
+            "Would you be open to a quick 1-page outline of how it could look?\n\n"
+            f"Best,\n{cfg.sender_name}\n{cfg.sender_title}\n\n"
+            "If this isn't relevant, just reply 'no' and I won't reach out again."
+        )
+        html_body: str | None = None
+        if payload.include_open_pixel:
+            pixel_url = build_open_pixel_url(0, settings=cfg)
+            html_body = build_tracked_html_body(sample_body, pixel_url)
+
+        res = GmailSMTPAdapter(settings=cfg).send(
+            OutgoingEmail(
+                to_email=clean_seed,
+                subject=sample_subject,
+                body=sample_body,
+                from_email=cfg.sender_email,
+                from_name=cfg.sender_name,
+                html_body=html_body,
+            ),
+            dry_run=is_dry_run,
+        )
+        return {
+            "success": res.success,
+            "dry_run": res.dry_run,
+            "to": clean_seed,
+            "included_open_pixel": payload.include_open_pixel,
+            "rfc_message_id": res.rfc_message_id,
+            "error": res.error,
+        }
 
     @app.get(
         "/assistant/messages/{message_id}/reply-suggestion", tags=["assistant"]

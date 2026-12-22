@@ -59,7 +59,10 @@ _SPAM_PHRASES_RE = re.compile(
     r"performance[- ]focused websites|"
     r"based in [a-z]{3,}|local to [a-z]{3,}|"
     r"stuck on a verification screen|"
-    r"scaring off (?:potential )?customers)\b",
+    r"scaring off (?:potential )?customers|"
+    r"missing out on|"
+    r"losing (?:potential )?(?:customers|clients|patients)|"
+    r"costing you (?:customers|clients|patients|money|revenue))\b",
     re.IGNORECASE,
 )
 
@@ -167,51 +170,73 @@ def lint_draft(step: int, subject: str, body: str) -> LintResult:
 
 
 def infer_business_specialty(lead: Lead, niche_label: str) -> str:
-    """Determine what the business ACTUALLY does from its own name, summary, and site text."""
+    """Determine what the business ACTUALLY does from its own name, URLs, summary, and site text."""
     audit = lead.audit
     meta = lead.metadata_json or {}
+    url_hints = " ".join(
+        part for part in (lead.website_url or "", lead.social_url or "") if part
+    ).lower()
     blob = " ".join(
         part
         for part in (
             lead.business_name or "",
+            url_hints,
             lead.brand_summary or "",
-            (audit.raw_excerpt[:400] if (audit and audit.raw_excerpt) else ""),
+            (audit.raw_excerpt[:500] if (audit and audit.raw_excerpt) else ""),
             str(meta.get("description") or ""),
             str(meta.get("cuisine") or ""),
         )
         if part
     ).lower()
-    name_low = (lead.business_name or "").lower()
+    name_and_url = f"{lead.business_name or ''} {url_hints}".lower()
 
-    if any(k in name_low for k in ("supplies", "supply", "wholesale", "distributor", "manufacturing")):
+    if any(k in name_and_url for k in ("supplies", "supply", "wholesale", "distributor", "manufacturing")):
         return "B2B materials supplier / wholesale distributor (likely not a local retail service)"
-    if any(k in name_low for k in ("allergy", "asthma")):
+    if any(k in name_and_url for k in ("allergy", "asthma")):
         return "allergy and asthma medical clinic"
-    if "orthodont" in name_low:
-        return "orthodontic dental clinic"
-    if any(k in name_low for k in ("barber", "kutting", "fade", "barbershop")):
-        return "barbershop and hair salon"
-    if any(k in name_low for k in ("nail", "nails")):
-        return "nail and beauty spa"
-    if any(k in name_low for k in ("tan ", "tanning", "tan it")):
-        return "tanning salon"
-    if "polyclinic" in name_low or "medical center" in name_low or "medical centre" in name_low:
-        return "multi-specialty medical clinic"
-    if any(k in name_low for k in ("boot camp", "bootcamp", "weightlifting", "crossfit", "athlet")):
-        return "strength and fitness training gym"
-    if "pilates" in name_low or "yoga" in name_low:
-        return "Pilates / yoga studio"
-    if any(k in name_low for k in ("insurance", "tax", "accounting", "cpa", "bookkeeping")):
-        return "tax, accounting, and insurance office"
-    if any(k in name_low for k in ("architect", "interior")):
-        return "architecture and interior design practice"
-    if any(k in name_low for k in ("roof", "contractor", "construction", "builder")):
-        return "roofing and construction contractor"
+    if "orthodont" in name_and_url:
+        return "orthodontic dental practice"
+    if any(k in name_and_url for k in ("barber", "kutting", "fade", "barbershop")):
+        return "barbershop"
+    if any(k in name_and_url for k in ("nail", "nails")):
+        return "nail and beauty salon"
+    if any(k in name_and_url for k in ("tan ", "tanning", "tan it", "tanit")):
+        return "tanning studio"
+    if any(k in name_and_url for k in ("salon", "coiffure", "hair")):
+        return "hair and beauty salon"
+    if "polyclinic" in name_and_url or "medical center" in name_and_url or "medical centre" in name_and_url:
+        return "medical clinic"
+    if any(k in name_and_url for k in ("dent", "smile", "tooth", "teeth")):
+        return "dental practice"
+    if any(k in name_and_url for k in ("boot camp", "bootcamp", "weightlifting", "crossfit", "athlet")):
+        return "fitness training gym"
+    if "pilates" in name_and_url or "yoga" in name_and_url:
+        return "Pilates and yoga studio"
+    if any(k in name_and_url for k in ("tennis", "padel", "pickleball")):
+        return "racquet and sports club"
+    if any(k in name_and_url for k in ("insurance", "tax", "accounting", "cpa", "bookkeeping")):
+        return "accounting and tax firm"
+    if any(k in name_and_url for k in ("architect", "interior")):
+        return "architecture and interior design studio"
+    if any(k in name_and_url for k in ("roof", "contractor", "construction", "builder")):
+        return "roofing and contracting company"
     if any(k in blob for k in ("botox", "filler", "laser", "medspa", "med spa", "aesthetics")):
         return "med-spa and aesthetics clinic"
-    if any(k in name_low for k in ("salon", "beauty", "hair")):
-        return "hair and beauty salon"
+    if any(k in name_and_url for k in ("beauty", "spa")):
+        return "beauty salon and spa"
     return niche_label
+
+
+def match_relevant_project_proof(specialty: str) -> str:
+    """Match the prospect's industry to Mhide's closest live client project (plain text, zero URLs)."""
+    low = (specialty or "").lower()
+    if any(k in low for k in ("salon", "spa", "beauty", "nail", "tan", "barber", "clinic", "dent", "orthodont", "medical")):
+        return "Olaverve (a clean service & booking-focused brand site I built)"
+    if any(k in low for k in ("roof", "contract", "plumb", "hvac", "architect", "interior", "design", "real estate", "hotel")):
+        return "FAM Designs LLC (a clean client showcase & inquiry site I built)"
+    if any(k in low for k in ("gym", "fitness", "pilates", "yoga", "studio", "restaurant", "sports")):
+        return "Thus Essentials (a fast, mobile-first brand site I built)"
+    return "Limo Group (a clean corporate & client-services site I built)"
 
 
 def _clean_page_excerpt(raw: str | None, max_chars: int = 1600) -> str | None:
@@ -228,8 +253,15 @@ def _clean_page_excerpt(raw: str | None, max_chars: int = 1600) -> str | None:
     return cleaned[:max_chars] if cleaned else None
 
 
-def build_copy_context(lead: Lead) -> CopyContext:
+def build_copy_context(
+    lead: Lead,
+    *,
+    primary_email: str | None = None,
+    offer_summary: str | None = None,
+) -> CopyContext:
     """Build rich, strictly verified business & website inputs from DB records."""
+    from app.services.owner_finder import extract_decision_maker_name
+
     cfg = get_settings()
     niche = get_niche_preset(lead.niche_key)
     niche_label = niche.label if niche else lead.niche_key.replace("_", " ").title()
@@ -244,6 +276,20 @@ def build_copy_context(lead: Lead) -> CopyContext:
     meta = lead.metadata_json or {}
     specialty = infer_business_specialty(lead, niche_label)
     excerpt = _clean_page_excerpt(audit.raw_excerpt if audit else None)
+
+    dm_name = meta.get("decision_maker_name")
+    if not dm_name:
+        emails = [primary_email] if primary_email else [c.email for c in (lead.contacts or []) if c.is_primary]
+        dm_name = extract_decision_maker_name(
+            lead.business_name,
+            emails=[e for e in emails if e],
+            text_blobs=[lead.brand_summary, excerpt],
+        )
+
+    effective_offer = (
+        (offer_summary or "").strip()
+        or "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote"
+    )
 
     return CopyContext(
         business_name=lead.business_name,
@@ -271,6 +317,9 @@ def build_copy_context(lead: Lead) -> CopyContext:
         opening_hours=str(meta.get("opening_hours")) if meta.get("opening_hours") else None,
         has_phone=bool(lead.phone),
         final_url=audit.final_url if audit else None,
+        decision_maker_name=str(dm_name) if dm_name else None,
+        matching_project_proof=match_relevant_project_proof(specialty),
+        offer_summary=effective_offer,
     )
 
 
@@ -314,8 +363,11 @@ async def generate_drafts_for_lead(
     if campaign is None:
         return None, "no_email", 0, False
 
+    from app.services.scheduler import get_runtime_setting
+
+    offer_note = str(get_runtime_setting(db, "offer_summary", "") or "").strip() or None
     writer = copywriter or get_copywriter()
-    ctx = build_copy_context(lead)
+    ctx = build_copy_context(lead, primary_email=primary.email, offer_summary=offer_note)
     drafts = await writer.generate_sequence(ctx)
     used_fallback = False
     brief = getattr(writer, "last_brief", None) or build_factual_brief(ctx)

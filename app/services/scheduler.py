@@ -267,12 +267,13 @@ def run_scheduler_tick(
 
     active_mailer = mailer or GmailSMTPAdapter(settings=cfg)
 
-    # Candidate sequences: active follow-ups FIRST so active conversations stay timely,
-    # then approved Step 1 sequences for new leads.
+    # Candidate sequences: active follow-ups (including hot-open escalated follow-ups) FIRST,
+    # then highest Need/Revenue Score leads (4.0★+ Google review businesses rise to top!).
     candidates = (
         db.execute(
             select(Sequence)
             .join(Campaign, Sequence.campaign_id == Campaign.id)
+            .join(Lead, Sequence.lead_id == Lead.id)
             .where(
                 Campaign.status == "active",
                 Sequence.state.in_(("active", "approved")),
@@ -280,6 +281,8 @@ def run_scheduler_tick(
             .order_by(
                 # step > 1 (follow-ups) before step == 1
                 (Sequence.current_step == 1).asc(),
+                # Highest score (includes +10/+15 Google review revenue boost) first!
+                Lead.need_score.desc().nulls_last(),
                 Sequence.next_send_at.asc().nulls_first(),
                 Sequence.id.asc(),
             )
@@ -363,10 +366,16 @@ def run_scheduler_tick(
         in_reply_to, references = _get_thread_headers(db, seq.id)
         html_body: str | None = None
         if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
-            from app.services.open_tracker import build_open_pixel_url, build_tracked_html_body
+            from app.services.open_tracker import (
+                build_open_pixel_url,
+                build_tracked_html_body,
+                should_attach_open_pixel,
+            )
 
-            pixel_url = build_open_pixel_url(msg.id, settings=cfg)
-            html_body = build_tracked_html_body(msg.body, pixel_url)
+            track_mode = get_runtime_setting(db, "open_tracking_mode", "all")
+            if should_attach_open_pixel(msg.id, track_mode):
+                pixel_url = build_open_pixel_url(msg.id, settings=cfg)
+                html_body = build_tracked_html_body(msg.body, pixel_url)
 
         payload = OutgoingEmail(
             to_email=contact.email,

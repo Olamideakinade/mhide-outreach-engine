@@ -139,7 +139,15 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
 
     # Use hash across full business identity to rotate *entire structures*, not word swaps
     style = _hash_int(f"{brand}|{city}|{ctx.website_url or 'none'}") % 4
-    greeting = ("Hi there,", f"Hi {brand} team,", f"Hello {brand},", f"Hi {brand} team,")[style]
+    if ctx.decision_maker_name:
+        greeting = f"Hi {ctx.decision_maker_name},"
+    else:
+        greeting = ("Hi there,", f"Hi {brand} team,", f"Hello {brand},", f"Hi {brand} team,")[style]
+    proof_note = (
+        f" I recently built a similar clean site for {ctx.matching_project_proof.split(' (', 1)[0]} and can share examples if helpful."
+        if ctx.matching_project_proof
+        else ""
+    )
 
     # ---------- SITUATION A: Missing website or social-only ----------
     if situation == "A":
@@ -185,8 +193,8 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
 
             body_2 = (
                 f"{greeting}\n\n"
-                f"Following up on my note about setting up a standalone page for {brand} so visitors can {customer_action} in one place. "
-                f"Let me know if you'd like to see a sample layout.\n\n"
+                f"Following up on my note about setting up a standalone page for {brand} so visitors can {customer_action} in one place.{proof_note} "
+                f"Let me know if you'd like a quick 1-page outline.\n\n"
                 f"Best,\n{sig}"
             )
         else:
@@ -225,7 +233,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
 
             body_2 = (
                 f"{greeting}\n\n"
-                f"Checking back briefly on my earlier email about a website for {brand}. "
+                f"Checking back briefly on my earlier email about a website for {brand}.{proof_note} "
                 f"If building a site is something you'd like to look at this quarter, reply here and I'll send a clear starting outline.\n\n"
                 f"Best,\n{sig}"
             )
@@ -407,13 +415,43 @@ def build_factual_brief(ctx: CopyContext) -> dict[str, str]:
     }
 
 
+def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> list[str]:
+    """Second-pass factual & business-type consistency validator across all 3 emails."""
+    from app.services.copywriter import lint_draft
+
+    problems: list[str] = []
+    spec_low = (ctx.inferred_specialty or ctx.niche_label or "").lower()
+
+    forbidden_cross_nouns: tuple[str, ...] = ()
+    if any(k in spec_low for k in ("salon", "barber", "nail", "tan")):
+        forbidden_cross_nouns = ("clinic", "patients", "medical practice", "dental", "dentist", "med-spa", "medspa")
+    elif any(k in spec_low for k in ("dent", "orthodont", "allergy", "asthma", "medical")):
+        forbidden_cross_nouns = ("salon", "barbershop", "haircut", "roofing", "contractor")
+    elif any(k in spec_low for k in ("roof", "contract", "plumb", "hvac")):
+        forbidden_cross_nouns = ("salon", "clinic", "patients", "med-spa", "dentist")
+    elif any(k in spec_low for k in ("gym", "fitness", "pilates", "yoga", "sports")):
+        forbidden_cross_nouns = ("clinic", "patients", "salon", "dentist", "roofing")
+
+    for d in drafts:
+        lint = lint_draft(d.step, d.subject, d.body)
+        if not lint.passed:
+            problems.extend(f"Step {d.step}: {iss}" for iss in lint.issues)
+        low_body = f"{d.subject} {d.body}".lower()
+        for bad_noun in forbidden_cross_nouns:
+            if re.search(rf"\b{re.escape(bad_noun)}\b", low_body):
+                problems.append(
+                    f"Step {d.step} wrongly refers to '{bad_noun}' even though this business is a '{ctx.inferred_specialty}'."
+                )
+    return problems
+
+
 def _build_llm_prompt(ctx: CopyContext) -> str:
     usable_reasons = _filter_usable_reasons(ctx.audit_reasons)
     situation = classify_situation(ctx)
     facts = {
         "business_name": ctx.business_name,
-        "actual_business_type": ctx.inferred_specialty or ctx.niche_label,
-        "campaign_category": ctx.niche_label,
+        "verified_business_type": ctx.inferred_specialty or ctx.niche_label,
+        "verified_decision_maker_name": ctx.decision_maker_name,
         "city": ctx.city,
         "country_code": ctx.country_code,
         "street_or_area_address": ctx.address,
@@ -433,53 +471,44 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "google_review_count": ctx.google_review_count,
         "verified_audit_findings": usable_reasons,
         "situation_classification": situation,
+        "concrete_offer_package": ctx.offer_summary,
+        "relevant_past_project_proof_plain_text": ctx.matching_project_proof,
         "sender_name": ctx.sender_name,
         "sender_title": ctx.sender_title,
     }
     return (
         "You are Mhide, an observant, senior independent web developer writing a personal 1-to-1 "
-        "email to a real business owner after studying their actual business and online setup.\n\n"
+        "email sequence to a real business owner after studying their actual business and online setup.\n\n"
         f"VERIFIED DOSSIER ON THIS BUSINESS (ground EVERY single word in these facts — invent NOTHING):\n"
         f"{json.dumps(facts, indent=2)}\n\n"
-        "PHASE 1 — DEEP BUSINESS INTELLIGENCE & QUALIFICATION (THINK FIRST):\n"
-        "1. Identify what THIS specific business actually sells/offers and who its real customers are "
-        "from `business_name`, `actual_business_type`, `brand_title_and_meta`, and `website_visible_text_excerpt`. "
-        "(Never confuse a barbershop with a med-spa, an allergy clinic with a dentist, or a supply warehouse with a contractor!)\n"
-        "2. Find 1 unmistakable 'I actually looked at YOUR business' detail — e.g. a real service/treatment "
-        "mentioned in `website_visible_text_excerpt` or `brand_title_and_meta`, their neighborhood/street in "
-        "`street_or_area_address`, their strong `google_rating` / `google_review_count`, or their exact social platform.\n"
-        "3. STRICT SKIP GATE: Set `recommendation` to 'SKIP' immediately if:\n"
-        "   - They are a B2B industrial/wholesale supplier, government/municipal facility, university/conference, "
-        "hospital network sub-page, or franchise.\n"
-        "   - `verified_audit_findings` is empty (e.g. only automated timeout/Cloudflare check ran) AND they already have a live website.\n"
-        "   - Their existing website already looks clear and functional with no real problem worth emailing an owner about.\n\n"
-        "PHASE 2 — HIGH-CONVERTING HUMAN WRITING PROTOCOL:\n"
-        "- Earn attention in Sentence 1 with a specific, natural observation about THEIR business — DO NOT open with "
-        "'I came across your business while researching...', 'As a web developer...', or 'I hope this finds you well'.\n"
-        "- Focus on ONE genuine, verified point (never dump a checklist of flaws):\n"
-        "  * Discontinued `.business.site` link: Give a helpful heads-up that their listed link still points to Google's "
-        "shut-down business.site service so visitors hit a dead page.\n"
-        "  * Social-only (Instagram/Facebook, no site): Acknowledge their social page, note that people searching Google in "
-        "their city don't have one simple page to check services/pricing/hours and book or enquire, and offer a clean standalone site.\n"
-        "  * No website listed: Ask plainly if they already have a site under another name or if putting a straightforward site live is on their radar.\n"
-        "  * HTTP 'Not Secure' / SSL issue: Flag calmly that Chrome marks their site 'Not Secure', and offer to sort that out (or tidy up the mobile layout at the same time).\n"
-        "  * Mobile/usability/outdated site: Mention the exact visitor friction plainly (pinch-to-zoom on phones, dated layout, or having to call because there's no quick online enquiry/appointment option).\n"
-        "- Peer-to-peer tone: Short, clean, everyday English. Contractions are natural. Sound like a busy, capable developer talking to a busy owner — never needy, never corporate, never lecturing marketing theory.\n"
-        "- STRICT BANS:\n"
-        "  * NEVER state or guess Mhide's city/country (FORBIDDEN: 'based in Toronto', 'based in Austin', 'local web developer'). Say 'independent web developer' or 'freelance web developer'.\n"
-        "  * NEVER claim their site is 'stuck on a verification screen', 'scaring off customers', or 'losing customers'.\n"
-        "  * NEVER use AI/sales clichés: 'online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything'.\n"
-        "  * NEVER include any URLs, links, or domain names with dots (`http`, `www`, `.com`) in ANY of the 3 emails.\n\n"
-        "PHASE 3 — SEQUENCE STRUCTURE (3 DISTINCT TOUCHES):\n"
-        "- Step 1 (Day 0): 45–80 words. Natural 2–5 word subject (lowercase or normal sentence case, NO 'Re:', NO hype). "
-        "Specific observation + transparent developer intro + one easy 3-second question (e.g. asking if they'd like 2–3 specific ideas or a quick outline for their site). "
-        "Sign off:\nBest,\nMhide\nWeb Developer\n\n"
+        "PHASE 1 — DEEP BUSINESS INTELLIGENCE & QUALIFICATION:\n"
+        "1. STRICT BUSINESS TYPE CONSISTENCY: Use `verified_business_type` consistently across ALL 3 emails! "
+        "(If `verified_business_type` is 'hair and beauty salon', NEVER call it a 'clinic' or 'med-spa' in any step; "
+        "if it is a 'dental practice' or 'medical clinic', NEVER call it a 'salon' or 'shop'.)\n"
+        "2. PERSONAL GREETING: If `verified_decision_maker_name` is present (e.g. 'Frank' or 'Dr. Patel'), "
+        "greet them naturally by name (`Hi Frank,`). If null, start directly or use a natural greeting — NEVER guess a name.\n"
+        "3. REAL SPECIFIC DETAIL IN SENTENCE 1: Reference 1 unmistakable detail from their dossier — a specific service "
+        "in `website_visible_text_excerpt` / `brand_title_and_meta`, their street in `street_or_area_address`, their "
+        "`opening_hours`, or their `google_rating` & `google_review_count` (e.g. '4.8 stars across 90+ reviews'). "
+        "NEVER open with 'I came across your business while researching...' or 'As a web developer...'.\n"
+        "4. STRICT SKIP GATE: Set `recommendation` to 'SKIP' immediately if they are a B2B wholesale supplier, "
+        "government/university/conference page, franchise, OR `verified_audit_findings` is empty on an active site.\n\n"
+        "PHASE 2 — SPECIFIC OFFER, PAST PROOF & STRICT BANS:\n"
+        "- Focus on ONE genuine verified gap (discontinued `.business.site` 404 link, expired/down site, social-only with no standalone site, "
+        "no website listed, HTTP 'Not Secure' warning, or specific mobile/booking friction).\n"
+        "- Make a SPECIFIC, concrete offer grounded in `concrete_offer_package` (e.g. getting a clean 3–5 page mobile site live in 5–7 days for a flat fixed quote) rather than vague 'want some ideas?'.\n"
+        "- In Step 2 (Day 4), weave in ONE practical specialty-specific feature idea PLUS a brief plain-text nod to `relevant_past_project_proof_plain_text` (mention the project name in plain words WITHOUT any `.com` or URL!) so they see real proof.\n"
+        "- STRICT BANS (automatic rejection if violated):\n"
+        "  * NEVER claim they are 'missing out on', 'losing customers/clients/patients', 'costing you', or 'scaring off customers'.\n"
+        "  * NEVER claim their site is 'stuck on a verification screen'.\n"
+        "  * NEVER state or guess Mhide's location ('based in ...', 'local to ...').\n"
+        "  * NEVER use AI clichés ('online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything').\n"
+        "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.za`, `.ng`) in ANY of the 3 emails.\n\n"
+        "PHASE 3 — 3-STEP SEQUENCE SPECS:\n"
+        "- Step 1 (Day 0): 45–80 words. Natural 2–5 word subject (NO 'Re:', NO hype). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
         f"And end Step 1 with: \"{OPT_OUT_LINE}\"\n"
-        "- Step 2 (Day 4): 25–50 words. Subject starts with 'Re: '. DO NOT write a lazy 'just bumping this' email! "
-        "Add ONE concrete, practical website idea tailored to their exact specialty (e.g. mobile service/price menu, 30-second appointment/quote request, or treatment FAQ) and ask if it's worth a quick reply.\n"
-        "- Step 3 (Day 9): 18–32 words. Subject starts with 'Re: '. Respectful, zero-pressure final note leaving the door open whenever they want a fresh look at their site.\n\n"
-        "SELF-CRITIQUE BEFORE OUTPUTTING JSON:\n"
-        "Read all 3 emails aloud. Could Step 1 be pasted to 50 other businesses unchanged? Does any sentence sound like a marketing agency? Did you invent any unverified fact? If yes, rewrite before returning!\n\n"
+        "- Step 2 (Day 4): 28–55 words. Subject starts with 'Re: '. 1 concrete feature idea + plain-text mention of the matching past project + easy reply question.\n"
+        "- Step 3 (Day 9): 18–32 words. Subject starts with 'Re: '. Respectful, zero-pressure close-out.\n\n"
         "Output VALID JSON ONLY with this exact object shape:\n"
         "{\n"
         '  "business_understanding": "1 specific sentence about what this exact business offers and to whom",\n'
@@ -604,6 +633,35 @@ class GeminiCopywriter(CopywriterAdapter):
                     parts = data["candidates"][0]["content"]["parts"]
                     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
                     drafts, brief = _parse_llm_response(text)
+
+                    # Second-pass Fact & Consistency Verifier: auto-repair if any violation caught
+                    problems = _check_drafts_consistency(drafts, ctx)
+                    if problems and (not brief or brief.get("recommendation") != "SKIP"):
+                        repair_prompt = (
+                            _build_llm_prompt(ctx)
+                            + "\n\nSECOND-PASS FACT & LINT CRITIQUE — FIX THESE EXACT VIOLATIONS IN YOUR PREVIOUS DRAFT:\n"
+                            + "\n".join(f"- {p}" for p in problems)
+                            + f"\n\nPREVIOUS JSON TO FIX:\n{text}"
+                        )
+                        rep_resp = await client.post(
+                            url,
+                            params={"key": self.api_key},
+                            json={
+                                "contents": [{"parts": [{"text": repair_prompt}]}],
+                                "generationConfig": {
+                                    "temperature": 0.35,
+                                    "responseMimeType": "application/json",
+                                    "thinkingConfig": {"thinkingBudget": 512},
+                                },
+                            },
+                        )
+                        if rep_resp.status_code == 200:
+                            rep_parts = rep_resp.json()["candidates"][0]["content"]["parts"]
+                            rep_text = "".join(p.get("text", "") for p in rep_parts if isinstance(p, dict))
+                            drafts, brief_rep = _parse_llm_response(rep_text)
+                            if brief_rep:
+                                brief = brief_rep
+
                     self.last_brief = brief or build_factual_brief(ctx)
                     return drafts
                 except Exception as exc:

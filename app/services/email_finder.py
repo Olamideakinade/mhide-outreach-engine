@@ -766,10 +766,28 @@ async def find_and_verify_for_lead(
         elif ver.status == "invalid":
             invalid_count += 1
 
+    from app.services.owner_finder import extract_decision_maker_name
     from app.services.whatsapp_verifier import evaluate_lead_free_channels
 
     # Always verify WhatsApp capability & drop non-WhatsApp cold-call landlines
     evaluate_lead_free_channels(lead)
+
+    # Extract verified owner / doctor name from primary contact & site text (never guesses!)
+    sorted_valid_emails = [
+        c.email for c in sorted(valid_contacts, key=lambda c: c.rank_score, reverse=True)
+    ]
+    dm_name = extract_decision_maker_name(
+        lead.business_name,
+        emails=sorted_valid_emails,
+        text_blobs=[
+            lead.brand_summary,
+            lead.audit.raw_excerpt[:1400] if (lead.audit and lead.audit.raw_excerpt) else None,
+        ],
+    )
+    if dm_name:
+        meta = dict(lead.metadata_json or {})
+        meta["decision_maker_name"] = dm_name
+        lead.metadata_json = meta
 
     # Promote best valid contact to primary; otherwise route lead to free WhatsApp/DM queue.
     if valid_contacts:

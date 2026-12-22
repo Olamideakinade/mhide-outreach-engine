@@ -1272,6 +1272,194 @@ def test_email_ownership_bot_challenge_and_location_lint() -> None:
         assert res.passed is True
 
 
+def test_owner_finder_consistency_verifier_hot_open_escalation_and_analytics(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from sqlalchemy.orm import Session, sessionmaker
+
+    import app.db as app_db
+    import app.main as app_main
+    from app.adapters.base import CopyContext, DraftEmail
+    from app.adapters.llm import _check_drafts_consistency
+    from app.config import Settings, get_settings
+    from app.db import create_db_engine, init_db
+    from app.models import Campaign, Contact, Lead, Message, Sequence
+    from app.services.copywriter import infer_business_specialty, lint_draft, match_relevant_project_proof
+    from app.services.open_tracker import build_open_pixel_token, classify_open_user_agent_detailed
+    from app.services.owner_finder import extract_decision_maker_name
+
+    # 1. Owner / Doctor name extraction (high precision, zero false role names)
+    assert extract_decision_maker_name("Right Choice Roofing", emails=["frank@rightchoice.ca"]) == "Frank"
+    assert extract_decision_maker_name("Oak Dental", emails=["checkin@oakdental.com"], text_blobs=["Meet Dr. Sarah Jenkins, DDS"]) == "Dr. Jenkins"
+    assert extract_decision_maker_name("Smilepod", emails=["reception@smilepod.co.uk", "concierge@perfectdrs.com"]) is None
+
+    # 2. La Piccola Casa URL specialty fix + consistency verifier + "missing out on" lint ban
+    lpc = Lead(
+        id=99,
+        campaign_id=1,
+        business_name="La Piccola Casa",
+        normalized_name="la piccola casa",
+        niche_key="med_spa",
+        city="Dubai",
+        country_code="AE",
+        timezone="Asia/Dubai",
+        website_url="https://lapiccolacasasalon.business.site/",
+        social_url="https://instagram.com/lpc_salon",
+        source="overpass",
+        source_ref="node/99",
+    )
+    spec = infer_business_specialty(lpc, "Med-Spas & Aesthetics Clinics")
+    assert "salon" in spec.lower()
+    assert "Olaverve" in match_relevant_project_proof(spec)
+
+    assert (
+        lint_draft(
+            2,
+            "Re: Radia Beauty",
+            "Since the site is down, your clients are likely missing out on seeing your menu and hours. Want a quick outline?",
+        ).passed
+        is False
+    )
+
+    bad_cross_draft = [
+        DraftEmail(
+            step=1,
+            subject="La Piccola Casa website",
+            body="Hi there,\n\nI was looking at your clinic in Dubai and noticed your broken link. Want a quick outline?\n\nBest,\nMhide\nWeb Developer\n\nIf this isn't relevant, just reply 'no' and I won't reach out again.",
+        )
+    ]
+    ctx = CopyContext(
+        business_name="La Piccola Casa",
+        niche_label="Med-Spas & Aesthetics Clinics",
+        city="Dubai",
+        country_code="AE",
+        need_score=90,
+        audit_reasons=["Broken .business.site link"],
+        website_url="https://lapiccolacasasalon.business.site/",
+        mobile_pagespeed_score=None,
+        brand_summary=None,
+        sender_name="Mhide",
+        sender_title="Web Developer",
+        sender_portfolio_url="",
+        inferred_specialty=spec,
+    )
+    probs = _check_drafts_consistency(bad_cross_draft, ctx)
+    assert any("clinic" in p.lower() for p in probs)
+
+    # 3. Apple Mail Privacy Auto-Proxy detection vs Gmail + Hot-Open Escalation + Analytics & Seed Check
+    assert classify_open_user_agent_detailed("Mozilla/5.0") == ("Apple Mail (Auto-Proxy)", True)
+    assert classify_open_user_agent_detailed("Mozilla/5.0 (via ggpht.com GoogleImageProxy)") == ("Gmail", False)
+
+    db_url = f"sqlite:///{tmp_path / 'hot_open.db'}"
+    eng = create_db_engine(db_url)
+    init_db(target_engine=eng, settings=Settings(_env_file=None, database_url=db_url, app_env="test"))
+    SessionCls = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    get_settings.cache_clear()
+
+    def _override_db():
+        with SessionCls() as s:
+            yield s
+
+    now = datetime.now(timezone.utc)
+    far_future = now + timedelta(days=4)
+    with SessionCls() as db:
+        camp = Campaign(
+            name="Dubai — Salons",
+            country_code="AE",
+            city="Dubai",
+            timezone="Asia/Dubai",
+            niche_key="salon_spa",
+        )
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            business_name="La Piccola Casa",
+            normalized_name="la piccola casa",
+            niche_key="salon_spa",
+            city="Dubai",
+            country_code="AE",
+            timezone="Asia/Dubai",
+            source="overpass",
+            source_ref="node/lpc-1",
+            status="sent",
+            need_score=90,
+            need_bucket="hot",
+        )
+        db.add(lead)
+        db.flush()
+        ct = Contact(
+            lead_id=lead.id,
+            email="lapiccolacasadxb@gmail.com",
+            local_part="lapiccolacasadxb",
+            domain="gmail.com",
+            source="search",
+            verification_status="valid",
+            is_primary=True,
+        )
+        db.add(ct)
+        db.flush()
+        seq = Sequence(
+            campaign_id=camp.id,
+            lead_id=lead.id,
+            contact_id=ct.id,
+            state="active",
+            current_step=2,
+            max_steps=3,
+            next_send_at=far_future,
+        )
+        db.add(seq)
+        db.flush()
+        m1 = Message(
+            sequence_id=seq.id,
+            lead_id=lead.id,
+            contact_id=ct.id,
+            direction="out",
+            step=1,
+            subject="La Piccola Casa website",
+            body="Sent body.",
+            status="sent",
+            sent_at=now - timedelta(hours=2),
+        )
+        db.add(m1)
+        db.commit()
+        msg_id = m1.id
+        seq_id = seq.id
+        lead_id = lead.id
+
+    tok = build_open_pixel_token(msg_id, settings=get_settings())
+    test_app = app_main.create_app()
+    test_app.dependency_overrides[app_db.get_db] = _override_db
+
+    with TestClient(test_app) as client:
+        # 2 real Gmail opens escalate next_send_at forward (<48h instead of 4 days!)
+        client.get(f"/t/o/{tok}.gif", headers={"User-Agent": "Mozilla/5.0 (via ggpht.com GoogleImageProxy)"})
+        client.get(f"/t/o/{tok}.gif", headers={"User-Agent": "Mozilla/5.0 (via ggpht.com GoogleImageProxy)"})
+        with SessionCls() as db:
+            updated_seq = db.get(Sequence, seq_id)
+            updated_lead = db.get(Lead, lead_id)
+            assert updated_lead.metadata_json["hot_opener"] is True
+            nxt = updated_seq.next_send_at
+            if nxt.tzinfo is None:
+                nxt = nxt.replace(tzinfo=timezone.utc)
+            assert nxt < far_future
+
+        perf = client.get("/analytics/performance")
+        assert perf.status_code == 200
+        assert perf.json()["campaigns"][0]["leads_opened"] == 1
+
+        seed = client.post(
+            "/mail/deliverability-check",
+            json={"seed_email": "seedtest@example.com", "include_open_pixel": True},
+        )
+        assert seed.status_code == 200
+        assert seed.json()["success"] is True
+
+
+
 
 
 

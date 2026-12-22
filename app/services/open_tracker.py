@@ -76,17 +76,43 @@ def build_tracked_html_body(plain_body: str, pixel_url: str) -> str:
     )
 
 
+def should_attach_open_pixel(message_id: int, tracking_mode: str | bool = True) -> bool:
+    """Decide whether to embed the open pixel ('all' / True, 'ab_50' 50/50 split, or 'off' / False)."""
+    if isinstance(tracking_mode, bool):
+        return tracking_mode
+    mode = str(tracking_mode or "all").strip().lower()
+    if mode in ("off", "false", "0", "none"):
+        return False
+    if mode == "ab_50":
+        # Deterministic 50/50 split by message_id so we can compare open-tracked vs pure plain-text reply rates
+        return int(message_id) % 2 == 0
+    return True
+
+
+def classify_open_user_agent_detailed(user_agent: str | None) -> tuple[str, bool]:
+    """Return (client_label, is_apple_privacy_auto_proxy).
+
+    Apple Mail Privacy Protection fetches pixels using a generic 'Mozilla/5.0' UA
+    with no OS/device tokens — flagging it honestly prevents false 'hot opener' signals.
+    """
+    raw = (user_agent or "").strip()
+    ua = raw.lower()
+    if "googleimageproxy" in ua or "ggpht" in ua:
+        return "Gmail", False
+    if "outlook" in ua or "microsoft" in ua or "office" in ua:
+        return "Outlook", False
+    if "yahoo" in ua:
+        return "Yahoo Mail", False
+    if "thunderbird" in ua:
+        return "Thunderbird", False
+    if raw == "Mozilla/5.0" or (ua.startswith("mozilla/5.0") and len(raw) <= 18):
+        return "Apple Mail (Auto-Proxy)", True
+    if "iphone" in ua or "ipad" in ua or ("applewebkit" in ua and "chrome" not in ua):
+        return "Apple Mail", False
+    return "Email Client", False
+
+
 def classify_open_user_agent(user_agent: str | None) -> str:
     """Identify the mail client / image proxy from the pixel HTTP User-Agent."""
-    ua = (user_agent or "").lower()
-    if "googleimageproxy" in ua or "ggpht" in ua:
-        return "Gmail"
-    if "outlook" in ua or "microsoft" in ua or "office" in ua:
-        return "Outlook"
-    if "yahoo" in ua:
-        return "Yahoo Mail"
-    if "thunderbird" in ua:
-        return "Thunderbird"
-    if "iphone" in ua or "ipad" in ua or ("applewebkit" in ua and "chrome" not in ua):
-        return "Apple Mail"
-    return "Email Client"
+    label, _is_proxy = classify_open_user_agent_detailed(user_agent)
+    return label
