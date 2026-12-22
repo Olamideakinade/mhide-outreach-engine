@@ -35,11 +35,23 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     """Create a configured SQLAlchemy engine with SQLite WAL & FK enforcement."""
     url = database_url or get_settings().database_url
     connect_args: dict[str, Any] = {}
+    engine_kwargs: dict[str, Any] = {"future": True}
     if _is_sqlite_url(url):
         _ensure_sqlite_parent_dir(url)
         connect_args["check_same_thread"] = False
+    else:
+        if url.startswith(("postgresql://", "postgresql+psycopg2://")):
+            try:
+                import psycopg2  # noqa: F401
+            except ImportError:
+                if url.startswith("postgresql+psycopg2://"):
+                    url = "postgresql+psycopg://" + url[len("postgresql+psycopg2://") :]
+                else:
+                    url = "postgresql+psycopg://" + url[len("postgresql://") :]
+        engine_kwargs["pool_pre_ping"] = True
+        engine_kwargs["pool_recycle"] = 300
 
-    engine = create_engine(url, connect_args=connect_args, future=True)
+    engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
 
     if _is_sqlite_url(url):
         @event.listens_for(engine, "connect")
