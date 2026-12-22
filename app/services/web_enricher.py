@@ -162,10 +162,25 @@ async def discover_verified_website(
     return None, None, None
 
 
+_THIRD_PARTY_DIRECTORY_DOMAINS: set[str] = {
+    "doctify.com", "zocdoc.com", "healthgrades.com", "vitals.com", "webmd.com",
+    "practo.com", "vezeeta.com", "medarabia.com", "fresha.com", "treatwell.co.uk",
+    "vagaro.com", "booksy.com", "styleseat.com", "mindbodyonline.com", "classpass.com",
+    "groupon.com", "trustpilot.com", "yelp.com", "tripadvisor.com", "yellowpages.com",
+    "yell.com", "checkatrade.com", "bark.com", "houzz.com", "angi.com",
+    "homeadvisor.com", "thumbtack.com", "bbb.org", "mapquest.com", "foursquare.com",
+    "cylex.us.com", "manta.com", "chamberofcommerce.com", "birdeye.com",
+}
+
+
 def _is_chain_domain(root_domain: str | None) -> bool:
     if not root_domain:
         return False
     root = root_domain.lower().removeprefix("www.")
+    if root in _THIRD_PARTY_DIRECTORY_DOMAINS or any(
+        root.endswith(f".{d}") for d in _THIRD_PARTY_DIRECTORY_DOMAINS
+    ):
+        return True
     return root in CORPORATE_CHAIN_DOMAINS or any(
         root.endswith(f".{d}") for d in CORPORATE_CHAIN_DOMAINS
     )
