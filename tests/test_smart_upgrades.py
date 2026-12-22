@@ -1049,6 +1049,19 @@ def test_public_mockup_preview_tracking_and_telegram_alerts(
         with SessionCls() as db:
             assert int((db.get(Lead, lead_id).metadata_json or {}).get("mockup_views") or 0) == 1
 
+        # Authenticate and verify /assistant/hit-list returns clean prospects with preview_url
+        assert client.post("/auth/login", json={"password": "supersecret123"}).status_code == 200
+        with SessionCls() as db:
+            l_row = db.get(Lead, lead_id)
+            l_row.social_url = "https://instagram.com/fireathlete"
+            db.commit()
+        hl_resp = client.get("/assistant/hit-list?limit=5")
+        assert hl_resp.status_code == 200
+        hl_items = hl_resp.json()
+        assert len(hl_items) == 1
+        assert hl_items[0]["business_name"] == "Fire Athlete Boot Camp"
+        assert f"/p/{lead_id}-fire-athlete-boot-camp" in hl_items[0]["dm_script"]
+
     # Mocked Telegram detect_and_save_chat_id + send_telegram_alert
     sent_payloads: list[dict] = []
 

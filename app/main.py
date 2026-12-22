@@ -2352,7 +2352,7 @@ def create_app() -> FastAPI:
                 .options(joinedload(Lead.audit), joinedload(Lead.sequence))
                 .where(
                     Lead.need_bucket.in_(("hot", "warm")),
-                    Lead.status.not_in_(("skipped", "suppressed", "bounced", "won")),
+                    Lead.status.not_in(("skipped", "suppressed", "bounced", "won")),
                 )
                 .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
                 .limit(160)
