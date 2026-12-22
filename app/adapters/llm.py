@@ -22,6 +22,7 @@ _INTERNAL_NOTE_MARKERS = (
     "verify manually",
     "automated check",
     "timed out during check",
+    "cloudflare/bot verification",
 )
 
 
@@ -348,6 +349,38 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
     return subject_1, body_1, body_2, body_3
 
 
+def _ensure_step2_preview_link(drafts: list[DraftEmail], ctx: CopyContext) -> list[DraftEmail]:
+    """Keep Step 1 100% link-free for Primary Inbox, and embed the live custom mockup URL in Step 2."""
+    if not ctx.preview_url:
+        return drafts
+    brand = _short_brand(ctx.business_name)
+    sig = _format_signature(ctx)
+    url_re = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+    updated: list[DraftEmail] = []
+    for d in drafts:
+        if d.step == 2:
+            existing_links = url_re.findall(d.body)
+            if ctx.preview_url in d.body and len(existing_links) == 1:
+                updated.append(d)
+                continue
+            # Strip any other accidental URL so Step 2 has at most 1 link (the tracked mockup!)
+            clean_body = url_re.sub("", d.body).strip()
+            # Insert the live concept link right before the signature if present
+            preview_sentence = (
+                f"I went ahead and put together a live mobile homepage preview for {brand} here so you can see how it looks: "
+                f"{ctx.preview_url}"
+            )
+            if "\nBest," in clean_body:
+                head, tail = clean_body.rsplit("\nBest,", 1)
+                new_body = f"{head.rstrip()}\n\n{preview_sentence}\n\nBest,{tail}"
+            else:
+                new_body = f"{clean_body}\n\n{preview_sentence}\n\nBest,\n{sig}"
+            updated.append(DraftEmail(step=d.step, subject=d.subject, body=new_body))
+        else:
+            updated.append(d)
+    return updated
+
+
 class TemplateCopywriter(CopywriterAdapter):
     """Non-repetitive, transparent, human-first copywriter grounded in verified facts."""
 
@@ -356,11 +389,12 @@ class TemplateCopywriter(CopywriterAdapter):
     async def generate_sequence(self, ctx: CopyContext) -> list[DraftEmail]:
         subject_1, body_1, body_2, body_3 = _compose_distinct_email(ctx)
         reply_subject = f"Re: {subject_1}"
-        return [
+        drafts = [
             DraftEmail(step=1, subject=subject_1, body=body_1),
             DraftEmail(step=2, subject=reply_subject, body=body_2),
             DraftEmail(step=3, subject=reply_subject, body=body_3),
         ]
+        return _ensure_step2_preview_link(drafts, ctx)
 
 
 def build_factual_brief(ctx: CopyContext) -> dict[str, str]:
@@ -428,6 +462,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "google_review_count": ctx.google_review_count,
         "verified_audit_findings": usable_reasons,
         "situation_classification": situation,
+        "live_mockup_preview_url_for_step2": ctx.preview_url,
         "sender_name": ctx.sender_name,
         "sender_title": ctx.sender_title,
     }
@@ -455,21 +490,20 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "'I noticed a gap', 'I noticed an opportunity', 'One easy win', 'high-converting websites', "
         "'performance-focused websites', 'unlock your potential', 'Not sure if...', 'No pitch either way', "
         "'Just curious', 'Worth sending over?', 'I have a few ideas', 'Before committing to anything'.\n"
-        "- NEVER state or guess where Mhide is located (no 'based in the US', 'local web developer', 'local to Austin', etc. — use 'independent web developer' or 'freelance web developer').\n"
-        "- NEVER claim they are losing customers or promise guaranteed bookings/rankings.\n"
+        "- NEVER state or guess where Mhide is located (FORBIDDEN: 'based in Toronto', 'based in Austin', 'based in the US', 'local web developer' — say 'independent web developer' or 'freelance web developer').\n"
+        "- NEVER claim their site is 'stuck on a verification screen', 'scaring off customers', or 'losing customers'.\n"
         "- Instead, write in plain, relaxed, everyday English — 2 to 3 short paragraphs (45–80 words for Step 1):\n"
         "  * Mention the concrete thing you actually observed about THEIR specific business or site "
-        "(using a real detail from their excerpt, services, or verified finding).\n"
-        "  * Naturally mention you're a web developer and what you could put together or fix for them "
-        "(e.g. a clean mockup of how a proper homepage/service page could look, or fixing an HTTP 'Not Secure' / broken link).\n"
-        "  * End with one simple, natural human question (vary it — never repeat the exact same closing).\n"
+        "(using a real detail from their excerpt, services, Google rating, or verified finding).\n"
+        "  * Naturally mention you're an independent web developer and already sketched a homepage concept for them "
+        "(or how you'd fix their HTTP 'Not Secure' / discontinued .business.site link).\n"
+        "  * End with one easy, low-friction human question (e.g. asking if they want you to send over the preview link).\n"
         "- Vary the structure and opening across businesses so no two emails read like a template.\n\n"
         "DELIVERABILITY RULES:\n"
-        "- NO fake 'Re:' on Step 1. NO URLs/links (`http`, `www`, `.com`) in ANY email body (write domain names without dots or refer to 'your site' / 'your old Google Business link' so spam filters see 0 links!). NO placeholders.\n"
-        "- Step 1 (Day 0): 45–85 words, natural lowercase/normal subject (2–6 words). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
+        "- Step 1 (Day 0): MUST CONTAIN ZERO LINKS/URLs (`http`, `www`, `.com`) so Gmail lands in Primary Inbox! 45–85 words, natural subject (2–6 words, NO fake 'Re:'). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
         f"And end Step 1 with: \"{OPT_OUT_LINE}\"\n"
-        "- Step 2 (Day 4): 22–45 words, subject starts with 'Re: ', brief friendly follow-up tied to their business.\n"
-        "- Step 3 (Day 9): 18–32 words, subject starts with 'Re: ', polite short close-out.\n\n"
+        "- Step 2 (Day 4): 28–65 words, subject starts with 'Re: ', brief friendly follow-up sharing `live_mockup_preview_url_for_step2` (if provided, include that exact URL as the ONLY link in Step 2 so they can preview the mobile homepage concept you mocked up for them).\n"
+        "- Step 3 (Day 9): ZERO links, 18–35 words, subject starts with 'Re: ', polite short close-out.\n\n"
         "Output VALID JSON ONLY with this exact object shape:\n"
         "{\n"
         '  "business_understanding": "1 specific sentence about what this exact business offers and to whom",\n'
@@ -595,7 +629,7 @@ class GeminiCopywriter(CopywriterAdapter):
                     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
                     drafts, brief = _parse_llm_response(text)
                     self.last_brief = brief or build_factual_brief(ctx)
-                    return drafts
+                    return _ensure_step2_preview_link(drafts, ctx)
                 except Exception as exc:
                     last_exc = exc
                     logger.info("Gemini model '%s' failed (%s); trying next.", model_name, exc)
@@ -660,7 +694,7 @@ class OpenAICopywriter(CopywriterAdapter):
             text = data["choices"][0]["message"]["content"]
             drafts, brief = _parse_llm_response(text)
             self.last_brief = brief or build_factual_brief(ctx)
-            return drafts
+            return _ensure_step2_preview_link(drafts, ctx)
         except Exception as exc:
             logger.warning("OpenAI copywriter failed (%s); falling back to template.", exc)
             self.last_brief = build_factual_brief(ctx)

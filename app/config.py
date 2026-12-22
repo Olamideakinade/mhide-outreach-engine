@@ -47,11 +47,11 @@ class Settings(BaseSettings):
     bounce_rate_pause_threshold: float = Field(default=0.05, ge=0.01, le=0.5)
     bounce_min_sent_sample: int = Field(default=10, ge=1, le=500)
 
-    # Lead local send window
+    # Lead local send window (weekday business hours: 8:30 AM – 5:00 PM local time)
     send_window_start_hour: int = Field(default=8, ge=0, le=23)
     send_window_start_minute: int = Field(default=30, ge=0, le=59)
-    send_window_end_hour: int = Field(default=11, ge=0, le=23)
-    send_window_end_minute: int = Field(default=30, ge=0, le=59)
+    send_window_end_hour: int = Field(default=17, ge=0, le=23)
+    send_window_end_minute: int = Field(default=0, ge=0, le=59)
 
     # Pacing between sends (seconds)
     min_send_delay_seconds: int = Field(default=240, ge=0, le=3600)

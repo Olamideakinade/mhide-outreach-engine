@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261221v" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261222a" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -75,6 +75,7 @@
           <div class="search-results" id="global-search-results"></div>
         </div>
         <div class="bar-meta">
+          <span class="badge ok" id="bar-db-badge" style="display:none;">⚡ Neon Cloud DB Live</span>
           <span class="badge info" id="bar-autopilot-badge">Autopilot OFF</span>
           <button class="btn btn-sm" id="btn-bar-refresh" title="Refresh active view">↻ Refresh</button>
         </div>
@@ -144,6 +145,31 @@
           </div>
 
           <div class="grid-4" id="funnel-cards"></div>
+
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h2 style="margin:0;">🔥 Fast-Close Multi-Channel Hit List (Send Live Mockup Directly)</h2>
+                <div class="muted" style="font-size:12px;margin-top:2px;">Cold email alone takes follow-ups — pairing Email with a 1-tap WhatsApp or Instagram DM containing their custom live homepage mockup closes clients 5× faster (and pings your Telegram the instant they open it!).</div>
+              </div>
+              <button class="btn btn-sm" onclick="loadOverview()">↻ Refresh List</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Business</th>
+                    <th>Market &amp; Score</th>
+                    <th>Verified Gap</th>
+                    <th>Fast-Close Actions (Live Tracked Mockup Included)</th>
+                  </tr>
+                </thead>
+                <tbody id="hit-list-body">
+                  <tr><td colspan="4" class="empty">Loading top multi-channel opportunities…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
 
           <div class="grid-2">
             <div class="card">
@@ -581,7 +607,7 @@
                   <input id="sync-cloud-url" value="https://mhide-outreach-engine.onrender.com" placeholder="https://mhide-outreach-engine.onrender.com" />
                 </label>
                 <label class="field">Cloud Passcode (DASHBOARD_PASSWORD)
-                  <input id="sync-cloud-pw" type="password" placeholder="Your Render passcode…" autocomplete="off" />
+                  <input id="sync-cloud-pw" type="password" placeholder="Your Render passcode…" autocomplete="new-password" data-lpignore="true" />
                 </label>
                 <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);cursor:pointer;">
                   <input type="checkbox" class="checkbox" id="sync-auto-enabled" checked style="width:16px;height:16px;" />
@@ -692,6 +718,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261221v"></script>
+  <script src="/static/app.js?v=20261222a"></script>
 </body>
 </html>

@@ -56,7 +56,10 @@ _SPAM_PHRASES_RE = re.compile(
     r"verify credibility before committing|bridge that gap|"
     r"turn local searches into scheduled|"
     r"third[- ]party social platform for your business identity|"
-    r"performance[- ]focused websites)\b",
+    r"performance[- ]focused websites|"
+    r"based in [a-z]{3,}|local to [a-z]{3,}|"
+    r"stuck on a verification screen|"
+    r"scaring off (?:potential )?customers)\b",
     re.IGNORECASE,
 )
 
@@ -227,6 +230,11 @@ def build_copy_context(lead: Lead) -> CopyContext:
     meta = lead.metadata_json or {}
     specialty = infer_business_specialty(lead, niche_label)
     excerpt = (audit.raw_excerpt[:900].strip() if (audit and audit.raw_excerpt) else None)
+    preview_url: str | None = None
+    if lead.id:
+        from app.services.mockup_generator import build_lead_preview_url
+
+        preview_url = build_lead_preview_url(lead, settings=cfg)
 
     return CopyContext(
         business_name=lead.business_name,
@@ -250,6 +258,7 @@ def build_copy_context(lead: Lead) -> CopyContext:
         has_contact_form=audit.has_contact_form if audit else None,
         google_rating=meta.get("google_rating"),
         google_review_count=meta.get("google_review_count"),
+        preview_url=preview_url,
     )
 
 

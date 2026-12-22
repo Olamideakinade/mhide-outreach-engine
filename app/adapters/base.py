@@ -148,6 +148,7 @@ class CopyContext:
     has_contact_form: bool | None = None
     google_rating: float | None = None
     google_review_count: int | None = None
+    preview_url: str | None = None
 
 
 @dataclass

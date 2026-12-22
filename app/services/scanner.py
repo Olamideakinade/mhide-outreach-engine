@@ -221,6 +221,107 @@ _FREE_WEBMAIL_SET = {
 }
 
 
+_GENERIC_BRAND_STOPWORDS = {
+    "the", "and", "for", "with", "inc", "llc", "ltd", "corp", "plc", "group",
+    "company", "services", "service", "solutions", "center", "centre", "clinic",
+    "clinics", "dental", "dentist", "dentistry", "orthodontics", "medical",
+    "health", "care", "family", "cosmetic", "spa", "medspa", "beauty", "salon",
+    "hair", "nails", "nail", "barber", "barbershop", "studio", "fitness", "gym",
+    "pilates", "yoga", "boot", "camp", "training", "roofing", "roofer", "roofers",
+    "contractors", "contractor", "construction", "plumbing", "plumber", "hvac",
+    "heating", "cooling", "accounting", "accountants", "accountant", "tax",
+    "advisors", "law", "legal", "attorneys", "firm", "hotel", "boutique",
+    "interior", "design", "architects", "architecture", "restaurant", "cafe",
+    "austin", "texas", "london", "dubai", "toronto", "new", "york", "miami",
+    "sydney", "melbourne", "brisbane", "amsterdam", "berlin", "paris", "best",
+    "top", "premier", "professional", "local", "city", "metro",
+}
+
+_LISTICLE_OR_JUNK_TITLE_RE = re.compile(
+    r"(?:^\s*(?:top|best)\s+\d*\s*(?:roof|dent|med|law|account|plumb|gym|salon|spa|clinic|hotel|interior)|"
+    r"\b(?:top\s+\d+\s+best|reviews\s*-\s*yelp|yellow\s*pages|directory|wikipedia|"
+    r"conference|symposium|congress|medicine and plastic surgery in)\b)",
+    re.IGNORECASE,
+)
+
+_BOT_CHALLENGE_MARKERS = (
+    "just a moment...",
+    "checking your browser before accessing",
+    "verify you are human",
+    "cf-browser-verification",
+    "cf-chl-bypass",
+    "attention required! | cloudflare",
+    "ddos protection by cloudflare",
+    "sucuri website firewall",
+    "enable javascript and cookies to continue",
+    "pardon our interruption",
+)
+
+
+def is_listicle_or_directory_name(name: str | None) -> bool:
+    """Return True if a discovered lead name is actually an SEO article, directory, or conference."""
+    cleaned = (name or "").strip()
+    if not cleaned:
+        return True
+    return bool(_LISTICLE_OR_JUNK_TITLE_RE.search(cleaned))
+
+
+def _distinctive_brand_tokens(business_name: str | None) -> list[str]:
+    tokens = re.findall(r"[a-z0-9]{3,}", (business_name or "").lower())
+    distinct = [t for t in tokens if len(t) >= 4 and t not in _GENERIC_BRAND_STOPWORDS]
+    if distinct:
+        return distinct
+    return [t for t in tokens if len(t) >= 3 and t not in {"the", "and", "inc", "llc", "ltd"}]
+
+
+def is_email_plausibly_owned_by_lead(
+    lead: Lead,
+    email: str | None,
+    *,
+    source: str = "website",
+) -> bool:
+    """Prevent attaching a competitor's or directory's email to the wrong business."""
+    if not email or "@" not in email:
+        return False
+    local, dom = email.strip().lower().split("@", 1)
+    dom = dom.removeprefix("www.")
+    email_root = extract_root_domain(dom) or dom
+    lead_root = extract_root_domain(lead.root_domain or "") if lead.root_domain else ""
+
+    # 1. Free webmail (gmail, yahoo, outlook, etc.)
+    if email_root in _FREE_WEBMAIL_SET or dom in _FREE_WEBMAIL_SET:
+        if source in ("website", "manual", "osm", "overpass", "nominatim"):
+            return True
+        # From web search snippets: require local-part to match at least one distinctive brand token
+        tokens = _distinctive_brand_tokens(lead.business_name)
+        if not tokens:
+            return False
+        local_compact = re.sub(r"[^a-z0-9]", "", local)
+        return any(tok in local_compact for tok in tokens)
+
+    # 2. Custom domain when the lead ALSO has a known website domain
+    if lead_root and ".business.site" not in lead_root:
+        if email_root == lead_root:
+            return True
+        # Different custom domains! Only allow if BOTH the email domain and business name share a unique brand token
+        tokens = [
+            t for t in re.findall(r"[a-z0-9]{4,}", (lead.business_name or "").lower())
+            if t not in _GENERIC_BRAND_STOPWORDS
+        ]
+        email_label = re.sub(r"[^a-z0-9]", "", email_root.split(".", 1)[0])
+        lead_label = re.sub(r"[^a-z0-9]", "", lead_root.split(".", 1)[0])
+        if tokens and any(t in email_label and t in lead_label for t in tokens):
+            return True
+        return False
+
+    # 3. Custom domain when the lead has NO website yet
+    if source in ("manual", "osm", "overpass", "nominatim", "website"):
+        return True
+    tokens = _distinctive_brand_tokens(lead.business_name)
+    email_blob = re.sub(r"[^a-z0-9]", "", local + email_root.split(".", 1)[0])
+    return bool(tokens) and any(tok in email_blob for tok in tokens)
+
+
 def is_generic_facility_name(name: str | None) -> bool:
     """Return True if an OSM business name is a generic label (e.g., 'Office/Gym')."""
     cleaned = (name or "").strip()
@@ -279,6 +380,8 @@ def get_lead_quality_flags(
     flags: list[dict[str, str]] = []
     if is_generic_facility_name(lead.business_name):
         flags.append({"level": "danger", "label": "Generic OSM Name"})
+    elif is_listicle_or_directory_name(lead.business_name):
+        flags.append({"level": "danger", "label": "SEO Article / Directory Title"})
     elif is_corporate_chain_lead(lead):
         flags.append({"level": "danger", "label": "Franchise / Chain"})
 
@@ -295,14 +398,22 @@ def get_lead_quality_flags(
         email_dom = recipient_email.rsplit("@", 1)[-1].lower()
         if email_dom in _FREE_WEBMAIL_SET:
             flags.append({"level": "info", "label": "Free Webmail"})
-        elif not is_domain_country_compatible(email_dom, lead.country_code):
-            tld = email_dom.rsplit(".", 1)[-1]
-            flags.append(
-                {
-                    "level": "danger",
-                    "label": f"Foreign Email (.{tld}) vs {lead.country_code}",
-                }
-            )
+        else:
+            if not is_domain_country_compatible(email_dom, lead.country_code):
+                tld = email_dom.rsplit(".", 1)[-1]
+                flags.append(
+                    {
+                        "level": "danger",
+                        "label": f"Foreign Email (.{tld}) vs {lead.country_code}",
+                    }
+                )
+            if not is_email_plausibly_owned_by_lead(lead, recipient_email, source="website"):
+                flags.append(
+                    {
+                        "level": "danger",
+                        "label": f"Email Domain Mismatch ({email_dom} ≠ {lead.root_domain})",
+                    }
+                )
     return flags
 
 _PARKED_KEYWORDS = (
@@ -400,6 +511,8 @@ def is_corporate_chain_lead(lead: Lead) -> bool:
     if _CORPORATE_CHAIN_NAME_RE.search(lead.business_name or ""):
         return True
     if _GENERIC_FACILITY_NAME_RE.match((lead.business_name or "").strip()):
+        return True
+    if is_listicle_or_directory_name(lead.business_name):
         return True
     meta = lead.metadata_json or {}
     if meta.get("has_brand_tag") and root and lead.niche_key in ("boutique_hotel", "restaurant"):
@@ -554,16 +667,26 @@ def analyze_html(
 
     score = 0
     reasons: list[str] = []
+    combined_challenge_blob = f"{title_text} {full_text[:900]} {html[:2500]}".lower()
+    is_bot_challenge = any(m in combined_challenge_blob for m in _BOT_CHALLENGE_MARKERS)
 
-    if is_parked:
-        score = 85
-        reasons.append("Website appears to be parked, expired, or 'coming soon'")
-    elif http_status in (401, 403, 429):
-        # Likely Cloudflare / WAF bot protection rather than a genuinely broken website.
+    if ".business.site" in final_url.lower():
+        result.is_parked_or_dead = True
+        score = 90
+        reasons.append(
+            "Listed website uses Google's discontinued .business.site address, which Google shut down"
+        )
+    elif is_bot_challenge or http_status in (401, 403, 429) or (http_status == 503 and "cloudflare" in combined_challenge_blob):
+        # Cloudflare / WAF bot challenge — real visitors see the normal site, so never claim it's broken!
         result.is_parked_or_dead = False
         result.reachable = True
         score = 0
-        reasons.append(f"Website blocked automated check (HTTP {http_status}) — verify manually")
+        reasons.append(
+            f"Website uses Cloudflare/bot verification (HTTP {http_status}) — automated check skipped"
+        )
+    elif is_parked:
+        score = 85
+        reasons.append("Website appears to be parked, expired, or 'coming soon'")
     elif http_status >= 400:
         score = 85
         reasons.append(f"Website returned HTTP error {http_status}")
@@ -713,6 +836,22 @@ async def audit_lead_website(
                 "No website listed — potential customers searching online can't find them"
             ],
             brand_summary=f"{lead.business_name} in {lead.city} (no website listed)",
+        )
+
+    # 2b. Google permanently shut down all .business.site domains in 2024 — instant verified hot lead!
+    if lead.website_url and ".business.site" in lead.website_url.lower():
+        return AuditResult(
+            final_url=lead.website_url,
+            http_status=404,
+            reachable=False,
+            is_parked_or_dead=True,
+            has_https=lead.website_url.lower().startswith("https://"),
+            need_score=90,
+            need_bucket="hot",
+            reasons=[
+                "Listed website still points to Google's discontinued .business.site domain, which Google shut down"
+            ],
+            brand_summary=f"{lead.business_name} in {lead.city} (discontinued .business.site link)",
         )
 
     headers = {

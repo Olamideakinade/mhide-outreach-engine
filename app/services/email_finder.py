@@ -666,6 +666,7 @@ async def find_and_verify_for_lead(
     newly_attached_site = False
     if not candidates and transport is None:
         try:
+            from app.services.scanner import is_email_plausibly_owned_by_lead
             from app.services.web_enricher import enrich_missing_contact_channels
 
             found_emails, found_site = await enrich_missing_contact_channels(
@@ -674,21 +675,23 @@ async def find_and_verify_for_lead(
                 has_website=bool(lead.website_url),
                 country_code=lead.country_code,
             )
-            for email in found_emails:
-                if not is_junk_email(email):
-                    candidates.setdefault(email, "search")
             if found_site and not lead.website_url:
                 lead.website_url = found_site
                 lead.root_domain = extract_root_domain(urlparse(found_site).hostname or "")
                 newly_attached_site = True
-                # Immediately crawl the newly discovered brand site for emails!
                 if lead.root_domain:
                     crawled_new = await crawl_site_for_emails(
                         found_site,
                         root_domain=lead.root_domain,
                     )
                     for email in crawled_new:
-                        candidates.setdefault(email, "website")
+                        if is_email_plausibly_owned_by_lead(lead, email, source="website"):
+                            candidates.setdefault(email, "website")
+            for email in found_emails:
+                if not is_junk_email(email) and is_email_plausibly_owned_by_lead(
+                    lead, email, source="search"
+                ):
+                    candidates.setdefault(email, "search")
         except Exception as exc:
             logger.debug("Auto enrichment skipped for lead %s: %s", lead.id, exc)
 
@@ -724,8 +727,13 @@ async def find_and_verify_for_lead(
     valid_contacts: list[Contact] = []
     now = datetime.now(timezone.utc)
 
+    from app.services.scanner import is_email_plausibly_owned_by_lead
+
     for email, source in candidates.items():
         if is_suppressed(db, email=email):
+            continue
+        if not is_email_plausibly_owned_by_lead(lead, email, source=source):
+            invalid_count += 1
             continue
         ver = await active_verifier.verify(email)
         ctype, rank = classify_and_rank_email(email, lead.root_domain)

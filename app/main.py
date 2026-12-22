@@ -12,8 +12,8 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app import __version__
 from app.adapters.base import OutgoingEmail
@@ -334,9 +334,11 @@ def _serialize_message(msg: Message) -> dict[str, Any]:
     }
 
 
-def _serialize_sequence_review(seq: Sequence, db: Session) -> dict[str, Any]:
+def _serialize_sequence_review(
+    seq: Sequence, db: Session, *, contact_override: Contact | None = None
+) -> dict[str, Any]:
     lead = seq.lead
-    contact = db.get(Contact, seq.contact_id)
+    contact = contact_override if contact_override is not None else db.get(Contact, seq.contact_id)
     recipient_email = contact.email if contact else None
     sit_code, sit_label = classify_lead_situation(lead)
     quality_flags = get_lead_quality_flags(lead, recipient_email=recipient_email)
@@ -732,79 +734,42 @@ def create_app() -> FastAPI:
         raw_cap = get_runtime_setting(db, "daily_cap", cfg.default_daily_cap)
         daily_cap = cfg.effective_daily_cap(int(raw_cap))
 
-        total_leads = int(db.execute(select(func.count(Lead.id))).scalar() or 0)
-        qualified_hot = int(
-            db.execute(
-                select(func.count(Lead.id)).where(Lead.need_bucket == "hot")
-            ).scalar()
-            or 0
-        )
-        qualified_warm = int(
-            db.execute(
-                select(func.count(Lead.id)).where(Lead.need_bucket == "warm")
-            ).scalar()
-            or 0
-        )
-        call_dm_leads = int(
-            db.execute(
-                select(func.count(Lead.id)).where(Lead.call_dm_only.is_(True))
-            ).scalar()
-            or 0
-        )
-        verified_contacts = int(
-            db.execute(
-                select(func.count(Contact.id)).where(
-                    Contact.is_primary.is_(True),
-                    Contact.verification_status.in_(("valid", "unverified")),
-                )
-            ).scalar()
-            or 0
-        )
-        drafts_waiting = int(
-            db.execute(
-                select(func.count(Sequence.id)).where(Sequence.state == "draft")
-            ).scalar()
-            or 0
-        )
-        approved_ready = int(
-            db.execute(
-                select(func.count(Sequence.id)).where(
-                    Sequence.state.in_(("approved", "active"))
-                )
-            ).scalar()
-            or 0
-        )
-        sent_total = int(
-            db.execute(
-                select(func.count(Message.id)).where(
-                    Message.direction == "out",
-                    Message.status.in_(("sent", "bounced")),
-                )
-            ).scalar()
-            or 0
-        )
-        replied_leads = int(
-            db.execute(
-                select(func.count(Lead.id)).where(Lead.status == "replied")
-            ).scalar()
-            or 0
-        )
-        won_leads = int(
-            db.execute(
-                select(func.count(Lead.id)).where(Lead.status == "won")
-            ).scalar()
-            or 0
-        )
-        bounced_leads = int(
-            db.execute(
-                select(func.count(Lead.id)).where(Lead.status == "bounced")
-            ).scalar()
-            or 0
-        )
-        campaigns_count = int(db.execute(select(func.count(Campaign.id))).scalar() or 0)
-        suppression_count = int(
-            db.execute(select(func.count(SuppressionEntry.id))).scalar() or 0
-        )
+        counts_row = db.execute(
+            text(
+                """
+                SELECT
+                  (SELECT COUNT(*) FROM campaigns) AS campaigns_count,
+                  (SELECT COUNT(*) FROM leads) AS total_leads,
+                  (SELECT COUNT(*) FROM leads WHERE need_bucket = 'hot') AS qualified_hot,
+                  (SELECT COUNT(*) FROM leads WHERE need_bucket = 'warm') AS qualified_warm,
+                  (SELECT COUNT(*) FROM leads WHERE call_dm_only = TRUE) AS call_dm_leads,
+                  (SELECT COUNT(*) FROM leads WHERE status = 'replied') AS replied_leads,
+                  (SELECT COUNT(*) FROM leads WHERE status = 'won') AS won_leads,
+                  (SELECT COUNT(*) FROM leads WHERE status = 'bounced') AS bounced_leads,
+                  (SELECT COUNT(*) FROM contacts WHERE is_primary = TRUE AND verification_status IN ('valid', 'unverified')) AS verified_contacts,
+                  (SELECT COUNT(*) FROM sequences WHERE state = 'draft') AS drafts_waiting,
+                  (SELECT COUNT(*) FROM sequences WHERE state IN ('approved', 'active')) AS approved_ready,
+                  (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status IN ('sent', 'bounced')) AS sent_total,
+                  (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status = 'sent' AND dry_run = FALSE) AS real_sent,
+                  (SELECT COUNT(*) FROM suppression_list) AS suppression_count
+                """
+            )
+        ).mappings().one()
+
+        campaigns_count = int(counts_row["campaigns_count"] or 0)
+        total_leads = int(counts_row["total_leads"] or 0)
+        qualified_hot = int(counts_row["qualified_hot"] or 0)
+        qualified_warm = int(counts_row["qualified_warm"] or 0)
+        call_dm_leads = int(counts_row["call_dm_leads"] or 0)
+        replied_leads = int(counts_row["replied_leads"] or 0)
+        won_leads = int(counts_row["won_leads"] or 0)
+        bounced_leads = int(counts_row["bounced_leads"] or 0)
+        verified_contacts = int(counts_row["verified_contacts"] or 0)
+        drafts_waiting = int(counts_row["drafts_waiting"] or 0)
+        approved_ready = int(counts_row["approved_ready"] or 0)
+        sent_total = int(counts_row["sent_total"] or 0)
+        real_sent = int(counts_row["real_sent"] or 0)
+        suppression_count = int(counts_row["suppression_count"] or 0)
 
         logs = (
             db.execute(select(SendLog).order_by(SendLog.id.desc()).limit(20))
@@ -813,17 +778,6 @@ def create_app() -> FastAPI:
         )
 
         from app.adapters.search_api import SearchAPIAdapter
-
-        real_sent = int(
-            db.execute(
-                select(func.count(Message.id)).where(
-                    Message.direction == "out",
-                    Message.status == "sent",
-                    Message.dry_run.is_(False),
-                )
-            ).scalar()
-            or 0
-        )
 
         return {
             "status": {
@@ -855,6 +809,7 @@ def create_app() -> FastAPI:
                 ),
                 "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
                 "cloud_sync_url": cfg.cloud_sync_url.strip(),
+                "shared_postgres_active": not cfg.is_sqlite,
                 "autopilot_auto_sync": bool(
                     get_runtime_setting(db, "autopilot_auto_sync", True)
                 ),
@@ -909,7 +864,7 @@ def create_app() -> FastAPI:
         limit: int = Query(default=150, ge=1, le=500),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
-        stmt = select(Lead)
+        stmt = select(Lead).options(joinedload(Lead.audit))
         if campaign_id is not None:
             stmt = stmt.where(Lead.campaign_id == campaign_id)
         if call_dm_only is not None:
@@ -1569,7 +1524,11 @@ def create_app() -> FastAPI:
         limit: int = Query(default=50, ge=1, le=200),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
-        stmt = select(Sequence)
+        stmt = select(Sequence).options(
+            joinedload(Sequence.lead).joinedload(Lead.audit),
+            joinedload(Sequence.campaign),
+            selectinload(Sequence.messages),
+        )
         if state == "all_open":
             stmt = stmt.where(Sequence.state.in_(("draft", "approved", "active")))
         elif state:
@@ -1577,8 +1536,16 @@ def create_app() -> FastAPI:
         if campaign_id is not None:
             stmt = stmt.where(Sequence.campaign_id == campaign_id)
         stmt = stmt.order_by(Sequence.id.desc()).limit(limit)
-        sequences = db.execute(stmt).scalars().all()
-        return [_serialize_sequence_review(seq, db) for seq in sequences]
+        sequences = db.execute(stmt).unique().scalars().all()
+        contact_ids = [s.contact_id for s in sequences if s.contact_id]
+        contact_map: dict[int, Contact] = {}
+        if contact_ids:
+            for c in db.execute(select(Contact).where(Contact.id.in_(contact_ids))).scalars().all():
+                contact_map[c.id] = c
+        return [
+            _serialize_sequence_review(seq, db, contact_override=contact_map.get(seq.contact_id))
+            for seq in sequences
+        ]
 
     @app.post("/sequences/approve-all-drafts", tags=["copy"])
     def approve_all_clean_drafts(db: Session = Depends(get_db)) -> dict[str, int]:
@@ -2147,6 +2114,7 @@ def create_app() -> FastAPI:
             ),
             "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
             "cloud_sync_url": cfg.cloud_sync_url.strip(),
+            "shared_postgres_active": not cfg.is_sqlite,
             "autopilot_auto_sync": bool(
                 get_runtime_setting(db, "autopilot_auto_sync", True)
             ),
@@ -2371,6 +2339,101 @@ def create_app() -> FastAPI:
             "preview_url": build_lead_preview_url(lead),
             "preview_path": f"/p/{build_lead_preview_slug(lead)}",
         }
+
+    @app.get("/assistant/hit-list", tags=["assistant"])
+    def fast_close_hit_list(
+        limit: int = Query(default=12, ge=1, le=30),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        """Top multi-channel prospects (WhatsApp + IG/FB + Email) with ready live mockup links."""
+        leads = (
+            db.execute(
+                select(Lead)
+                .options(joinedload(Lead.audit), joinedload(Lead.sequence))
+                .where(
+                    Lead.need_bucket.in_(("hot", "warm")),
+                    Lead.status.not_in_(("skipped", "suppressed", "bounced", "won")),
+                )
+                .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                .limit(160)
+            )
+            .unique()
+            .scalars()
+            .all()
+        )
+        lead_ids = [l.id for l in leads]
+        email_map: dict[int, str] = {}
+        if lead_ids:
+            for lid, em in db.execute(
+                select(Contact.lead_id, Contact.email).where(
+                    Contact.lead_id.in_(lead_ids),
+                    Contact.is_primary.is_(True),
+                    Contact.verification_status == "valid",
+                )
+            ).all():
+                email_map[lid] = em
+
+        scored_items: list[tuple[int, dict[str, Any]]] = []
+        for lead in leads:
+            em = email_map.get(lead.id)
+            flags = get_lead_quality_flags(lead, recipient_email=em)
+            if any(f["level"] == "danger" for f in flags):
+                continue
+            meta = lead.metadata_json or {}
+            wa_capable = bool(meta.get("whatsapp_capable"))
+            wa_e164 = meta.get("whatsapp_e164") if wa_capable else None
+            has_social = bool(lead.social_url)
+            if not (wa_capable or has_social or em):
+                continue
+
+            dm_text = build_dm_script(lead)
+            wa_send_url = (
+                build_whatsapp_send_url(wa_e164, dm_text)
+                if (wa_capable and wa_e164)
+                else None
+            )
+            seq = lead.sequence
+            sit_code, sit_label = classify_lead_situation(lead)
+            priority = (
+                int(lead.need_score or 0)
+                + (45 if wa_capable else 0)
+                + (25 if int(meta.get("mockup_views") or 0) > 0 else 0)
+                + (18 if has_social else 0)
+                + (15 if em else 0)
+                + (10 if meta.get("google_rating") else 0)
+            )
+            scored_items.append(
+                (
+                    priority,
+                    {
+                        "lead_id": lead.id,
+                        "business_name": lead.business_name,
+                        "city": lead.city,
+                        "country_code": lead.country_code,
+                        "need_score": lead.need_score,
+                        "need_bucket": lead.need_bucket,
+                        "situation_code": sit_code,
+                        "situation_label": sit_label,
+                        "google_rating": meta.get("google_rating"),
+                        "google_review_count": meta.get("google_review_count"),
+                        "primary_email": em,
+                        "social_url": lead.social_url,
+                        "whatsapp_capable": wa_capable,
+                        "whatsapp_e164": wa_e164,
+                        "whatsapp_send_url": wa_send_url,
+                        "dm_script": dm_text,
+                        "preview_url": build_lead_preview_url(lead),
+                        "preview_path": f"/p/{build_lead_preview_slug(lead)}",
+                        "mockup_views": int(meta.get("mockup_views") or 0),
+                        "sequence_id": seq.id if seq else None,
+                        "sequence_state": seq.state if seq else None,
+                        "lead_status": lead.status,
+                    },
+                )
+            )
+
+        scored_items.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _prio, item in scored_items[:limit]]
 
     @app.get(
         "/assistant/messages/{message_id}/reply-suggestion", tags=["assistant"]

@@ -969,7 +969,7 @@ def test_two_way_cloud_sync_snapshot_merge(tmp_path: Path) -> None:
 
 
 def test_public_mockup_preview_tracking_and_telegram_alerts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch
 ) -> None:
     import httpx
     from fastapi.testclient import TestClient
@@ -1079,6 +1079,116 @@ def test_public_mockup_preview_tracking_and_telegram_alerts(
         assert ok is True
         assert len(sent_payloads) == 1
         assert sent_payloads[0]["chat_id"] == "987654321"
+
+
+def test_email_ownership_bot_challenge_step2_preview_and_hit_list() -> None:
+    import asyncio
+    from app.adapters.base import CopyContext
+    from app.adapters.llm import TemplateCopywriter
+    from app.models import Lead
+    from app.services.copywriter import lint_draft
+    from app.services.scanner import (
+        analyze_html,
+        audit_lead_website,
+        get_lead_quality_flags,
+        is_email_plausibly_owned_by_lead,
+    )
+
+    # 1. Competitor domain mismatch blocked; matching brand Gmail allowed
+    dental = Lead(
+        id=77,
+        campaign_id=1,
+        business_name="Family and Cosmetic Dental Care",
+        normalized_name="family and cosmetic dental care",
+        niche_key="dentist",
+        city="Austin",
+        country_code="US",
+        timezone="America/Chicago",
+        website_url="https://theaustindentist.com/",
+        root_domain="theaustindentist.com",
+        source="overpass",
+        source_ref="node/77",
+    )
+    assert is_email_plausibly_owned_by_lead(dental, "info@koladentistry.com", source="search") is False
+    assert is_email_plausibly_owned_by_lead(dental, "info@theaustindentist.com", source="website") is True
+    flags = get_lead_quality_flags(dental, recipient_email="info@koladentistry.com")
+    assert any(f["level"] == "danger" and "Mismatch" in f["label"] for f in flags)
+
+    barber = Lead(
+        id=78,
+        campaign_id=1,
+        business_name="Kutting Edge Barber & Beauty Salon",
+        normalized_name="kutting edge barber and beauty salon",
+        niche_key="salon_spa",
+        city="Austin",
+        country_code="US",
+        timezone="America/Chicago",
+        source="overpass",
+        source_ref="node/78",
+    )
+    assert is_email_plausibly_owned_by_lead(barber, "kuttingedgebbs@gmail.com", source="search") is True
+    assert is_email_plausibly_owned_by_lead(barber, "randomplumber99@gmail.com", source="search") is False
+
+    # 2. Cloudflare challenge screen skipped cleanly (never flagged dead); .business.site scored hot 90
+    cf_res = analyze_html(
+        "<html><head><title>Just a moment...</title></head><body>Verify you are human</body></html>",
+        final_url="https://familyallergyatx.com/",
+        http_status=200,
+        ssl_valid=True,
+        ssl_error=None,
+    )
+    assert cf_res.need_bucket == "skip"
+    assert cf_res.is_parked_or_dead is False
+
+    dead_gmb = Lead(
+        id=79,
+        campaign_id=1,
+        business_name="La Piccola Casa",
+        normalized_name="la piccola casa",
+        niche_key="med_spa",
+        city="Dubai",
+        country_code="AE",
+        timezone="Asia/Dubai",
+        website_url="https://lapiccolacasasalon.business.site/",
+        root_domain="business.site",
+        source="overpass",
+        source_ref="node/79",
+    )
+    gmb_res = asyncio.run(audit_lead_website(dead_gmb))
+    assert gmb_res.need_score == 90
+    assert gmb_res.need_bucket == "hot"
+
+    # 3. Fake location claim ("based in Toronto") fails lint; Step 2 embeds live preview link while Step 1 has 0 links
+    assert (
+        lint_draft(
+            1,
+            "Quick note",
+            "Hi there,\n\nI am a web developer based in Toronto looking at local roofers.\n\nBest,\nMhide\n\nIf this isn't relevant, just reply 'no' and I won't reach out again.",
+        ).passed
+        is False
+    )
+
+    ctx = CopyContext(
+        business_name="La Piccola Casa",
+        niche_label="Hair Salons & Day Spas",
+        city="Dubai",
+        country_code="AE",
+        need_score=90,
+        audit_reasons=["Listed website uses Google's discontinued .business.site domain"],
+        website_url="https://lapiccolacasasalon.business.site/",
+        mobile_pagespeed_score=None,
+        brand_summary=None,
+        sender_name="Mhide",
+        sender_title="Web Developer",
+        sender_portfolio_url="https://mhidedev.netlify.app/",
+        preview_url="https://mhide-outreach-engine.onrender.com/p/79-la-piccola-casa",
+    )
+    drafts = asyncio.run(TemplateCopywriter().generate_sequence(ctx))
+    assert lint_draft(1, drafts[0].subject, drafts[0].body).link_count == 0
+    assert lint_draft(1, drafts[0].subject, drafts[0].body).passed is True
+    assert "https://mhide-outreach-engine.onrender.com/p/79-la-piccola-casa" in drafts[1].body
+    assert lint_draft(2, drafts[1].subject, drafts[1].body).passed is True
+
 
 
 

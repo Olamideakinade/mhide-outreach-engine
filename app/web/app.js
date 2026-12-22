@@ -9,6 +9,7 @@ const state = {
   drafts: [],
   draftActiveStep: {},
   selectedDraftIds: new Set(),
+  hitListMap: {},
   selectedCityKeys: new Set(["us_austin"]),
   selectedNicheKeys: new Set(["dentist"]),
   activeCityRegion: "popular",
@@ -488,6 +489,10 @@ function renderSidebarStatus(st) {
     badges.push(`<span class="badge danger">PAUSED</span>`);
   }
   document.getElementById("sidebar-badges").innerHTML = badges.join("");
+  const dbBadge = document.getElementById("bar-db-badge");
+  if (dbBadge) {
+    dbBadge.style.display = st.shared_postgres_active ? "inline-flex" : "none";
+  }
 }
 
 function formatActivityLog(log) {
@@ -531,9 +536,31 @@ function formatActivityLog(log) {
   return { label: type.replaceAll("_", " "), badge: "info", text: raw };
 }
 
+async function copyDmAndOpenSocial(leadId, socialUrl) {
+  const item = state.hitListMap[leadId];
+  if (item && item.dm_script) {
+    try {
+      await navigator.clipboard.writeText(item.dm_script);
+      toast("Custom DM + live mockup link copied! Paste it into their DM.", "ok");
+    } catch {}
+  }
+  if (socialUrl) window.open(socialUrl, "_blank", "noopener");
+}
+
+async function copyHitListDm(leadId) {
+  const item = state.hitListMap[leadId];
+  if (item && item.dm_script) {
+    await copyText(item.dm_script, "Custom DM + live mockup link copied!");
+  }
+}
+
 async function loadOverview() {
   try {
-    const [data, jobs] = await Promise.all([api("/overview"), api("/jobs?limit=8")]);
+    const [data, jobs, hitList] = await Promise.all([
+      api("/overview"),
+      api("/jobs?limit=8"),
+      api("/assistant/hit-list?limit=10").catch(() => []),
+    ]);
     state.overview = data;
     const st = data.status;
     const ap = data.autopilot || {};
@@ -630,6 +657,49 @@ async function loadOverview() {
           </div>`
       )
       .join("");
+
+    const hitBody = document.getElementById("hit-list-body");
+    if (hitBody) {
+      state.hitListMap = {};
+      if (!hitList || !hitList.length) {
+        hitBody.innerHTML = `<tr><td colspan="4" class="empty">Run a campaign pipeline to populate your multi-channel Fast-Close Hit List.</td></tr>`;
+      } else {
+        hitList.forEach((item) => {
+          state.hitListMap[item.lead_id] = item;
+        });
+        hitBody.innerHTML = hitList
+          .map((h) => {
+            const canSendEmail =
+              h.sequence_id && (h.sequence_state === "draft" || h.sequence_state === "approved");
+            return `<tr>
+              <td>
+                <strong class="clickable" onclick="openLeadDrawer(${h.lead_id})">${esc(h.business_name)}</strong>
+                <div class="muted" style="font-size:11.5px;">
+                  ${h.primary_email ? `<span class="mono">${esc(h.primary_email)}</span>` : "DM / Social Channel"}
+                  ${h.mockup_views > 0 ? ` · <span class="badge ok">👀 ${h.mockup_views} click${h.mockup_views === 1 ? "" : "s"}</span>` : ""}
+                </div>
+              </td>
+              <td>
+                ${esc(h.city)}, ${esc(h.country_code)}
+                <div style="margin-top:3px;">
+                  <span class="badge ${esc(h.need_bucket)}">${esc(h.need_bucket.toUpperCase())} ${h.need_score ?? ""}</span>
+                  ${h.google_rating ? `<span class="badge rating-gold">★ ${esc(h.google_rating)} (${esc(h.google_review_count ?? 0)})</span>` : ""}
+                </div>
+              </td>
+              <td><span class="badge sit-${esc(h.situation_code || "no_website")}">${esc(h.situation_label || "Opportunity")}</span></td>
+              <td>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <a class="btn btn-sm" href="${esc(h.preview_path)}?preview_owner=1" target="_blank" rel="noopener">🎨 Mockup</a>
+                  ${h.whatsapp_capable && h.whatsapp_send_url ? `<a class="btn btn-ok btn-sm" href="${esc(h.whatsapp_send_url)}" target="_blank" rel="noopener">💬 WhatsApp + Mockup</a>` : ""}
+                  ${h.social_url ? `<button class="btn btn-primary btn-sm" type="button" onclick="copyDmAndOpenSocial(${h.lead_id}, '${esc(h.social_url)}')">📸 Copy DM &amp; Open Social</button>` : `<button class="btn btn-sm" type="button" onclick="copyHitListDm(${h.lead_id})">📋 Copy Mockup DM</button>`}
+                  ${canSendEmail ? `<button class="btn btn-primary btn-sm" type="button" onclick="sendSeqNow(${h.sequence_id}, '${esc(h.primary_email || "")}', ${h.sequence_state === "draft" ? "true" : "false"})">➤ Email Now</button>` : (h.lead_status === "sent" ? `<span class="badge ok">✉ Email 1 Sent</span>` : "")}
+                </div>
+              </td>
+            </tr>`;
+          })
+          .join("");
+      }
+    }
 
     const logsBody = document.getElementById("recent-logs-body");
     if (!data.recent_logs.length) {
@@ -1387,10 +1457,16 @@ async function loadSettings() {
     const syncOut = document.getElementById("sync-status-out");
     if (syncUrlEl && st.cloud_sync_url) syncUrlEl.value = st.cloud_sync_url;
     if (syncAutoEl && st.autopilot_auto_sync !== undefined) syncAutoEl.checked = !!st.autopilot_auto_sync;
-    if (syncOut && st.cloud_sync_configured) {
-      syncOut.textContent = st.autopilot_auto_sync
-        ? `✅ Auto-Sync ACTIVE with ${st.cloud_sync_url} (syncs every 60s + pulls automatically on PC boot).`
-        : `Cloud URL saved (${st.cloud_sync_url}), Auto-Sync paused. Use Push/Pull buttons above anytime.`;
+    if (syncOut) {
+      if (st.shared_postgres_active) {
+        syncOut.textContent =
+          "⚡ LIVE SHARED NEON POSTGRES ACTIVE!\n" +
+          "Your Mac and Render Cloud (https://mhide-outreach-engine.onrender.com) now share ONE live Postgres database in real time (0-second sync, survives PC shutdown & Render restarts). Manual Push/Pull is no longer needed!";
+      } else if (st.cloud_sync_configured) {
+        syncOut.textContent = st.autopilot_auto_sync
+          ? `✅ Auto-Sync ACTIVE with ${st.cloud_sync_url} (syncs every 60s + pulls automatically on PC boot).`
+          : `Cloud URL saved (${st.cloud_sync_url}), Auto-Sync paused. Use Push/Pull buttons above anytime.`;
+      }
     }
 
     const sup = await api("/suppression");

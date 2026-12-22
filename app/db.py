@@ -108,17 +108,31 @@ def init_db(target_engine: Engine | None = None, settings: Settings | None = Non
     # Import models so SQLAlchemy registers every table on Base.metadata.
     import app.models  # noqa: F401
 
-    eng = target_engine or engine
+    cfg = settings or get_settings()
+    if target_engine is not None:
+        eng = target_engine
+    elif cfg.app_env == "test":
+        eng = create_db_engine(cfg.database_url)
+        Base.metadata.create_all(bind=eng)
+    else:
+        eng = engine
     Base.metadata.create_all(bind=eng)
     with sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)() as db:
-        seed_default_settings(db, settings=settings)
+        seed_default_settings(db, settings=cfg)
 
 
 def get_db_diagnostics(target_engine: Engine | None = None) -> dict[str, Any]:
     """Return lightweight database health info and table row counts."""
     import app.models  # noqa: F401
 
-    eng = target_engine or engine
+    cfg = get_settings()
+    if target_engine is not None:
+        eng = target_engine
+    elif cfg.app_env == "test":
+        eng = create_db_engine(cfg.database_url)
+        Base.metadata.create_all(bind=eng)
+    else:
+        eng = engine
     dialect = eng.dialect.name
     journal_mode: str | None = None
     foreign_keys: bool | None = None
@@ -128,9 +142,14 @@ def get_db_diagnostics(target_engine: Engine | None = None) -> dict[str, Any]:
         if dialect == "sqlite":
             journal_mode = str(conn.execute(text("PRAGMA journal_mode")).scalar() or "")
             foreign_keys = bool(conn.execute(text("PRAGMA foreign_keys")).scalar())
-        for table_name in sorted(Base.metadata.tables.keys()):
-            count = conn.execute(text(f'SELECT COUNT(*) FROM "{table_name}"')).scalar()
-            table_counts[table_name] = int(count or 0)
+        sorted_tables = sorted(Base.metadata.tables.keys())
+        if sorted_tables:
+            subqueries = ", ".join(
+                f'(SELECT COUNT(*) FROM "{tbl}") AS "{tbl}"' for tbl in sorted_tables
+            )
+            row = conn.execute(text(f"SELECT {subqueries}")).mappings().first()
+            for tbl in sorted_tables:
+                table_counts[tbl] = int((row[tbl] if row else 0) or 0)
 
     return {
         "dialect": dialect,
