@@ -1,4 +1,4 @@
-"""Free real-time Telegram notifications for replies, mockup views, sends, and alerts."""
+"""Free real-time Telegram notifications for replies, email opens, sends, and alerts."""
 
 from __future__ import annotations
 
@@ -141,19 +141,27 @@ def format_reply_alert(
     )
 
 
-def format_mockup_view_alert(
+def format_email_open_alert(
     *,
     business_name: str,
     city: str,
-    view_count: int,
-    preview_url: str,
+    to_email: str,
+    step: int,
+    subject: str,
+    open_count: int,
+    client_label: str,
 ) -> str:
+    headline = (
+        "🔥 <b>HOT REPEAT OPEN! Client Re-Reading Your Email</b>"
+        if open_count >= 3
+        else "📖 <b>EMAIL OPENED BY CLIENT!</b>"
+    )
     return (
-        f"👀 <b>HOT CLICK! Mockup Preview Opened</b>\n"
+        f"{headline}\n"
         f"<b>Business:</b> {html.escape(business_name)} ({html.escape(city)})\n"
-        f"<b>Total Views:</b> {view_count}\n"
-        f"<b>Preview:</b> {html.escape(preview_url)}\n\n"
-        f"⚡ Follow up while they're looking at it!"
+        f"<b>Recipient:</b> <code>{html.escape(to_email)}</code>\n"
+        f"<b>Email:</b> Step {step} — {html.escape(subject[:110])}\n"
+        f"<b>Opens:</b> {open_count}× (via {html.escape(client_label)})"
     )
 
 

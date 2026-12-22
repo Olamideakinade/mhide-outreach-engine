@@ -138,8 +138,10 @@ class GmailSMTPAdapter(MailerAdapter):
             msg["References"] = payload.references
         elif payload.in_reply_to:
             msg["References"] = payload.in_reply_to
-        # Plain text only — maximizes primary inbox placement
+        # Plain text primary part + optional minimal Gmail-style HTML part for open tracking
         msg.set_content(payload.body, subtype="plain", charset="utf-8")
+        if payload.html_body:
+            msg.add_alternative(payload.html_body, subtype="html", charset="utf-8")
         return msg, rfc_id
 
     def send(self, email_payload: OutgoingEmail, *, dry_run: bool = True) -> SendResult:

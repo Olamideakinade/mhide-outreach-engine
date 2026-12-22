@@ -214,6 +214,20 @@ def infer_business_specialty(lead: Lead, niche_label: str) -> str:
     return niche_label
 
 
+def _clean_page_excerpt(raw: str | None, max_chars: int = 1600) -> str | None:
+    """Strip cookie/nav boilerplate so Gemini sees actual business services & copy."""
+    if not raw:
+        return None
+    cleaned = re.sub(
+        r"\b(skip to (?:main )?content|accept (?:all )?cookies|cookie policy|privacy policy|terms of service|all rights reserved)\b",
+        " ",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_chars] if cleaned else None
+
+
 def build_copy_context(lead: Lead) -> CopyContext:
     """Build rich, strictly verified business & website inputs from DB records."""
     cfg = get_settings()
@@ -229,12 +243,7 @@ def build_copy_context(lead: Lead) -> CopyContext:
     ps_score = audit.mobile_pagespeed_score if audit else None
     meta = lead.metadata_json or {}
     specialty = infer_business_specialty(lead, niche_label)
-    excerpt = (audit.raw_excerpt[:900].strip() if (audit and audit.raw_excerpt) else None)
-    preview_url: str | None = None
-    if lead.id:
-        from app.services.mockup_generator import build_lead_preview_url
-
-        preview_url = build_lead_preview_url(lead, settings=cfg)
+    excerpt = _clean_page_excerpt(audit.raw_excerpt if audit else None)
 
     return CopyContext(
         business_name=lead.business_name,
@@ -258,7 +267,10 @@ def build_copy_context(lead: Lead) -> CopyContext:
         has_contact_form=audit.has_contact_form if audit else None,
         google_rating=meta.get("google_rating"),
         google_review_count=meta.get("google_review_count"),
-        preview_url=preview_url,
+        address=lead.address,
+        opening_hours=str(meta.get("opening_hours")) if meta.get("opening_hours") else None,
+        has_phone=bool(lead.phone),
+        final_url=audit.final_url if audit else None,
     )
 
 

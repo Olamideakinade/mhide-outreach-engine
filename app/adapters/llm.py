@@ -179,7 +179,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Have you thought about moving {brand} beyond social media with a dedicated website? I'm a freelance web developer and work on clean, focused sites that make it easier for local clients to {customer_action}.\n\n"
-                    f"Let me know if you want to see a quick homepage mockup tailored to {brand}.\n\n"
+                    f"Let me know if you want me to share a few clear layout ideas tailored to {brand}.\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
@@ -349,38 +349,6 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
     return subject_1, body_1, body_2, body_3
 
 
-def _ensure_step2_preview_link(drafts: list[DraftEmail], ctx: CopyContext) -> list[DraftEmail]:
-    """Keep Step 1 100% link-free for Primary Inbox, and embed the live custom mockup URL in Step 2."""
-    if not ctx.preview_url:
-        return drafts
-    brand = _short_brand(ctx.business_name)
-    sig = _format_signature(ctx)
-    url_re = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
-    updated: list[DraftEmail] = []
-    for d in drafts:
-        if d.step == 2:
-            existing_links = url_re.findall(d.body)
-            if ctx.preview_url in d.body and len(existing_links) == 1:
-                updated.append(d)
-                continue
-            # Strip any other accidental URL so Step 2 has at most 1 link (the tracked mockup!)
-            clean_body = url_re.sub("", d.body).strip()
-            # Insert the live concept link right before the signature if present
-            preview_sentence = (
-                f"I went ahead and put together a live mobile homepage preview for {brand} here so you can see how it looks: "
-                f"{ctx.preview_url}"
-            )
-            if "\nBest," in clean_body:
-                head, tail = clean_body.rsplit("\nBest,", 1)
-                new_body = f"{head.rstrip()}\n\n{preview_sentence}\n\nBest,{tail}"
-            else:
-                new_body = f"{clean_body}\n\n{preview_sentence}\n\nBest,\n{sig}"
-            updated.append(DraftEmail(step=d.step, subject=d.subject, body=new_body))
-        else:
-            updated.append(d)
-    return updated
-
-
 class TemplateCopywriter(CopywriterAdapter):
     """Non-repetitive, transparent, human-first copywriter grounded in verified facts."""
 
@@ -389,12 +357,11 @@ class TemplateCopywriter(CopywriterAdapter):
     async def generate_sequence(self, ctx: CopyContext) -> list[DraftEmail]:
         subject_1, body_1, body_2, body_3 = _compose_distinct_email(ctx)
         reply_subject = f"Re: {subject_1}"
-        drafts = [
+        return [
             DraftEmail(step=1, subject=subject_1, body=body_1),
             DraftEmail(step=2, subject=reply_subject, body=body_2),
             DraftEmail(step=3, subject=reply_subject, body=body_3),
         ]
-        return _ensure_step2_preview_link(drafts, ctx)
 
 
 def build_factual_brief(ctx: CopyContext) -> dict[str, str]:
@@ -449,7 +416,11 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "campaign_category": ctx.niche_label,
         "city": ctx.city,
         "country_code": ctx.country_code,
+        "street_or_area_address": ctx.address,
+        "opening_hours": ctx.opening_hours,
+        "has_phone_listed": ctx.has_phone,
         "website_url": ctx.website_url,
+        "resolved_final_url": ctx.final_url,
         "social_url": ctx.social_url,
         "brand_title_and_meta": ctx.brand_summary,
         "website_visible_text_excerpt": ctx.website_excerpt,
@@ -462,48 +433,53 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "google_review_count": ctx.google_review_count,
         "verified_audit_findings": usable_reasons,
         "situation_classification": situation,
-        "live_mockup_preview_url_for_step2": ctx.preview_url,
         "sender_name": ctx.sender_name,
         "sender_title": ctx.sender_title,
     }
     return (
-        "You are Mhide, a sharp, observant, independent web developer writing a personal 1-to-1 "
-        "email to a real business owner AFTER carefully studying their business.\n\n"
-        f"REAL RESEARCH DOSSIER ON THIS BUSINESS (ground EVERY word in these facts):\n"
+        "You are Mhide, an observant, senior independent web developer writing a personal 1-to-1 "
+        "email to a real business owner after studying their actual business and online setup.\n\n"
+        f"VERIFIED DOSSIER ON THIS BUSINESS (ground EVERY single word in these facts — invent NOTHING):\n"
         f"{json.dumps(facts, indent=2)}\n\n"
-        "STEP 1 — STUDY THE BUSINESS FIRST:\n"
-        "- Look closely at `business_name`, `actual_business_type`, `brand_title_and_meta`, and "
-        "`website_visible_text_excerpt`. Learn what they ACTUALLY sell or do (e.g. if the name says "
-        "'Barber & Beauty Salon', treat them as a barbershop/salon, NEVER a med-spa; if it says "
-        "'Allergy & Asthma', talk about patients looking for allergy/asthma care; if `website_url` "
-        "ends in `.business.site`, note that Google shut down `.business.site` pages so their link now hits an error).\n"
-        "- RECOMMEND 'SKIP' WHEN APPROPRIATE: If the business is a B2B industrial/wholesale supplier, "
-        "a hospital/affiliated network sub-page (e.g. `/affiliated-clinics/`), a vague corporate holding "
-        "name where you cannot tell what they even sell, OR `verified_audit_findings` is empty (meaning "
-        "the only audit note was an unverified automated timeout), set `recommendation` to 'SKIP'!\n\n"
-        "STEP 2 — WRITE LIKE A REAL PERSON, NEVER LIKE AN AI MARKETING GURU:\n"
-        "- NEVER lecture or preach marketing theory to a business owner! Owners hate being told "
-        "'relying on social media limits your identity', 'owning the digital experience rather than "
-        "renting space', 'convert social followers into long-term members', 'verify credibility before "
-        "committing', 'bridge that gap', 'turn local searches into scheduled appointments', or 'in today\\'s digital landscape'.\n"
-        "- NEVER use corporate/AI clichés: 'I recently looked into your online visibility', "
-        "'I noticed a gap', 'I noticed an opportunity', 'One easy win', 'high-converting websites', "
-        "'performance-focused websites', 'unlock your potential', 'Not sure if...', 'No pitch either way', "
-        "'Just curious', 'Worth sending over?', 'I have a few ideas', 'Before committing to anything'.\n"
-        "- NEVER state or guess where Mhide is located (FORBIDDEN: 'based in Toronto', 'based in Austin', 'based in the US', 'local web developer' — say 'independent web developer' or 'freelance web developer').\n"
-        "- NEVER claim their site is 'stuck on a verification screen', 'scaring off customers', or 'losing customers'.\n"
-        "- Instead, write in plain, relaxed, everyday English — 2 to 3 short paragraphs (45–80 words for Step 1):\n"
-        "  * Mention the concrete thing you actually observed about THEIR specific business or site "
-        "(using a real detail from their excerpt, services, Google rating, or verified finding).\n"
-        "  * Naturally mention you're an independent web developer and already sketched a homepage concept for them "
-        "(or how you'd fix their HTTP 'Not Secure' / discontinued .business.site link).\n"
-        "  * End with one easy, low-friction human question (e.g. asking if they want you to send over the preview link).\n"
-        "- Vary the structure and opening across businesses so no two emails read like a template.\n\n"
-        "DELIVERABILITY RULES:\n"
-        "- Step 1 (Day 0): MUST CONTAIN ZERO LINKS/URLs (`http`, `www`, `.com`) so Gmail lands in Primary Inbox! 45–85 words, natural subject (2–6 words, NO fake 'Re:'). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
+        "PHASE 1 — DEEP BUSINESS INTELLIGENCE & QUALIFICATION (THINK FIRST):\n"
+        "1. Identify what THIS specific business actually sells/offers and who its real customers are "
+        "from `business_name`, `actual_business_type`, `brand_title_and_meta`, and `website_visible_text_excerpt`. "
+        "(Never confuse a barbershop with a med-spa, an allergy clinic with a dentist, or a supply warehouse with a contractor!)\n"
+        "2. Find 1 unmistakable 'I actually looked at YOUR business' detail — e.g. a real service/treatment "
+        "mentioned in `website_visible_text_excerpt` or `brand_title_and_meta`, their neighborhood/street in "
+        "`street_or_area_address`, their strong `google_rating` / `google_review_count`, or their exact social platform.\n"
+        "3. STRICT SKIP GATE: Set `recommendation` to 'SKIP' immediately if:\n"
+        "   - They are a B2B industrial/wholesale supplier, government/municipal facility, university/conference, "
+        "hospital network sub-page, or franchise.\n"
+        "   - `verified_audit_findings` is empty (e.g. only automated timeout/Cloudflare check ran) AND they already have a live website.\n"
+        "   - Their existing website already looks clear and functional with no real problem worth emailing an owner about.\n\n"
+        "PHASE 2 — HIGH-CONVERTING HUMAN WRITING PROTOCOL:\n"
+        "- Earn attention in Sentence 1 with a specific, natural observation about THEIR business — DO NOT open with "
+        "'I came across your business while researching...', 'As a web developer...', or 'I hope this finds you well'.\n"
+        "- Focus on ONE genuine, verified point (never dump a checklist of flaws):\n"
+        "  * Discontinued `.business.site` link: Give a helpful heads-up that their listed link still points to Google's "
+        "shut-down business.site service so visitors hit a dead page.\n"
+        "  * Social-only (Instagram/Facebook, no site): Acknowledge their social page, note that people searching Google in "
+        "their city don't have one simple page to check services/pricing/hours and book or enquire, and offer a clean standalone site.\n"
+        "  * No website listed: Ask plainly if they already have a site under another name or if putting a straightforward site live is on their radar.\n"
+        "  * HTTP 'Not Secure' / SSL issue: Flag calmly that Chrome marks their site 'Not Secure', and offer to sort that out (or tidy up the mobile layout at the same time).\n"
+        "  * Mobile/usability/outdated site: Mention the exact visitor friction plainly (pinch-to-zoom on phones, dated layout, or having to call because there's no quick online enquiry/appointment option).\n"
+        "- Peer-to-peer tone: Short, clean, everyday English. Contractions are natural. Sound like a busy, capable developer talking to a busy owner — never needy, never corporate, never lecturing marketing theory.\n"
+        "- STRICT BANS:\n"
+        "  * NEVER state or guess Mhide's city/country (FORBIDDEN: 'based in Toronto', 'based in Austin', 'local web developer'). Say 'independent web developer' or 'freelance web developer'.\n"
+        "  * NEVER claim their site is 'stuck on a verification screen', 'scaring off customers', or 'losing customers'.\n"
+        "  * NEVER use AI/sales clichés: 'online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything'.\n"
+        "  * NEVER include any URLs, links, or domain names with dots (`http`, `www`, `.com`) in ANY of the 3 emails.\n\n"
+        "PHASE 3 — SEQUENCE STRUCTURE (3 DISTINCT TOUCHES):\n"
+        "- Step 1 (Day 0): 45–80 words. Natural 2–5 word subject (lowercase or normal sentence case, NO 'Re:', NO hype). "
+        "Specific observation + transparent developer intro + one easy 3-second question (e.g. asking if they'd like 2–3 specific ideas or a quick outline for their site). "
+        "Sign off:\nBest,\nMhide\nWeb Developer\n\n"
         f"And end Step 1 with: \"{OPT_OUT_LINE}\"\n"
-        "- Step 2 (Day 4): 28–65 words, subject starts with 'Re: ', brief friendly follow-up sharing `live_mockup_preview_url_for_step2` (if provided, include that exact URL as the ONLY link in Step 2 so they can preview the mobile homepage concept you mocked up for them).\n"
-        "- Step 3 (Day 9): ZERO links, 18–35 words, subject starts with 'Re: ', polite short close-out.\n\n"
+        "- Step 2 (Day 4): 25–50 words. Subject starts with 'Re: '. DO NOT write a lazy 'just bumping this' email! "
+        "Add ONE concrete, practical website idea tailored to their exact specialty (e.g. mobile service/price menu, 30-second appointment/quote request, or treatment FAQ) and ask if it's worth a quick reply.\n"
+        "- Step 3 (Day 9): 18–32 words. Subject starts with 'Re: '. Respectful, zero-pressure final note leaving the door open whenever they want a fresh look at their site.\n\n"
+        "SELF-CRITIQUE BEFORE OUTPUTTING JSON:\n"
+        "Read all 3 emails aloud. Could Step 1 be pasted to 50 other businesses unchanged? Does any sentence sound like a marketing agency? Did you invent any unverified fact? If yes, rewrite before returning!\n\n"
         "Output VALID JSON ONLY with this exact object shape:\n"
         "{\n"
         '  "business_understanding": "1 specific sentence about what this exact business offers and to whom",\n'
@@ -605,9 +581,9 @@ class GeminiCopywriter(CopywriterAdapter):
         payload = {
             "contents": [{"parts": [{"text": _build_llm_prompt(ctx)}]}],
             "generationConfig": {
-                "temperature": 0.55,
+                "temperature": 0.45,
                 "responseMimeType": "application/json",
-                "thinkingConfig": {"thinkingBudget": 512},
+                "thinkingConfig": {"thinkingBudget": 1024},
             },
         }
         last_exc: Exception | None = None
@@ -629,7 +605,7 @@ class GeminiCopywriter(CopywriterAdapter):
                     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
                     drafts, brief = _parse_llm_response(text)
                     self.last_brief = brief or build_factual_brief(ctx)
-                    return _ensure_step2_preview_link(drafts, ctx)
+                    return drafts
                 except Exception as exc:
                     last_exc = exc
                     logger.info("Gemini model '%s' failed (%s); trying next.", model_name, exc)
@@ -694,7 +670,7 @@ class OpenAICopywriter(CopywriterAdapter):
             text = data["choices"][0]["message"]["content"]
             drafts, brief = _parse_llm_response(text)
             self.last_brief = brief or build_factual_brief(ctx)
-            return _ensure_step2_preview_link(drafts, ctx)
+            return drafts
         except Exception as exc:
             logger.warning("OpenAI copywriter failed (%s); falling back to template.", exc)
             self.last_brief = build_factual_brief(ctx)

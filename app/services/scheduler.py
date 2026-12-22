@@ -361,6 +361,13 @@ def run_scheduler_tick(
 
         summary.attempted += 1
         in_reply_to, references = _get_thread_headers(db, seq.id)
+        html_body: str | None = None
+        if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
+            from app.services.open_tracker import build_open_pixel_url, build_tracked_html_body
+
+            pixel_url = build_open_pixel_url(msg.id, settings=cfg)
+            html_body = build_tracked_html_body(msg.body, pixel_url)
+
         payload = OutgoingEmail(
             to_email=contact.email,
             subject=msg.subject,
@@ -369,6 +376,7 @@ def run_scheduler_tick(
             from_name=cfg.sender_name,
             in_reply_to=in_reply_to,
             references=references,
+            html_body=html_body,
         )
 
         result = active_mailer.send(payload, dry_run=dry_run)

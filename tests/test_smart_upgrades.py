@@ -968,21 +968,30 @@ def test_two_way_cloud_sync_snapshot_merge(tmp_path: Path) -> None:
         assert r2["messages_synced"] == 0
 
 
-def test_public_mockup_preview_tracking_and_telegram_alerts(
+def test_email_open_tracking_pixel_and_telegram_alerts(
     tmp_path: Path, monkeypatch
 ) -> None:
+    from datetime import datetime, timedelta, timezone
     import httpx
     from fastapi.testclient import TestClient
     from sqlalchemy.orm import Session, sessionmaker
 
     import app.db as app_db
     import app.main as app_main
+    from app.adapters.base import OutgoingEmail
+    from app.adapters.gmail_smtp import GmailSMTPAdapter
     from app.config import Settings, get_settings
     from app.db import create_db_engine, init_db
-    from app.models import Campaign, Lead
+    from app.models import Campaign, Contact, Lead, Message
+    from app.services.open_tracker import (
+        build_open_pixel_token,
+        build_open_pixel_url,
+        build_tracked_html_body,
+        verify_open_pixel_token,
+    )
     from app.services.telegram_notifier import detect_and_save_chat_id, send_telegram_alert
 
-    db_url = f"sqlite:///{tmp_path / 'mockup_tg.db'}"
+    db_url = f"sqlite:///{tmp_path / 'open_track_tg.db'}"
     eng = create_db_engine(db_url)
     init_db(target_engine=eng, settings=Settings(_env_file=None, database_url=db_url, app_env="test"))
     SessionCls = sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)
@@ -995,6 +1004,7 @@ def test_public_mockup_preview_tracking_and_telegram_alerts(
         with SessionCls() as s:
             yield s
 
+    now = datetime.now(timezone.utc)
     with SessionCls() as db:
         camp = Campaign(
             name="Austin — Fitness",
@@ -1017,50 +1027,110 @@ def test_public_mockup_preview_tracking_and_telegram_alerts(
             city="Austin",
             country_code="US",
             timezone="America/Chicago",
+            social_url="https://instagram.com/fireathlete",
             source="overpass",
-            source_ref="node/mockup-1",
-            status="qualified",
+            source_ref="node/open-1",
+            status="sent",
             need_score=85,
             need_bucket="hot",
         )
         db.add(lead)
+        db.flush()
+        contact = Contact(
+            lead_id=lead.id,
+            email="fireathletefitness@gmail.com",
+            local_part="fireathletefitness",
+            domain="gmail.com",
+            source="search",
+            verification_status="valid",
+            is_primary=True,
+        )
+        db.add(contact)
+        db.flush()
+        msg_just_sent = Message(
+            lead_id=lead.id,
+            contact_id=contact.id,
+            direction="out",
+            step=1,
+            subject="Fire Athlete Boot Camp",
+            body="Hi there,\n\nQuick note.",
+            status="sent",
+            sent_at=now - timedelta(seconds=5),
+        )
+        msg_ready = Message(
+            lead_id=lead.id,
+            contact_id=contact.id,
+            direction="out",
+            step=1,
+            subject="Fire Athlete Boot Camp",
+            body="Hi there,\n\nQuick note.",
+            status="sent",
+            sent_at=now - timedelta(minutes=3),
+        )
+        db.add_all([msg_just_sent, msg_ready])
         db.commit()
         lead_id = lead.id
+        just_sent_id = msg_just_sent.id
+        ready_msg_id = msg_ready.id
+
+    # Verify HMAC token signing + multipart HTML pixel wrapper
+    cfg = get_settings()
+    tok_just = build_open_pixel_token(just_sent_id, settings=cfg)
+    tok_ready = build_open_pixel_token(ready_msg_id, settings=cfg)
+    assert verify_open_pixel_token(f"{tok_ready}.gif", settings=cfg) == ready_msg_id
+    assert verify_open_pixel_token("999-000000000000.gif", settings=cfg) is None
+
+    pixel_url = build_open_pixel_url(ready_msg_id, settings=cfg)
+    html_wrapped = build_tracked_html_body("Hi team,\n\nLine two.", pixel_url)
+    mime_msg, _ = GmailSMTPAdapter(settings=cfg)._build_message(
+        OutgoingEmail(
+            to_email="fireathletefitness@gmail.com",
+            subject="Fire Athlete Boot Camp",
+            body="Hi team,\n\nLine two.",
+            from_email="mhide.dev@gmail.com",
+            from_name="Mhide",
+            html_body=html_wrapped,
+        )
+    )
+    assert mime_msg.is_multipart() is True
+    assert f"/t/o/{tok_ready}.gif" in mime_msg.as_string()
 
     test_app = app_main.create_app()
     test_app.dependency_overrides[app_db.get_db] = _override_db
 
     with TestClient(test_app) as client:
-        # Dashboard itself is protected by DASHBOARD_PASSWORD
+        # Dashboard is protected, while /t/o/*.gif tracking pixel is public
         assert client.get("/overview").status_code == 401
 
-        # Public mockup preview loads WITHOUT password and skips view count for ?preview_owner=1
-        owner_resp = client.get(f"/p/{lead_id}-fire-athlete-boot-camp?preview_owner=1")
-        assert owner_resp.status_code == 200
-        assert "Fire Athlete Boot Camp" in owner_resp.text
-        assert "mhidedev.netlify.app" in owner_resp.text
-
+        # Immediate gateway prefetch (<35s after send) returns GIF 200 OK but is NOT counted as a human open
+        r_prefetch = client.get(
+            f"/t/o/{tok_just}.gif",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)"},
+        )
+        assert r_prefetch.status_code == 200
+        assert r_prefetch.headers["content-type"] == "image/gif"
         with SessionCls() as db:
-            assert int((db.get(Lead, lead_id).metadata_json or {}).get("mockup_views") or 0) == 0
+            assert int((db.get(Lead, lead_id).metadata_json or {}).get("email_opens") or 0) == 0
 
-        # Real prospect click increments mockup_views
-        prospect_resp = client.get(f"/p/{lead_id}-fire-athlete-boot-camp")
-        assert prospect_resp.status_code == 200
+        # Real client open (>35s after send) records open count + mail client
+        r_open = client.get(
+            f"/t/o/{tok_ready}.gif",
+            headers={"User-Agent": "Mozilla/5.0 (via ggpht.com GoogleImageProxy)"},
+        )
+        assert r_open.status_code == 200
         with SessionCls() as db:
-            assert int((db.get(Lead, lead_id).metadata_json or {}).get("mockup_views") or 0) == 1
+            meta = db.get(Lead, lead_id).metadata_json or {}
+            assert meta["email_opens"] == 1
+            assert meta["last_open_client"] == "Gmail"
 
-        # Authenticate and verify /assistant/hit-list returns clean prospects with preview_url
+        # Authenticate and verify /assistant/hit-list floats opened leads to the top
         assert client.post("/auth/login", json={"password": "supersecret123"}).status_code == 200
-        with SessionCls() as db:
-            l_row = db.get(Lead, lead_id)
-            l_row.social_url = "https://instagram.com/fireathlete"
-            db.commit()
         hl_resp = client.get("/assistant/hit-list?limit=5")
         assert hl_resp.status_code == 200
         hl_items = hl_resp.json()
         assert len(hl_items) == 1
-        assert hl_items[0]["business_name"] == "Fire Athlete Boot Camp"
-        assert f"/p/{lead_id}-fire-athlete-boot-camp" in hl_items[0]["dm_script"]
+        assert hl_items[0]["email_opens"] == 1
+        assert hl_items[0]["last_open_client"] == "Gmail"
 
     # Mocked Telegram detect_and_save_chat_id + send_telegram_alert
     sent_payloads: list[dict] = []
@@ -1094,7 +1164,7 @@ def test_public_mockup_preview_tracking_and_telegram_alerts(
         assert sent_payloads[0]["chat_id"] == "987654321"
 
 
-def test_email_ownership_bot_challenge_step2_preview_and_hit_list() -> None:
+def test_email_ownership_bot_challenge_and_location_lint() -> None:
     import asyncio
     from app.adapters.base import CopyContext
     from app.adapters.llm import TemplateCopywriter
@@ -1171,7 +1241,7 @@ def test_email_ownership_bot_challenge_step2_preview_and_hit_list() -> None:
     assert gmb_res.need_score == 90
     assert gmb_res.need_bucket == "hot"
 
-    # 3. Fake location claim ("based in Toronto") fails lint; Step 2 embeds live preview link while Step 1 has 0 links
+    # 3. Fake location claim ("based in Toronto") fails lint; all 3 steps stay 0-link clean
     assert (
         lint_draft(
             1,
@@ -1194,13 +1264,12 @@ def test_email_ownership_bot_challenge_step2_preview_and_hit_list() -> None:
         sender_name="Mhide",
         sender_title="Web Developer",
         sender_portfolio_url="https://mhidedev.netlify.app/",
-        preview_url="https://mhide-outreach-engine.onrender.com/p/79-la-piccola-casa",
     )
     drafts = asyncio.run(TemplateCopywriter().generate_sequence(ctx))
-    assert lint_draft(1, drafts[0].subject, drafts[0].body).link_count == 0
-    assert lint_draft(1, drafts[0].subject, drafts[0].body).passed is True
-    assert "https://mhide-outreach-engine.onrender.com/p/79-la-piccola-casa" in drafts[1].body
-    assert lint_draft(2, drafts[1].subject, drafts[1].body).passed is True
+    for d in drafts:
+        res = lint_draft(d.step, d.subject, d.body)
+        assert res.link_count == 0
+        assert res.passed is True
 
 
 

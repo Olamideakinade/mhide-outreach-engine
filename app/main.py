@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text
@@ -77,15 +77,16 @@ from app.services.scanner import (
     get_lead_quality_flags,
     run_campaign_scan,
 )
-from app.services.mockup_generator import (
-    build_lead_preview_slug,
-    build_lead_preview_url,
-    generate_mockup_spec,
-    render_mockup_html,
+from app.services.open_tracker import (
+    TRANSPARENT_1X1_GIF,
+    build_open_pixel_url,
+    build_tracked_html_body,
+    classify_open_user_agent,
+    verify_open_pixel_token,
 )
 from app.services.telegram_notifier import (
     detect_and_save_chat_id,
-    format_mockup_view_alert,
+    format_email_open_alert,
     format_sent_alert,
     send_telegram_alert,
 )
@@ -166,6 +167,7 @@ class RuntimeSettingsUpdate(BaseModel):
     review_mode: bool | None = None
     daily_cap: int | None = Field(default=None, ge=1, le=100)
     global_pause: bool | None = None
+    open_tracking_enabled: bool | None = None
     reset_circuit_breaker: bool = False
 
 
@@ -370,10 +372,11 @@ def _serialize_sequence_review(
         "google_review_count": meta.get("google_review_count"),
         "google_maps_url": meta.get("google_maps_url"),
         "google_search_url": build_google_search_url(lead),
-        "preview_url": build_lead_preview_url(lead),
-        "preview_path": f"/p/{build_lead_preview_slug(lead)}",
-        "mockup_views": int(meta.get("mockup_views") or 0),
-        "last_mockup_view_at": meta.get("last_mockup_view_at"),
+        "email_opens": int(meta.get("email_opens") or 0),
+        "first_opened_at": meta.get("first_opened_at"),
+        "last_opened_at": meta.get("last_opened_at"),
+        "last_open_client": meta.get("last_open_client"),
+        "msg_opens": meta.get("msg_opens") or {},
         "outreach_brief": meta.get("outreach_brief"),
         "audit_reasons": lead.audit.reasons_json if lead.audit else [],
         "current_step": seq.current_step,
@@ -498,10 +501,10 @@ def _serialize_lead(lead: Lead, primary_email: str | None = None) -> dict[str, A
         "whatsapp_status": wa_status,
         "whatsapp_e164": wa_e164,
         "whatsapp_url": wa_url,
-        "preview_url": build_lead_preview_url(lead),
-        "preview_path": f"/p/{build_lead_preview_slug(lead)}",
-        "mockup_views": int(meta.get("mockup_views") or 0),
-        "last_mockup_view_at": meta.get("last_mockup_view_at"),
+        "email_opens": int(meta.get("email_opens") or 0),
+        "first_opened_at": meta.get("first_opened_at"),
+        "last_opened_at": meta.get("last_opened_at"),
+        "last_open_client": meta.get("last_open_client"),
         "call_dm_only": lead.call_dm_only,
         "created_at": lead.created_at.isoformat() if lead.created_at else None,
     }
@@ -555,8 +558,7 @@ def create_app() -> FastAPI:
         if (
             path in ("/health", "/auth/login", "/auth/logout")
             or path.startswith("/static/")
-            or path.startswith("/p/")
-            or path.startswith("/preview/")
+            or path.startswith("/t/o/")
         ):
             return await call_next(request)
         cookie_val = request.cookies.get("mhide_auth", "")
@@ -625,107 +627,103 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Dashboard UI not built.")
         return FileResponse(str(index_path))
 
-    async def _render_lead_mockup_response(
-        lead_id: int,
-        preview_owner: str,
-        db: Session,
-    ) -> HTMLResponse:
+    @app.get("/t/o/{token_gif}", include_in_schema=False)
+    def track_email_open_pixel(
+        token_gif: str,
+        request: Request,
+        db: Session = Depends(get_db),
+    ) -> Response:
+        """Serve 1x1 transparent GIF and record verified client email opens."""
         from datetime import datetime, timedelta, timezone
 
-        lead = db.get(Lead, lead_id)
-        if lead is None:
-            raise HTTPException(status_code=404, detail="Homepage preview not found.")
-
+        pixel_headers = {
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
         cfg = get_settings()
-        spec = await generate_mockup_spec(lead, settings=cfg)
-        html_body = render_mockup_html(lead, spec, settings=cfg)
+        msg_id = verify_open_pixel_token(token_gif, settings=cfg)
+        if msg_id is None:
+            return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
 
-        if preview_owner != "1":
-            now = datetime.now(timezone.utc)
-            meta = dict(lead.metadata_json or {})
-            views = int(meta.get("mockup_views") or 0) + 1
-            meta["mockup_views"] = views
-            meta["last_mockup_view_at"] = now.isoformat()
+        msg = db.get(Message, msg_id)
+        if msg is None or msg.direction != "out":
+            return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
 
-            should_notify = True
-            last_tg_raw = meta.get("last_mockup_tg_at")
-            if last_tg_raw:
+        now = datetime.now(timezone.utc)
+        # Anti-false-positive guard: ignore immediate automated gateway/Sent-folder prefetches (<35s after send)
+        if msg.sent_at is not None:
+            sent_dt = msg.sent_at if msg.sent_at.tzinfo else msg.sent_at.replace(tzinfo=timezone.utc)
+            if (now - sent_dt).total_seconds() < 35:
+                return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
+
+        lead = db.get(Lead, msg.lead_id)
+        if lead is None:
+            return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
+
+        ua = request.headers.get("user-agent", "")
+        client_label = classify_open_user_agent(ua)
+        meta = dict(lead.metadata_json or {})
+        opens = int(meta.get("email_opens") or 0) + 1
+        meta["email_opens"] = opens
+        if not meta.get("first_opened_at"):
+            meta["first_opened_at"] = now.isoformat()
+        meta["last_opened_at"] = now.isoformat()
+        meta["last_open_client"] = client_label
+        meta["last_opened_step"] = msg.step
+
+        msg_opens = dict(meta.get("msg_opens") or {})
+        msg_opens[str(msg.id)] = int(msg_opens.get(str(msg.id)) or 0) + 1
+        meta["msg_opens"] = msg_opens
+
+        # Alert on first genuine open, and again on high-intent 3rd+ re-open (throttled 15 min)
+        should_notify = opens == 1
+        if opens >= 3:
+            last_tg_raw = meta.get("last_open_tg_at")
+            if not last_tg_raw:
+                should_notify = True
+            else:
                 try:
                     last_tg = datetime.fromisoformat(str(last_tg_raw))
                     if last_tg.tzinfo is None:
                         last_tg = last_tg.replace(tzinfo=timezone.utc)
-                    if now - last_tg < timedelta(minutes=15):
-                        should_notify = False
+                    if now - last_tg >= timedelta(minutes=15):
+                        should_notify = True
                 except ValueError:
-                    pass
-            if should_notify:
-                meta["last_mockup_tg_at"] = now.isoformat()
+                    should_notify = True
+        if should_notify:
+            meta["last_open_tg_at"] = now.isoformat()
 
-            lead.metadata_json = meta
-            db.add(
-                SendLog(
-                    log_date=now.strftime("%Y-%m-%d"),
-                    event_type="mockup_view",
-                    campaign_id=lead.campaign_id,
-                    lead_id=lead.id,
-                    detail=f"views={views} {lead.business_name} ({lead.city})",
-                )
+        lead.metadata_json = meta
+        contact = db.get(Contact, msg.contact_id) if msg.contact_id else None
+        db.add(
+            SendLog(
+                log_date=now.strftime("%Y-%m-%d"),
+                event_type="email_open",
+                campaign_id=lead.campaign_id,
+                lead_id=lead.id,
+                message_id=msg.id,
+                detail=f"Step {msg.step} opened ({opens}x via {client_label}) — {lead.business_name} ({lead.city})",
             )
-            db.commit()
-            if should_notify:
-                send_telegram_alert(
-                    format_mockup_view_alert(
-                        business_name=lead.business_name,
-                        city=lead.city,
-                        view_count=views,
-                        preview_url=build_lead_preview_url(lead, settings=cfg),
-                    ),
-                    db=db,
-                    settings=cfg,
-                )
-        else:
-            db.commit()
-
-        return HTMLResponse(content=html_body)
-
-    @app.get("/p/{slug_or_id}", include_in_schema=False)
-    async def public_lead_mockup_slug(
-        slug_or_id: str,
-        preview_owner: str = Query(default="0"),
-        db: Session = Depends(get_db),
-    ) -> HTMLResponse:
-        import re
-
-        match = re.match(r"^(\d+)", slug_or_id.strip())
-        if not match:
-            raise HTTPException(status_code=404, detail="Invalid preview link.")
-        return await _render_lead_mockup_response(int(match.group(1)), preview_owner, db)
-
-    @app.get("/preview/{lead_id}", include_in_schema=False)
-    async def public_lead_mockup_id(
-        lead_id: int,
-        preview_owner: str = Query(default="0"),
-        db: Session = Depends(get_db),
-    ) -> HTMLResponse:
-        return await _render_lead_mockup_response(lead_id, preview_owner, db)
-
-    @app.post("/leads/{lead_id}/mockup/regenerate", tags=["leads"])
-    async def regenerate_lead_mockup(
-        lead_id: int, db: Session = Depends(get_db)
-    ) -> dict[str, Any]:
-        lead = db.get(Lead, lead_id)
-        if lead is None:
-            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
-        cfg = get_settings()
-        spec = await generate_mockup_spec(lead, settings=cfg, force_regenerate=True)
+        )
         db.commit()
-        return {
-            "lead_id": lead.id,
-            "preview_url": build_lead_preview_url(lead, settings=cfg),
-            "preview_path": f"/p/{build_lead_preview_slug(lead)}",
-            "headline": spec.get("headline"),
-            "ai_generated": bool(spec.get("ai_generated", False)),
-        }
+
+        if should_notify:
+            send_telegram_alert(
+                format_email_open_alert(
+                    business_name=lead.business_name,
+                    city=lead.city,
+                    to_email=contact.email if contact else "prospect",
+                    step=msg.step,
+                    subject=msg.subject,
+                    open_count=opens,
+                    client_label=client_label,
+                ),
+                db=db,
+                settings=cfg,
+            )
+
+        return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
 
     @app.get("/overview", tags=["dashboard"])
     def dashboard_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
@@ -751,6 +749,8 @@ def create_app() -> FastAPI:
                   (SELECT COUNT(*) FROM sequences WHERE state IN ('approved', 'active')) AS approved_ready,
                   (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status IN ('sent', 'bounced')) AS sent_total,
                   (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status = 'sent' AND dry_run = FALSE) AS real_sent,
+                  (SELECT COUNT(DISTINCT lead_id) FROM send_logs WHERE event_type = 'email_open') AS opened_leads,
+                  (SELECT COUNT(*) FROM send_logs WHERE event_type = 'email_open') AS total_opens,
                   (SELECT COUNT(*) FROM suppression_list) AS suppression_count
                 """
             )
@@ -769,6 +769,8 @@ def create_app() -> FastAPI:
         approved_ready = int(counts_row["approved_ready"] or 0)
         sent_total = int(counts_row["sent_total"] or 0)
         real_sent = int(counts_row["real_sent"] or 0)
+        opened_leads = int(counts_row["opened_leads"] or 0)
+        total_opens = int(counts_row["total_opens"] or 0)
         suppression_count = int(counts_row["suppression_count"] or 0)
 
         logs = (
@@ -810,6 +812,9 @@ def create_app() -> FastAPI:
                 "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
                 "cloud_sync_url": cfg.cloud_sync_url.strip(),
                 "shared_postgres_active": not cfg.is_sqlite,
+                "open_tracking_enabled": bool(
+                    get_runtime_setting(db, "open_tracking_enabled", True)
+                ),
                 "autopilot_auto_sync": bool(
                     get_runtime_setting(db, "autopilot_auto_sync", True)
                 ),
@@ -835,6 +840,8 @@ def create_app() -> FastAPI:
                 "drafts_waiting": drafts_waiting,
                 "approved_active": approved_ready,
                 "sent_total": sent_total,
+                "opened_leads": opened_leads,
+                "total_opens": total_opens,
                 "replied": replied_leads,
                 "won": won_leads,
                 "bounced": bounced_leads,
@@ -858,6 +865,7 @@ def create_app() -> FastAPI:
         has_email: bool | None = Query(default=None),
         call_dm_only: bool | None = Query(default=None),
         whatsapp_only: bool | None = Query(default=None),
+        opened_only: bool | None = Query(default=None),
         status: str | None = Query(default=None),
         need_bucket: str | None = Query(default=None),
         q: str | None = Query(default=None),
@@ -912,6 +920,8 @@ def create_app() -> FastAPI:
                 continue
             item = _serialize_lead(lead, primary_email=primary_email)
             if whatsapp_only is True and not item["whatsapp_capable"]:
+                continue
+            if opened_only is True and int(item.get("email_opens") or 0) <= 0:
                 continue
             item["verification_status"] = ver_status
             results.append(item)
@@ -1748,6 +1758,10 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="Message was already claimed/sent.")
 
         in_reply_to, references = _get_thread_headers(db, seq.id)
+        html_body: str | None = None
+        if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
+            pixel_url = build_open_pixel_url(msg.id, settings=cfg)
+            html_body = build_tracked_html_body(msg.body, pixel_url)
         mailer = GmailSMTPAdapter(settings=cfg)
         result = mailer.send(
             OutgoingEmail(
@@ -1758,6 +1772,7 @@ def create_app() -> FastAPI:
                 from_name=cfg.sender_name,
                 in_reply_to=in_reply_to,
                 references=references,
+                html_body=html_body,
             ),
             dry_run=dry_run,
         )
@@ -2115,6 +2130,9 @@ def create_app() -> FastAPI:
             "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
             "cloud_sync_url": cfg.cloud_sync_url.strip(),
             "shared_postgres_active": not cfg.is_sqlite,
+            "open_tracking_enabled": bool(
+                get_runtime_setting(db, "open_tracking_enabled", True)
+            ),
             "autopilot_auto_sync": bool(
                 get_runtime_setting(db, "autopilot_auto_sync", True)
             ),
@@ -2141,6 +2159,8 @@ def create_app() -> FastAPI:
             env_updates["DEFAULT_DAILY_CAP"] = str(clamped)
         if payload.global_pause is not None:
             set_runtime_setting(db, "global_pause", payload.global_pause)
+        if payload.open_tracking_enabled is not None:
+            set_runtime_setting(db, "open_tracking_enabled", payload.open_tracking_enabled)
         if payload.reset_circuit_breaker:
             set_runtime_setting(db, "circuit_breaker_tripped", False)
             set_runtime_setting(db, "circuit_breaker_reason", "")
@@ -2238,23 +2258,7 @@ def create_app() -> FastAPI:
         ) or None
 
         dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
-        mailer = GmailSMTPAdapter(settings=cfg)
-        result = mailer.send(
-            OutgoingEmail(
-                to_email=contact.email,
-                subject=payload.subject.strip(),
-                body=payload.body.strip(),
-                from_email=cfg.sender_email,
-                from_name=cfg.sender_name,
-                in_reply_to=in_reply_to,
-                references=references,
-            ),
-            dry_run=dry_run,
-        )
         now = datetime.now(timezone.utc)
-        if not result.success:
-            raise HTTPException(status_code=502, detail=f"Reply send failed: {result.error}")
-
         out_msg = Message(
             sequence_id=inbound.sequence_id,
             lead_id=inbound.lead_id,
@@ -2263,15 +2267,43 @@ def create_app() -> FastAPI:
             step=0,
             subject=payload.subject.strip(),
             body=payload.body.strip(),
-            status="sent",
-            dry_run=result.dry_run,
-            rfc_message_id=result.rfc_message_id,
+            status="sending",
+            dry_run=dry_run,
             in_reply_to=in_reply_to,
-            thread_ref=result.thread_ref or inbound.thread_ref,
+            thread_ref=inbound.thread_ref,
             sent_at=now,
         )
         db.add(out_msg)
         db.flush()
+
+        html_body: str | None = None
+        if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
+            pixel_url = build_open_pixel_url(out_msg.id, settings=cfg)
+            html_body = build_tracked_html_body(out_msg.body, pixel_url)
+
+        mailer = GmailSMTPAdapter(settings=cfg)
+        result = mailer.send(
+            OutgoingEmail(
+                to_email=contact.email,
+                subject=out_msg.subject,
+                body=out_msg.body,
+                from_email=cfg.sender_email,
+                from_name=cfg.sender_name,
+                in_reply_to=in_reply_to,
+                references=references,
+                html_body=html_body,
+            ),
+            dry_run=dry_run,
+        )
+        if not result.success:
+            db.delete(out_msg)
+            db.commit()
+            raise HTTPException(status_code=502, detail=f"Reply send failed: {result.error}")
+
+        out_msg.status = "sent"
+        out_msg.dry_run = result.dry_run
+        out_msg.rfc_message_id = result.rfc_message_id
+        out_msg.thread_ref = result.thread_ref or inbound.thread_ref
         db.add(
             SendLog(
                 log_date=now.strftime("%Y-%m-%d"),
@@ -2336,8 +2368,6 @@ def create_app() -> FastAPI:
             "whatsapp_e164": ch["whatsapp_e164"],
             "whatsapp_send_url": wa_send_url,
             "whatsapp_reason": ch["whatsapp_reason"],
-            "preview_url": build_lead_preview_url(lead),
-            "preview_path": f"/p/{build_lead_preview_slug(lead)}",
         }
 
     @app.get("/assistant/hit-list", tags=["assistant"])
@@ -2345,7 +2375,7 @@ def create_app() -> FastAPI:
         limit: int = Query(default=12, ge=1, le=30),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
-        """Top multi-channel prospects (WhatsApp + IG/FB + Email) with ready live mockup links."""
+        """Top multi-channel prospects (Opened emails first, then WhatsApp + IG/FB + Verified Email)."""
         leads = (
             db.execute(
                 select(Lead)
@@ -2394,10 +2424,11 @@ def create_app() -> FastAPI:
             )
             seq = lead.sequence
             sit_code, sit_label = classify_lead_situation(lead)
+            opens = int(meta.get("email_opens") or 0)
             priority = (
                 int(lead.need_score or 0)
-                + (45 if wa_capable else 0)
-                + (25 if int(meta.get("mockup_views") or 0) > 0 else 0)
+                + (55 if opens > 0 else 0)
+                + (40 if wa_capable else 0)
                 + (18 if has_social else 0)
                 + (15 if em else 0)
                 + (10 if meta.get("google_rating") else 0)
@@ -2422,9 +2453,8 @@ def create_app() -> FastAPI:
                         "whatsapp_e164": wa_e164,
                         "whatsapp_send_url": wa_send_url,
                         "dm_script": dm_text,
-                        "preview_url": build_lead_preview_url(lead),
-                        "preview_path": f"/p/{build_lead_preview_slug(lead)}",
-                        "mockup_views": int(meta.get("mockup_views") or 0),
+                        "email_opens": opens,
+                        "last_open_client": meta.get("last_open_client"),
                         "sequence_id": seq.id if seq else None,
                         "sequence_state": seq.state if seq else None,
                         "lead_status": lead.status,
@@ -2781,7 +2811,7 @@ def create_app() -> FastAPI:
                 "🚀 <b>Mhide Outreach Engine Connected!</b>\n"
                 "You'll now receive instant real-time alerts here whenever:\n"
                 "• A client replies to your email\n"
-                "• A business owner opens their live homepage mockup preview\n"
+                "• A prospect opens your email\n"
                 "• Autopilot sends a real scheduled email\n\n"
                 f"Dashboard: {cfg.public_base_url}",
                 db=db,

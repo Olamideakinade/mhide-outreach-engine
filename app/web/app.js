@@ -14,6 +14,7 @@ const state = {
   selectedNicheKeys: new Set(["dentist"]),
   activeCityRegion: "popular",
   leadWhatsappOnly: false,
+  leadOpenedOnly: false,
   overview: null,
   activeJobId: null,
   jobPollTimer: null,
@@ -258,6 +259,7 @@ function openLeadsPreset(preset) {
   document.getElementById("filter-lead-status").value = "";
   document.getElementById("filter-lead-email").value = "";
   state.leadWhatsappOnly = preset === "whatsapp";
+  state.leadOpenedOnly = preset === "opened";
   if (preset === "hot") document.getElementById("filter-lead-bucket").value = "hot";
   if (preset === "warm") document.getElementById("filter-lead-bucket").value = "warm";
   if (preset === "has_email") document.getElementById("filter-lead-email").value = "true";
@@ -528,7 +530,7 @@ function formatActivityLog(log) {
   if (type === "dry_run_sent") return { label: "Test Send", badge: "info", text: raw };
   if (type === "sent") return { label: "Email Sent", badge: "ok", text: raw };
   if (type === "reply") return { label: "Client Reply", badge: "ok", text: raw };
-  if (type === "mockup_view") return { label: "👀 Mockup Click!", badge: "ok", text: raw };
+  if (type === "email_open") return { label: "📖 Email Opened!", badge: "ok", text: raw };
   if (type === "hard_bounce" || type === "circuit_breaker" || type === "send_failed") {
     return { label: type.replaceAll("_", " "), badge: "danger", text: raw };
   }
@@ -541,7 +543,7 @@ async function copyDmAndOpenSocial(leadId, socialUrl) {
   if (item && item.dm_script) {
     try {
       await navigator.clipboard.writeText(item.dm_script);
-      toast("Custom DM + live mockup link copied! Paste it into their DM.", "ok");
+      toast("Custom DM copied! Paste it into their DM.", "ok");
     } catch {}
   }
   if (socialUrl) window.open(socialUrl, "_blank", "noopener");
@@ -550,7 +552,7 @@ async function copyDmAndOpenSocial(leadId, socialUrl) {
 async function copyHitListDm(leadId) {
   const item = state.hitListMap[leadId];
   if (item && item.dm_script) {
-    await copyText(item.dm_script, "Custom DM + live mockup link copied!");
+    await copyText(item.dm_script, "Custom DM script copied!");
   }
 }
 
@@ -642,7 +644,7 @@ async function loadOverview() {
       ["Hot Opportunities", f.hot, `${f.warm} warm leads`, "openLeadsPreset('hot')"],
       ["Verified Emails", f.verified_emails, `${f.call_dm_only} WhatsApp/IG DM`, "openLeadsPreset('has_email')"],
       ["Drafts Waiting", f.drafts_waiting, `${f.approved_active} approved/active`, "openDraftsState('draft')"],
-      ["Emails Sent", f.sent_total, `${f.bounced} bounced`, "openLeadsPreset('sent')"],
+      ["Emails Sent", f.sent_total, `📖 ${f.opened_leads ?? 0} opened · ${f.bounced} bounced`, "openLeadsPreset('opened')"],
       ["Replies", f.replied, `${f.won} won deal(s)`, "switchView('inbox')"],
       ["Suppressed", f.suppressed, "Protected forever", "switchView('settings')"],
       ["Enrichment", st.search_api_configured ? "SEARCH ON" : "OSM FREE", `${st.llm_provider.toUpperCase()} copy`, "switchView('settings')"],
@@ -676,7 +678,6 @@ async function loadOverview() {
                 <strong class="clickable" onclick="openLeadDrawer(${h.lead_id})">${esc(h.business_name)}</strong>
                 <div class="muted" style="font-size:11.5px;">
                   ${h.primary_email ? `<span class="mono">${esc(h.primary_email)}</span>` : "DM / Social Channel"}
-                  ${h.mockup_views > 0 ? ` · <span class="badge ok">👀 ${h.mockup_views} click${h.mockup_views === 1 ? "" : "s"}</span>` : ""}
                 </div>
               </td>
               <td>
@@ -686,13 +687,15 @@ async function loadOverview() {
                   ${h.google_rating ? `<span class="badge rating-gold">★ ${esc(h.google_rating)} (${esc(h.google_review_count ?? 0)})</span>` : ""}
                 </div>
               </td>
-              <td><span class="badge sit-${esc(h.situation_code || "no_website")}">${esc(h.situation_label || "Opportunity")}</span></td>
+              <td>
+                ${h.email_opens > 0 ? `<div style="margin-bottom:4px;"><span class="badge ok">📖 Opened ${h.email_opens}×${h.last_open_client ? ` (${esc(h.last_open_client)})` : ""}</span></div>` : ""}
+                <span class="badge sit-${esc(h.situation_code || "no_website")}">${esc(h.situation_label || "Opportunity")}</span>
+              </td>
               <td>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <a class="btn btn-sm" href="${esc(h.preview_path)}?preview_owner=1" target="_blank" rel="noopener">🎨 Mockup</a>
-                  ${h.whatsapp_capable && h.whatsapp_send_url ? `<a class="btn btn-ok btn-sm" href="${esc(h.whatsapp_send_url)}" target="_blank" rel="noopener">💬 WhatsApp + Mockup</a>` : ""}
-                  ${h.social_url ? `<button class="btn btn-primary btn-sm" type="button" onclick="copyDmAndOpenSocial(${h.lead_id}, '${esc(h.social_url)}')">📸 Copy DM &amp; Open Social</button>` : `<button class="btn btn-sm" type="button" onclick="copyHitListDm(${h.lead_id})">📋 Copy Mockup DM</button>`}
-                  ${canSendEmail ? `<button class="btn btn-primary btn-sm" type="button" onclick="sendSeqNow(${h.sequence_id}, '${esc(h.primary_email || "")}', ${h.sequence_state === "draft" ? "true" : "false"})">➤ Email Now</button>` : (h.lead_status === "sent" ? `<span class="badge ok">✉ Email 1 Sent</span>` : "")}
+                  ${h.whatsapp_capable && h.whatsapp_send_url ? `<a class="btn btn-ok btn-sm" href="${esc(h.whatsapp_send_url)}" target="_blank" rel="noopener">💬 WhatsApp</a>` : ""}
+                  ${h.social_url ? `<button class="btn btn-primary btn-sm" type="button" onclick="copyDmAndOpenSocial(${h.lead_id}, '${esc(h.social_url)}')">📸 Copy DM &amp; Open Social</button>` : `<button class="btn btn-sm" type="button" onclick="copyHitListDm(${h.lead_id})">📋 Copy DM</button>`}
+                  ${canSendEmail ? `<button class="btn btn-primary btn-sm" type="button" onclick="sendSeqNow(${h.sequence_id}, '${esc(h.primary_email || "")}', ${h.sequence_state === "draft" ? "true" : "false"})">➤ Email Now</button>` : (h.lead_status === "sent" ? `<span class="badge ok">✉ Email Sent</span>` : "")}
                 </div>
               </td>
             </tr>`;
@@ -831,6 +834,7 @@ async function loadLeads() {
   if (status) params.set("status", status);
   if (hasEmail) params.set("has_email", hasEmail);
   if (state.leadWhatsappOnly) params.set("whatsapp_only", "true");
+  if (state.leadOpenedOnly) params.set("opened_only", "true");
 
   try {
     const leads = await api(`/leads?${params.toString()}`);
@@ -856,7 +860,10 @@ async function loadLeads() {
             </td>
             <td class="mono">${l.website_url ? esc(l.root_domain || l.website_url) : (l.social_url ? "Social only" : "None")}</td>
             <td class="mono">${l.primary_email ? `${esc(l.primary_email)} <span class="badge ${esc(l.verification_status || "")}">${esc(l.verification_status || "")}</span>` : (l.whatsapp_capable ? `<span class="badge ok">💬 WhatsApp</span>` : (l.social_url ? `<span class="badge info">📸 IG / Social</span>` : `<span class="badge warn">⌕ Lookup</span>`))}</td>
-            <td><span class="badge ${esc(l.status)}">${esc(l.status)}</span></td>
+            <td>
+              <span class="badge ${esc(l.status)}">${esc(l.status)}</span>
+              ${l.email_opens > 0 ? `<div style="margin-top:4px;"><span class="badge ok">📖 Opened ${l.email_opens}×${l.last_open_client ? ` · ${esc(l.last_open_client)}` : ""}</span></div>` : ""}
+            </td>
           </tr>`;
         }
       )
@@ -902,10 +909,7 @@ async function openLeadDrawer(leadId) {
         ${d.google_rating ? `<span class="badge rating-gold">★ ${esc(d.google_rating)} (${esc(d.google_review_count ?? 0)} reviews)</span>` : ""}
         <span class="badge ${esc(d.status)}">${esc(d.status)}</span>
         ${dm.whatsapp_capable ? `<span class="badge ok">💬 WhatsApp Ready (+${esc(dm.whatsapp_e164 || "")})</span>` : ""}
-        ${d.mockup_views > 0 ? `<span class="badge ok">👀 ${d.mockup_views} Mockup View${d.mockup_views === 1 ? "" : "s"}</span>` : ""}
-        ${d.preview_path ? `<a class="btn btn-primary btn-sm" href="${esc(d.preview_path)}?preview_owner=1" target="_blank" rel="noopener">🎨 Preview Mockup</a>` : ""}
-        ${d.preview_url ? `<button class="btn btn-sm" type="button" onclick="copyText('${esc(d.preview_url)}', 'Client mockup link copied!')">📋 Copy Client Link</button>` : ""}
-        <button class="btn btn-sm" type="button" onclick="regenerateLeadMockup(${d.id})">✨ Rebuild Mockup</button>
+        ${d.email_opens > 0 ? `<span class="badge ok">📖 Opened ${d.email_opens}×${d.last_open_client ? ` (${esc(d.last_open_client)})` : ""}</span>` : ""}
         ${d.google_maps_url ? `<a class="btn btn-sm" href="${esc(d.google_maps_url)}" target="_blank" rel="noopener">📍 Google Maps</a>` : ""}
         <a class="btn btn-sm" href="${esc(dm.search_url)}" target="_blank" rel="noopener">⌕ Google Lookup</a>
       </div>
@@ -966,20 +970,6 @@ function openWhatsAppWithScript(e164Digits) {
   const txt = (document.getElementById("dm-script-text")?.value || "").trim();
   const url = `https://wa.me/${e164Digits}${txt ? `?text=${encodeURIComponent(txt)}` : ""}`;
   window.open(url, "_blank", "noopener");
-}
-
-async function regenerateLeadMockup(leadId) {
-  openLoader({ title: "Building Custom Homepage Mockup…", stage: "Crafting tailored design & copy", detail: "Generating bespoke responsive homepage preview", percent: 50 });
-  try {
-    const res = await api(`/leads/${leadId}/mockup/regenerate`, { method: "POST" });
-    setRingPercent(100);
-    setTimeout(closeLoader, 350);
-    toast(`Mockup rebuilt (${res.ai_generated ? "AI-crafted" : "tailored preset"})!`, "ok");
-    window.open(`${res.preview_path}?preview_owner=1`, "_blank", "noopener");
-  } catch (e) {
-    closeLoader();
-    toast(`Mockup build failed: ${e.message}`, "err");
-  }
 }
 
 async function saveLeadFields(leadId) {
@@ -1150,9 +1140,7 @@ function renderDrafts() {
             </div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            ${seq.mockup_views > 0 ? `<span class="badge ok">👀 ${seq.mockup_views} view${seq.mockup_views === 1 ? "" : "s"}</span>` : ""}
-            ${seq.preview_path ? `<a class="btn btn-primary btn-sm" href="${esc(seq.preview_path)}?preview_owner=1" target="_blank" rel="noopener">🎨 Preview Mockup</a>` : ""}
-            ${seq.preview_url ? `<button class="btn btn-sm" type="button" onclick="copyText('${esc(seq.preview_url)}', 'Client mockup link copied!')">📋 Mockup Link</button>` : ""}
+            ${seq.email_opens > 0 ? `<span class="badge ok">📖 Opened ${seq.email_opens}×${seq.last_open_client ? ` · ${esc(seq.last_open_client)}` : ""}</span>` : ""}
             ${seq.website_url ? `<a class="btn btn-sm" href="${esc(seq.website_url)}" target="_blank" rel="noopener">↗ Visit Website</a>` : ""}
             ${seq.social_url ? `<a class="btn btn-sm" href="${esc(seq.social_url)}" target="_blank" rel="noopener">Social</a>` : ""}
             ${seq.google_search_url ? `<a class="btn btn-sm" href="${esc(seq.google_search_url)}" target="_blank" rel="noopener">⌕ Google Search</a>` : ""}
@@ -1191,7 +1179,10 @@ function renderDrafts() {
               <div class="step-tabs" style="margin:0;">
                 ${seq.messages
                   .map(
-                    (m) => `<button class="${m.step === activeStep ? "active" : ""}" onclick="selectDraftStep(${seq.id}, ${m.step})">Email ${m.step}${m.step === 1 ? " (Day 0)" : m.step === 2 ? " (Day 4)" : " (Day 9)"}${m.status === "sent" ? " ✓" : ""}</button>`
+                    (m) => {
+                      const mOpens = (seq.msg_opens && seq.msg_opens[String(m.id)]) || 0;
+                      return `<button class="${m.step === activeStep ? "active" : ""}" onclick="selectDraftStep(${seq.id}, ${m.step})">Email ${m.step}${m.step === 1 ? " (Day 0)" : m.step === 2 ? " (Day 4)" : " (Day 9)"}${m.status === "sent" ? " ✓" : ""}${mOpens > 0 ? ` 📖${mOpens}` : ""}</button>`;
+                    }
                   )
                   .join("")}
               </div>
@@ -1414,6 +1405,8 @@ async function loadSettings() {
     document.getElementById("set-dry-run").checked = st.dry_run;
     document.getElementById("set-review-mode").checked = st.review_mode;
     document.getElementById("set-global-pause").checked = st.global_pause;
+    const openTrackEl = document.getElementById("set-open-tracking");
+    if (openTrackEl) openTrackEl.checked = st.open_tracking_enabled !== false;
     document.getElementById("set-daily-cap").value = st.daily_cap;
     document.getElementById("set-daily-cap").max = st.hard_daily_ceiling;
     document.getElementById("set-cap-hint").textContent = `Max safe ceiling for ${st.sender_email}: ${st.hard_daily_ceiling}/day.`;
@@ -1444,7 +1437,7 @@ async function loadSettings() {
     const tgOut = document.getElementById("tg-status-out");
     if (tgOut) {
       if (st.telegram_configured && st.telegram_chat_linked) {
-        tgOut.textContent = "✅ Telegram Live Alerts ACTIVE! You'll get instant phone pings for replies, mockup views & sends.";
+        tgOut.textContent = "✅ Telegram Live Alerts ACTIVE! You'll get instant phone pings for email opens, replies & sends.";
       } else if (st.telegram_configured) {
         tgOut.textContent = "⏳ Bot token saved — tap /start in @client_finder101_bot on Telegram, then click 'Detect Chat & Send Test' above.";
       } else {
@@ -1634,6 +1627,7 @@ document.querySelectorAll("#lead-quick-pills button").forEach((btn) => {
     document.getElementById("filter-lead-status").value = "";
     document.getElementById("filter-lead-email").value = "";
     state.leadWhatsappOnly = p === "whatsapp";
+    state.leadOpenedOnly = p === "opened";
     if (p === "hot") document.getElementById("filter-lead-bucket").value = "hot";
     if (p === "warm") document.getElementById("filter-lead-bucket").value = "warm";
     if (p === "has_email") document.getElementById("filter-lead-email").value = "true";
@@ -1868,6 +1862,7 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
         dry_run: document.getElementById("set-dry-run").checked,
         review_mode: document.getElementById("set-review-mode").checked,
         global_pause: document.getElementById("set-global-pause").checked,
+        open_tracking_enabled: document.getElementById("set-open-tracking")?.checked ?? true,
         daily_cap: Number(document.getElementById("set-daily-cap").value) || 15,
       }),
     });

@@ -82,6 +82,7 @@ class OutgoingEmail:
     rfc_message_id: str | None = None
     in_reply_to: str | None = None
     references: str | None = None
+    html_body: str | None = None
 
 
 @dataclass
@@ -148,7 +149,10 @@ class CopyContext:
     has_contact_form: bool | None = None
     google_rating: float | None = None
     google_review_count: int | None = None
-    preview_url: str | None = None
+    address: str | None = None
+    opening_hours: str | None = None
+    has_phone: bool = False
+    final_url: str | None = None
 
 
 @dataclass

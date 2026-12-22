@@ -30,6 +30,7 @@ _SYNCABLE_SETTING_KEYS = {
     "dry_run",
     "review_mode",
     "global_pause",
+    "open_tracking_enabled",
     "telegram_chat_id",
 }
 
@@ -377,10 +378,10 @@ def import_full_snapshot(
             local_meta = dict(lead.metadata_json or {})
             inc_meta = dict(l_data.get("metadata_json") or {})
             merged_meta = {**local_meta, **inc_meta}
-            if "mockup_views" in local_meta or "mockup_views" in inc_meta:
-                merged_meta["mockup_views"] = max(
-                    int(local_meta.get("mockup_views") or 0),
-                    int(inc_meta.get("mockup_views") or 0),
+            if "email_opens" in local_meta or "email_opens" in inc_meta:
+                merged_meta["email_opens"] = max(
+                    int(local_meta.get("email_opens") or 0),
+                    int(inc_meta.get("email_opens") or 0),
                 )
             lead.metadata_json = merged_meta
             stats["leads_updated"] += 1

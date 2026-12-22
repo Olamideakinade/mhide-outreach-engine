@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261222a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261222b" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -149,8 +149,8 @@
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
               <div>
-                <h2 style="margin:0;">🔥 Fast-Close Multi-Channel Hit List (Send Live Mockup Directly)</h2>
-                <div class="muted" style="font-size:12px;margin-top:2px;">Cold email alone takes follow-ups — pairing Email with a 1-tap WhatsApp or Instagram DM containing their custom live homepage mockup closes clients 5× faster (and pings your Telegram the instant they open it!).</div>
+                <h2 style="margin:0;">🔥 Fast-Close Multi-Channel Hit List (Opened Emails &amp; Verified Channels)</h2>
+                <div class="muted" style="font-size:12px;margin-top:2px;">Prospects who opened your email jump straight to the top — follow up across WhatsApp, Instagram/Facebook DM, or Email while you're top of mind.</div>
               </div>
               <button class="btn btn-sm" onclick="loadOverview()">↻ Refresh List</button>
             </div>
@@ -160,8 +160,8 @@
                   <tr>
                     <th>Business</th>
                     <th>Market &amp; Score</th>
-                    <th>Verified Gap</th>
-                    <th>Fast-Close Actions (Live Tracked Mockup Included)</th>
+                    <th>Open &amp; Gap Status</th>
+                    <th>Fast-Close Actions</th>
                   </tr>
                 </thead>
                 <tbody id="hit-list-body">
@@ -308,6 +308,7 @@
           <div class="card">
             <div class="pill-tabs" id="lead-quick-pills">
               <button data-preset="all" class="active">All Leads</button>
+              <button data-preset="opened">📖 Opened Emails</button>
               <button data-preset="hot">Hot (75–100)</button>
               <button data-preset="warm">Warm (45–74)</button>
               <button data-preset="has_email">Has Email</button>
@@ -477,6 +478,13 @@
               </div>
               <div class="toggle-line">
                 <div>
+                  <strong>Email Open Tracking (1×1 Pixel)</strong>
+                  <div class="muted" style="font-size:12px;">Verify when clients open your emails &amp; get instant Telegram alerts.</div>
+                </div>
+                <input type="checkbox" class="checkbox" id="set-open-tracking" checked />
+              </div>
+              <div class="toggle-line">
+                <div>
                   <strong>Daily Send Cap</strong>
                   <div class="muted" style="font-size:12px;" id="set-cap-hint">Clamped safely for your inbox type.</div>
                 </div>
@@ -579,7 +587,7 @@
             <div class="card">
               <h2>🔔 Telegram Real-Time Client Alerts</h2>
               <p class="muted" style="margin-top:0;font-size:12.5px;">
-                Get instant push alerts on your phone the second a prospect replies, opens their live homepage mockup preview, or when Autopilot dispatches an email.
+                Get instant push alerts on your phone the second a prospect opens your email, replies to your outreach, or when Autopilot dispatches a scheduled email.
               </p>
               <ol class="reasons-list" style="margin:0 0 12px;color:var(--muted);line-height:1.6;">
                 <li>Open <a href="https://t.me/client_finder101_bot" target="_blank" rel="noopener"><strong>@client_finder101_bot</strong> on Telegram</a> and tap <strong>Start</strong>.</li>
@@ -718,6 +726,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261222a"></script>
+  <script src="/static/app.js?v=20261222b"></script>
 </body>
 </html>
