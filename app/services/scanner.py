@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import ssl
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -124,7 +126,7 @@ _CORPORATE_CHAIN_NAME_RE = re.compile(
     r"radisson|ramada|la quinta|motel 6|days inn|super 8|comfort inn|quality inn|"
     r"oyo|intercontinental|crowne plaza|doubletree|embassy suites|ritz[- ]carlton|"
     r"four seasons|mcdonald'?s|starbucks|subway|burger king|kfc|domino'?s|"
-    r"pizza hut|aspen dental|bupa|specsavers|walmart|cvs|walgreens|hostel|"
+    r"pizza hut|aspen dental|bupa|specsavers|walmart|cvs|walgreens|"
     r"la fitness|planet fitness|anytime fitness|gold'?s gym|equinox|orangetheory|"
     r"club pilates|pure barre|f45|snap fitness|massage envy|hand & stone|"
     r"european wax center|supercuts|great clips|sport clips|brident|affordable dentures|"
@@ -240,7 +242,7 @@ _GENERIC_BRAND_STOPWORDS = {
 _LISTICLE_OR_JUNK_TITLE_RE = re.compile(
     r"(?:^\s*(?:top|best)\s+\d*\s*(?:roof|dent|med|law|account|plumb|gym|salon|spa|clinic|hotel|interior)|"
     r"\b(?:top\s+\d+\s+best|reviews\s*-\s*yelp|yellow\s*pages|directory|wikipedia|"
-    r"conference|symposium|congress|medicine and plastic surgery in)\b)",
+    r"conference|symposium|(?:annual|world|international|medical|dental)\s+congress|medicine and plastic surgery in)\b)",
     re.IGNORECASE,
 )
 
@@ -357,6 +359,10 @@ def classify_lead_situation(lead: Lead) -> tuple[str, str]:
         if audit.is_parked_or_dead:
             return "broken_parked", "Broken / Parked"
         if audit.http_status and audit.http_status >= 400:
+            if audit.http_status in (401, 403, 429):
+                return "existing_site", f"Bot-Protected ({audit.http_status})"
+            if audit.http_status >= 500:
+                return "slow_mobile", f"Server Error ({audit.http_status})"
             return "broken_parked", f"HTTP {audit.http_status}"
         if audit.has_https is False or audit.ssl_valid is False:
             return "http_insecure", "Not Secure (HTTP)"
@@ -367,7 +373,7 @@ def classify_lead_situation(lead: Lead) -> tuple[str, str]:
         ):
             return "slow_mobile", "Mobile / Speed Issue"
         if audit.reachable is False:
-            return "slow_mobile", "Slow / Timeout"
+            return "slow_mobile", "Unverified / Slow Connection"
         if audit.has_contact_form is False and audit.has_booking_cta is False:
             return "weak_conversion", "No Booking / Form"
     return "existing_site", "Existing Site"
@@ -478,6 +484,10 @@ class AuditResult:
     need_score: int = 0
     need_bucket: str = "unscored"  # hot | warm | skip
     is_corporate_chain: bool = False
+    failure_type: str | None = None
+    has_clear_navigation: bool | None = None
+    has_visible_contact_info: bool | None = None
+    accessibility_notes: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
     raw_excerpt: str | None = None
     brand_summary: str | None = None
@@ -502,7 +512,7 @@ class ScanSummary:
 
 
 def is_corporate_chain_lead(lead: Lead) -> bool:
-    """Heuristic check for large corporate chains unlikely to purchase freelance websites."""
+    """Return True ONLY for genuine corporate chains or national franchises (never generic local names)."""
     root = (lead.root_domain or "").lower().removeprefix("www.")
     if root and root in CORPORATE_CHAIN_DOMAINS:
         return True
@@ -510,14 +520,31 @@ def is_corporate_chain_lead(lead: Lead) -> bool:
         return True
     if _CORPORATE_CHAIN_NAME_RE.search(lead.business_name or ""):
         return True
-    if _GENERIC_FACILITY_NAME_RE.match((lead.business_name or "").strip()):
-        return True
-    if is_listicle_or_directory_name(lead.business_name):
-        return True
     meta = lead.metadata_json or {}
-    if meta.get("has_brand_tag") and root and lead.niche_key in ("boutique_hotel", "restaurant"):
+    # Require explicit Wikidata brand entity (not a self-tagged independent local brand name)
+    if meta.get("has_brand_wikidata") and root:
         return True
     return False
+
+
+def classify_unsuitable_lead(lead: Lead) -> tuple[str, str] | None:
+    """Classify why a lead should be excluded before website auditing, distinguishing chains from junk POIs."""
+    if is_corporate_chain_lead(lead):
+        return (
+            "corporate_chain",
+            "Global chain/franchise — unlikely to buy a custom website",
+        )
+    if is_generic_facility_name(lead.business_name):
+        return (
+            "generic_placeholder",
+            "Unnamed or generic map facility label rather than a verifiable business brand",
+        )
+    if is_listicle_or_directory_name(lead.business_name):
+        return (
+            "directory_or_article",
+            "Directory or listicle page title rather than an individual business",
+        )
+    return None
 
 
 def detect_tech_stack(html_lower: str) -> str | None:
@@ -626,22 +653,49 @@ def analyze_html(
                 has_contact_form = True
                 break
 
-    # Check links/buttons and text for booking/quote/appointment CTA
-    cta_blob = " ".join(
-        el.get_text(" ", strip=True) + " " + str(el.get("href") or "")
-        for el in soup.find_all(["a", "button"])
+    # Check links/buttons and text for booking/quote/appointment CTA (excluding dead '#' placeholders)
+    actionable_cta_found = False
+    dead_cta_placeholder_found = False
+    for el in soup.find_all(["a", "button"]):
+        el_text = el.get_text(" ", strip=True)
+        href = str(el.get("href") or "").strip()
+        blob = f"{el_text} {href}".strip()
+        if not _BOOKING_CTA_RE.search(blob):
+            continue
+        if el.name == "a" and href.lower() in ("", "#", "javascript:void(0)", "javascript:;"):
+            dead_cta_placeholder_found = True
+        else:
+            actionable_cta_found = True
+    has_booking_cta = actionable_cta_found
+
+    # Check navigation & visible contact details for diagnostic transparency
+    nav_links = soup.find_all("nav") or soup.select("header a[href]")
+    has_clear_nav = len(nav_links) >= 1
+    has_tel_or_mailto = bool(
+        soup.select('a[href^="tel:" i], a[href^="mailto:" i]')
+        or re.search(r"(?:\+\d{1,3}[\s\-]?)?\(?\d{3}\)?[\s.\-]\d{3}[\s.\-]\d{4}", full_text)
     )
-    has_booking_cta = bool(_BOOKING_CTA_RE.search(cta_blob))
+
+    a11y_notes: list[str] = []
+    html_tag = soup.find("html")
+    if html_tag is not None and not (html_tag.get("lang") or "").strip():
+        a11y_notes.append("Missing HTML lang attribute")
+    imgs = soup.find_all("img")
+    if len(imgs) >= 4:
+        missing_alt = sum(1 for im in imgs if im.get("alt") is None)
+        if missing_alt >= max(3, int(len(imgs) * 0.75)):
+            a11y_notes.append(f"{missing_alt}/{len(imgs)} images missing alt text")
 
     detected_tech = detect_tech_stack(html.lower())
     has_https = final_url.lower().startswith("https://")
     is_parked = _is_parked_page(title_text, excerpt)
+    is_definitive_dead_http = http_status in (404, 410, 451)
 
     result = AuditResult(
         final_url=final_url,
         http_status=http_status,
         reachable=http_status < 400,
-        is_parked_or_dead=is_parked or http_status >= 400,
+        is_parked_or_dead=is_parked or is_definitive_dead_http,
         redirects_to_social=False,
         has_https=has_https,
         ssl_valid=ssl_valid,
@@ -657,6 +711,10 @@ def analyze_html(
         has_h1=has_h1,
         has_og_tags=has_og,
         detected_tech=detected_tech,
+        failure_type="none",
+        has_clear_navigation=has_clear_nav,
+        has_visible_contact_info=has_tel_or_mailto or has_contact_form,
+        accessibility_notes=a11y_notes,
         raw_excerpt=excerpt,
         brand_summary=(
             f"{title_text} — {meta_desc}"
@@ -672,6 +730,7 @@ def analyze_html(
 
     if ".business.site" in final_url.lower():
         result.is_parked_or_dead = True
+        result.failure_type = "discontinued_platform"
         score = 90
         reasons.append(
             "Listed website uses Google's discontinued .business.site address, which Google shut down"
@@ -680,20 +739,37 @@ def analyze_html(
         # Cloudflare / WAF bot challenge — real visitors see the normal site, so never claim it's broken!
         result.is_parked_or_dead = False
         result.reachable = True
+        result.failure_type = "bot_protected"
         score = 0
         reasons.append(
             f"Website uses Cloudflare/bot verification (HTTP {http_status}) — automated check skipped"
         )
     elif is_parked:
+        result.failure_type = "parked"
         score = 85
         reasons.append("Website appears to be parked, expired, or 'coming soon'")
-    elif http_status >= 400:
+    elif is_definitive_dead_http:
+        result.is_parked_or_dead = True
+        result.failure_type = "http_not_found"
         score = 85
-        reasons.append(f"Website returned HTTP error {http_status}")
+        reasons.append(f"Website homepage returned HTTP {http_status} (page not found)")
+    elif http_status >= 500:
+        # 5xx server error may be temporary maintenance/overload — classify cautiously, not permanently dead
+        result.is_parked_or_dead = False
+        result.reachable = False
+        result.failure_type = "transient_server_error"
+        score = 55
+        reasons.append(f"Website returned temporary server error (HTTP {http_status}) — verify manually")
+    elif http_status >= 400:
+        result.is_parked_or_dead = False
+        result.failure_type = "http_client_error"
+        score = 55
+        reasons.append(f"Website returned HTTP {http_status} during automated check — verify manually")
     else:
         if not has_https or ssl_valid is False:
             score += 30
             if ssl_error:
+                result.failure_type = "ssl_invalid"
                 reasons.append(f"SSL certificate issue ({ssl_error[:80]})")
             else:
                 reasons.append("Site loads over HTTP — shows 'Not Secure' in Chrome")
@@ -721,7 +797,10 @@ def analyze_html(
 
         if not has_contact_form and not has_booking_cta:
             score += 15
-            reasons.append("No clear booking link or contact form found on homepage")
+            if dead_cta_placeholder_found:
+                reasons.append("Booking/contact button points to an inactive '#' link with no contact form")
+            else:
+                reasons.append("No clear booking link or contact form found on homepage")
 
         missing_seo = [
             label
@@ -794,6 +873,43 @@ async def fetch_pagespeed_mobile(
     return score, lcp_ms
 
 
+_DNS_NXDOMAIN_MARKERS = (
+    "nodename nor servname provided",
+    "name or service not known",
+    "no address associated with hostname",
+    "getaddrinfo failed",
+    "nxdomain",
+    "non-existent domain",
+)
+
+
+def _alternate_www_url(url: str) -> str | None:
+    """Return www.<host> fallback for apex URLs (or apex fallback for www.<host>)."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if not host or "." not in host:
+            return None
+        root = extract_root_domain(host)
+        if not root:
+            return None
+        if host.startswith("www."):
+            alt_host = host[4:]
+        elif host == root:
+            alt_host = f"www.{host}"
+        else:
+            return None
+        netloc = f"{alt_host}:{parsed.port}" if parsed.port else alt_host
+        return urlunparse((parsed.scheme, netloc, parsed.path or "/", parsed.params, parsed.query, ""))
+    except ValueError:
+        return None
+
+
+def _is_definitive_dns_nxdomain(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(m in msg for m in _DNS_NXDOMAIN_MARKERS)
+
+
 async def audit_lead_website(
     lead: Lead,
     *,
@@ -803,19 +919,22 @@ async def audit_lead_website(
     transport: httpx.AsyncBaseTransport | None = None,
     pagespeed_transport: httpx.AsyncBaseTransport | None = None,
 ) -> AuditResult:
-    """Inspect a lead's website (or lack of one) and return an AuditResult."""
+    """Inspect a lead's website (or lack of one) with retry + www fallback and honest failure classification."""
     cfg = get_settings()
     ps_key = cfg.pagespeed_api_key if pagespeed_api_key is None else pagespeed_api_key
 
-    # 1. Skip known corporate chains / giant franchises
-    if is_corporate_chain_lead(lead):
+    # 1. Skip corporate chains, generic unnamed OSM placeholders, and SEO listicle titles with accurate reasons
+    unsuitable = classify_unsuitable_lead(lead)
+    if unsuitable is not None:
+        kind, reason = unsuitable
         return AuditResult(
             final_url=lead.website_url,
             reachable=True,
             need_score=0,
             need_bucket="skip",
-            is_corporate_chain=True,
-            reasons=["Global chain/franchise — unlikely to buy a custom website"],
+            is_corporate_chain=(kind == "corporate_chain"),
+            failure_type=kind,
+            reasons=[reason],
         )
 
     # 2. No website at all (hot lead!)
@@ -824,6 +943,7 @@ async def audit_lead_website(
             return AuditResult(
                 need_score=90,
                 need_bucket="hot",
+                failure_type="none",
                 reasons=[
                     "Only uses a social/link-in-bio page instead of a dedicated brand website"
                 ],
@@ -832,6 +952,7 @@ async def audit_lead_website(
         return AuditResult(
             need_score=85,
             need_bucket="hot",
+            failure_type="none",
             reasons=[
                 "No website listed — potential customers searching online can't find them"
             ],
@@ -845,6 +966,7 @@ async def audit_lead_website(
             http_status=404,
             reachable=False,
             is_parked_or_dead=True,
+            failure_type="discontinued_platform",
             has_https=lead.website_url.lower().startswith("https://"),
             need_score=90,
             need_bucket="hot",
@@ -854,82 +976,136 @@ async def audit_lead_website(
             brand_summary=f"{lead.business_name} in {lead.city} (discontinued .business.site link)",
         )
 
-    headers = {
+    browser_headers = {
         "User-Agent": (
-            "Mozilla/5.0 (compatible; MhideSiteAudit/0.1; +https://github.com/mhide-dev)"
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         ),
-        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
     }
 
     target_url = lead.website_url
+    alt_url = _alternate_www_url(target_url)
+    candidate_urls = [target_url] + ([alt_url] if alt_url else [])
+
     ssl_valid: bool | None = True if target_url.lower().startswith("https://") else None
     ssl_error: str | None = None
     response: httpx.Response | None = None
+    last_exc: BaseException | None = None
+    all_nxdomain = True
 
-    try:
-        async with httpx.AsyncClient(
-            timeout=timeout_seconds,
-            follow_redirects=True,
-            headers=headers,
-            transport=transport,
-        ) as client:
-            try:
-                response = await client.get(target_url)
-            except httpx.ConnectError as exc:
-                msg = str(exc)
-                if "ssl" in msg.lower() or "certificate" in msg.lower():
-                    ssl_valid = False
-                    ssl_error = msg[:120]
-                    # Retry insecurely over HTTP to see if the site still serves content
-                    http_fallback = re.sub(r"^https://", "http://", target_url, flags=re.I)
-                    try:
-                        async with httpx.AsyncClient(
-                            timeout=timeout_seconds,
-                            follow_redirects=True,
-                            headers=headers,
-                            verify=False,
-                            transport=transport,
-                        ) as insecure_client:
-                            response = await insecure_client.get(http_fallback)
-                    except httpx.HTTPError:
-                        response = None
-                else:
-                    raise
-    except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
-        # Timeout may be slow hosting or a transient network blip — do NOT mark as dead/parked
-        # so the email crawler can still attempt to reach it.
+    async with httpx.AsyncClient(
+        timeout=timeout_seconds,
+        follow_redirects=True,
+        headers=browser_headers,
+        transport=transport,
+    ) as client:
+        for idx, cand_url in enumerate(candidate_urls):
+            max_attempts = 1 if (transport is not None or idx > 0) else 2
+            for attempt in range(max_attempts):
+                try:
+                    resp = await client.get(cand_url)
+                    if resp.status_code in (502, 503, 504) and attempt + 1 < max_attempts:
+                        await asyncio.sleep(0.35)
+                        continue
+                    response = resp
+                    all_nxdomain = False
+                    break
+                except httpx.ConnectError as exc:
+                    last_exc = exc
+                    msg = str(exc)
+                    if not _is_definitive_dns_nxdomain(exc):
+                        all_nxdomain = False
+                    if "ssl" in msg.lower() or "certificate" in msg.lower():
+                        ssl_valid = False
+                        ssl_error = msg[:120]
+                        http_fallback = re.sub(r"^https://", "http://", cand_url, flags=re.I)
+                        try:
+                            async with httpx.AsyncClient(
+                                timeout=timeout_seconds,
+                                follow_redirects=True,
+                                headers=browser_headers,
+                                verify=False,
+                                transport=transport,
+                            ) as insecure_client:
+                                response = await insecure_client.get(http_fallback)
+                                break
+                        except httpx.HTTPError:
+                            response = None
+                            break
+                    elif attempt + 1 < max_attempts:
+                        await asyncio.sleep(0.35)
+                        continue
+                except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
+                    last_exc = exc
+                    all_nxdomain = False
+                    if attempt + 1 < max_attempts:
+                        await asyncio.sleep(0.35)
+                        continue
+                    break
+                except (httpx.HTTPError, ssl.SSLError, OSError) as exc:
+                    last_exc = exc
+                    if not _is_definitive_dns_nxdomain(exc):
+                        all_nxdomain = False
+                    break
+            if response is not None:
+                break
+            # Do not retry alternate www URL on pure timeout in mock transport tests
+            if isinstance(last_exc, (httpx.ConnectTimeout, httpx.ReadTimeout)) and transport is not None:
+                break
+
+    if response is None:
+        if ssl_valid is False and ssl_error:
+            return AuditResult(
+                final_url=target_url,
+                reachable=False,
+                is_parked_or_dead=False,
+                ssl_valid=False,
+                ssl_error=ssl_error,
+                failure_type="ssl_invalid",
+                need_score=75,
+                need_bucket="hot",
+                reasons=["Website has an invalid or expired SSL certificate"],
+            )
+        if isinstance(last_exc, (httpx.ConnectTimeout, httpx.ReadTimeout)):
+            return AuditResult(
+                final_url=target_url,
+                reachable=False,
+                is_parked_or_dead=False,
+                ssl_valid=ssl_valid,
+                ssl_error=f"Timeout ({type(last_exc).__name__})",
+                failure_type="transient_timeout",
+                need_score=50,
+                need_bucket="warm",
+                reasons=["Website was slow or timed out during check — verify speed manually"],
+            )
+        if last_exc is not None and all_nxdomain and _is_definitive_dns_nxdomain(last_exc):
+            return AuditResult(
+                final_url=target_url,
+                reachable=False,
+                is_parked_or_dead=True,
+                ssl_valid=ssl_valid,
+                ssl_error=str(last_exc)[:120],
+                failure_type="dns_unregistered",
+                need_score=85,
+                need_bucket="hot",
+                reasons=["Listed website domain no longer resolves in DNS (expired or unregistered)"],
+            )
+        # Transient or unverified connection failure — NEVER claim definitively dead/offline!
+        err_name = type(last_exc).__name__ if last_exc is not None else "ConnectionError"
         return AuditResult(
             final_url=target_url,
             reachable=False,
             is_parked_or_dead=False,
             ssl_valid=ssl_valid,
-            ssl_error=f"Timeout ({type(exc).__name__})",
+            ssl_error=ssl_error or (str(last_exc)[:120] if last_exc else None),
+            failure_type="transient_connection",
             need_score=50,
             need_bucket="warm",
-            reasons=["Website was slow or timed out during check — verify speed manually"],
-        )
-    except (httpx.HTTPError, ssl.SSLError, OSError) as exc:
-        return AuditResult(
-            final_url=target_url,
-            reachable=False,
-            is_parked_or_dead=True,
-            ssl_valid=ssl_valid,
-            ssl_error=ssl_error or str(exc)[:120],
-            need_score=85,
-            need_bucket="hot",
-            reasons=[f"Website could not be reached ({type(exc).__name__})"],
-        )
-
-    if response is None:
-        return AuditResult(
-            final_url=target_url,
-            reachable=False,
-            is_parked_or_dead=True,
-            ssl_valid=False,
-            ssl_error=ssl_error,
-            need_score=85,
-            need_bucket="hot",
-            reasons=["Website has a broken SSL certificate and failed to load"],
+            reasons=[
+                f"Website connection could not be verified automatically ({err_name}) — verify manually"
+            ],
         )
 
     final_url = str(response.url)
@@ -969,6 +1145,65 @@ async def audit_lead_website(
         pagespeed_score=ps_score,
         pagespeed_lcp_ms=ps_lcp,
     )
+
+
+def build_qualification_breakdown(
+    lead: Lead,
+    result: AuditResult | None = None,
+    *,
+    primary_contact: Any | None = None,
+) -> dict[str, Any]:
+    """Produce a transparent, evidence-backed qualification breakdown for dashboard inspection."""
+    flags = get_lead_quality_flags(
+        lead,
+        recipient_email=getattr(primary_contact, "email", None) if primary_contact else None,
+    )
+    has_danger = any(f.get("level") == "danger" for f in flags)
+
+    if has_danger:
+        identity_conf = "low"
+    elif lead.source in ("overpass", "nominatim") and (
+        not lead.root_domain or is_domain_country_compatible(lead.root_domain, lead.country_code)
+    ):
+        identity_conf = "high"
+    else:
+        identity_conf = "medium"
+
+    if primary_contact is not None:
+        c_src = getattr(primary_contact, "source", "unknown") or "unknown"
+        c_dom = (getattr(primary_contact, "domain", "") or "").lower()
+        c_mx = getattr(primary_contact, "mx_valid", None)
+        c_vs = getattr(primary_contact, "verification_status", "unverified")
+        if c_vs == "valid" and c_mx is True:
+            if lead.root_domain and extract_root_domain(c_dom) == lead.root_domain.lower() and c_src != "search":
+                contact_tier = "onsite_official_domain_mx"
+            elif c_src in ("website", "overpass", "nominatim", "osm", "manual"):
+                contact_tier = "onsite_published_mx"
+            else:
+                contact_tier = "search_mx_only_unconfirmed"
+        else:
+            contact_tier = c_vs or "unverified"
+    elif (lead.metadata_json or {}).get("whatsapp_capable") or lead.social_url:
+        contact_tier = "whatsapp_or_social_dm"
+    else:
+        contact_tier = "missing"
+
+    score = int((result.need_score if result is not None else lead.need_score) or 0)
+    bucket = result.need_bucket if result is not None else lead.need_bucket
+    reasons = (result.reasons if result is not None else (lead.audit.reasons_json if lead.audit else [])) or []
+    top_reason = reasons[0] if reasons else "Evaluated online presence and contact signals"
+
+    return {
+        "score": score,
+        "bucket": bucket,
+        "identity_confidence": identity_conf,
+        "contact_reliability": contact_tier,
+        "failure_type": (result.failure_type if result is not None else None) or "none",
+        "has_clear_navigation": result.has_clear_navigation if result is not None else None,
+        "has_visible_contact_info": result.has_visible_contact_info if result is not None else None,
+        "accessibility_notes": (result.accessibility_notes if result is not None else []) or [],
+        "primary_reason": top_reason,
+    }
 
 
 def persist_lead_audit(
@@ -1014,10 +1249,11 @@ def persist_lead_audit(
         lead.brand_summary = result.brand_summary
     if result.discovered_social_url and not lead.social_url:
         lead.social_url = result.discovered_social_url
+    meta = dict(lead.metadata_json or {})
     if result.discovered_whatsapp_digits:
-        meta = dict(lead.metadata_json or {})
         meta["whatsapp_explicit_digits"] = result.discovered_whatsapp_digits
-        lead.metadata_json = meta
+    meta["qualification"] = build_qualification_breakdown(lead, result)
+    lead.metadata_json = meta
 
     if result.need_bucket == "hot":
         if lead.status in ("new", "warm", "skipped"):

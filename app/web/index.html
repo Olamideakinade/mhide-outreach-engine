@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261223c" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -229,6 +229,7 @@
               <div class="topbar-sub">Target high-ticket international cities &amp; niches — zero Apollo, zero CSV uploads.</div>
             </div>
             <div class="topbar-actions">
+              <button class="btn btn-sm" id="btn-clear-all-unapproved-campaigns" title="Remove all unapproved searches/drafts across campaigns while keeping every approved &amp; sent sequence intact">🧹 Clear All Unapproved Searches</button>
               <button class="btn" id="btn-refresh-campaigns">Refresh</button>
             </div>
           </div>
@@ -292,20 +293,37 @@
           </div>
 
           <div class="card">
-            <h2>Active Campaigns</h2>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h2 style="margin:0;">Active Campaigns</h2>
+                <div class="muted" style="font-size:12px;margin-top:2px;">Select campaigns to clear unapproved leads or delete unused searches — <strong>approved, active &amp; sent outreach stays 100% protected</strong>.</div>
+              </div>
+            </div>
+            <div class="bulk-bar" id="campaign-bulk-bar" style="margin-bottom:12px;">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:600;">
+                <input type="checkbox" class="checkbox" id="camp-select-all" />
+                <span>Select All</span>
+              </label>
+              <span class="badge info" id="camp-selected-count">0 selected</span>
+              <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm" id="btn-camp-clear-selected" type="button" disabled title="Clear unapproved leads/drafts in selected campaigns so you can re-search fresh">🧹 Clear Unapproved in Selected</button>
+                <button class="btn btn-danger btn-sm" id="btn-camp-delete-selected" type="button" disabled title="Delete selected unapproved campaigns (preserves any campaign with approved/sent outreach)">🗑 Delete Selected (Keep Approved)</button>
+              </div>
+            </div>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
+                    <th style="width:36px;"></th>
                     <th>Campaign</th>
                     <th>Market &amp; TZ</th>
-                    <th>Leads</th>
+                    <th>Leads &amp; Protection</th>
                     <th>Cap / Mode</th>
                     <th>Pipeline Actions</th>
                   </tr>
                 </thead>
                 <tbody id="campaigns-body">
-                  <tr><td colspan="5" class="empty">No campaigns yet.</td></tr>
+                  <tr><td colspan="6" class="empty">No campaigns yet.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -335,6 +353,7 @@
               <button data-preset="has_email">Has Email</button>
               <button data-preset="whatsapp">💬 WhatsApp Verified</button>
               <button data-preset="call_dm">📸 WhatsApp / IG DM</button>
+              <button data-preset="skipped">Skipped / Rejected</button>
               <button data-preset="replied">Replied</button>
               <button data-preset="won">Won Deals</button>
             </div>
@@ -368,20 +387,33 @@
               </select>
             </div>
 
+            <div class="bulk-bar" id="lead-bulk-bar" style="margin-bottom:12px;">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:600;">
+                <input type="checkbox" class="checkbox" id="lead-select-all" />
+                <span>Select All Unapproved</span>
+              </label>
+              <span class="badge info" id="lead-selected-count">0 selected</span>
+              <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-sm" id="btn-lead-clear-selected" type="button" disabled title="Remove selected unapproved leads WITHOUT blocking them so fresh searches can re-fetch cleanly">🧹 Clear Selected (Allow Re-Search)</button>
+                <button class="btn btn-danger btn-sm" id="btn-lead-delete-selected" type="button" disabled title="Delete selected unapproved leads permanently so they never appear again">🗑 Delete &amp; Block Selected</button>
+              </div>
+            </div>
+
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
+                    <th style="width:36px;"></th>
                     <th>Business</th>
                     <th>City</th>
                     <th>Score &amp; Situation</th>
                     <th>Website</th>
-                    <th>Primary Email</th>
+                    <th>Primary Email &amp; Verification</th>
                     <th>Status</th>
                   </tr>
                 </thead>
                 <tbody id="leads-body">
-                  <tr><td colspan="6" class="empty">No leads found yet.</td></tr>
+                  <tr><td colspan="7" class="empty">No leads found yet.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -768,6 +800,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261223b"></script>
+  <script src="/static/app.js?v=20261223c"></script>
 </body>
 </html>

@@ -143,7 +143,9 @@ async def discover_verified_website(
     # 2. Search API official website lookup
     active_search = search_adapter or SearchAPIAdapter()
     if active_search.is_configured:
-        site, root = await active_search.find_business_website(business_name, city)
+        site, root = await active_search.find_business_website(
+            business_name, city, country_code=country_code
+        )
         if (
             site
             and root
@@ -186,14 +188,28 @@ def _is_chain_domain(root_domain: str | None) -> bool:
     )
 
 
+_GENERIC_NICHE_CITY_TOKENS: set[str] = {
+    "dental", "dentist", "dentistry", "orthodontics", "medical", "health", "care",
+    "family", "cosmetic", "spa", "medspa", "beauty", "salon", "hair", "nails", "nail",
+    "barber", "fitness", "gym", "pilates", "yoga", "roofing", "roofer", "plumbing",
+    "plumber", "hvac", "heating", "accounting", "accountant", "tax", "law", "legal",
+    "attorney", "hotel", "boutique", "restaurant", "cafe", "interior", "design",
+    "architects", "austin", "texas", "london", "dubai", "toronto", "miami", "sydney",
+    "melbourne", "brisbane", "amsterdam", "berlin", "paris", "new", "york", "chicago",
+    "dallas", "houston", "seattle", "boston", "atlanta", "denver", "phoenix",
+}
+
+
 def _name_tokens(name: str) -> set[str]:
     norm = normalize_business_name(name)
     stop = {"the", "and", "of", "in", "at", "for", "inc", "llc", "ltd", "pc", "clinic", "studio", "center", "centre", "group"}
     return {t for t in norm.split() if len(t) >= 3 and t not in stop}
 
 
-def _names_match_strongly(target_name: str, candidate_name: str) -> bool:
-    """Require strong token overlap so we never attach the wrong company's domain."""
+def _names_match_strongly(
+    target_name: str, candidate_name: str, candidate_domain: str = ""
+) -> bool:
+    """Require distinctive brand token overlap so generic niche/city words never cross-attach competitors."""
     t_norm = normalize_business_name(target_name)
     c_norm = normalize_business_name(candidate_name)
     if not t_norm or not c_norm:
@@ -204,7 +220,23 @@ def _names_match_strongly(target_name: str, candidate_name: str) -> bool:
     c_toks = _name_tokens(candidate_name)
     if not t_toks or not c_toks:
         return False
-    overlap = len(t_toks & c_toks)
+    overlap_toks = t_toks & c_toks
+    overlap = len(overlap_toks)
+    distinct_target = t_toks - _GENERIC_NICHE_CITY_TOKENS
+    distinct_overlap = overlap_toks - _GENERIC_NICHE_CITY_TOKENS
+    if distinct_target:
+        if not distinct_overlap:
+            return False
+    else:
+        # Purely generic/city name (e.g. "Austin Family Dental"): require ALL target tokens to match!
+        if not t_toks.issubset(c_toks):
+            return False
+    if candidate_domain:
+        dom_label = re.sub(r"[^a-z0-9]", "", candidate_domain.split(".", 1)[0].lower())
+        if distinct_overlap and not any(tok in dom_label for tok in distinct_overlap if len(tok) >= 4):
+            # Require either domain label confirmation or ALL target tokens present in candidate name
+            if not t_toks.issubset(c_toks):
+                return False
     return overlap >= 2 or (len(t_toks) == 1 and overlap == 1 and len(next(iter(t_toks))) >= 6)
 
 
@@ -236,7 +268,7 @@ async def lookup_domain_clearbit(
                 cand_domain = str(item.get("domain") or "").strip().lower()
                 if not cand_domain or "." not in cand_domain:
                     continue
-                if _names_match_strongly(clean_query, cand_name):
+                if _names_match_strongly(clean_query, cand_name, cand_domain):
                     site, root, _social = split_website_and_social(f"https://{cand_domain}")
                     if not site or not root:
                         continue
@@ -273,7 +305,7 @@ async def enrich_missing_contact_channels(
     active_search = search_adapter or SearchAPIAdapter()
     if active_search.is_configured:
         found_emails, found_site = await active_search.find_public_emails_for_business(
-            business_name, city
+            business_name, city, country_code=country_code
         )
         for em in found_emails:
             dom = em.rsplit("@", 1)[-1].lower() if "@" in em else ""

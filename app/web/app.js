@@ -6,6 +6,9 @@ const state = {
   view: "overview",
   presets: { cities: [], niches: [] },
   campaigns: [],
+  selectedCampaignIds: new Set(),
+  visibleLeads: [],
+  selectedLeadIds: new Set(),
   drafts: [],
   draftActiveStep: {},
   selectedDraftIds: new Set(),
@@ -262,6 +265,7 @@ function openLeadsPreset(preset) {
   state.leadOpenedOnly = preset === "opened";
   if (preset === "hot") document.getElementById("filter-lead-bucket").value = "hot";
   if (preset === "warm") document.getElementById("filter-lead-bucket").value = "warm";
+  if (preset === "skipped") document.getElementById("filter-lead-bucket").value = "skip";
   if (preset === "has_email") document.getElementById("filter-lead-email").value = "true";
   if (preset === "call_dm") document.getElementById("filter-lead-email").value = "false";
   if (preset === "sent") document.getElementById("filter-lead-status").value = "sent";
@@ -641,7 +645,7 @@ async function loadOverview() {
     }
 
     const cards = [
-      ["Leads Found", f.found, `${f.campaigns} campaign(s)`, "openLeadsPreset('all')"],
+      ["Leads Found", f.found, `${f.campaigns} campaign(s)${f.skipped ? ` · ${f.skipped} skipped` : ""}`, "openLeadsPreset('all')"],
       ["Hot Opportunities", f.hot, `${f.warm} warm leads`, "openLeadsPreset('hot')"],
       ["Verified Emails", f.verified_emails, `${f.call_dm_only} WhatsApp/IG DM`, "openLeadsPreset('has_email')"],
       ["Drafts Waiting", f.drafts_waiting, `${f.approved_active} approved/active`, "openDraftsState('draft')"],
@@ -769,9 +773,41 @@ async function loadOverview() {
   }
 }
 
+function updateCampaignBulkUI() {
+  const count = state.selectedCampaignIds.size;
+  const cntEl = document.getElementById("camp-selected-count");
+  const clearBtn = document.getElementById("btn-camp-clear-selected");
+  const delBtn = document.getElementById("btn-camp-delete-selected");
+  const selAll = document.getElementById("camp-select-all");
+  if (cntEl) cntEl.textContent = `${count} selected`;
+  if (clearBtn) clearBtn.disabled = count === 0;
+  if (delBtn) delBtn.disabled = count === 0;
+  if (selAll) {
+    selAll.checked =
+      state.campaigns.length > 0 &&
+      state.campaigns.every((c) => state.selectedCampaignIds.has(c.id));
+    selAll.indeterminate =
+      count > 0 &&
+      state.campaigns.some((c) => state.selectedCampaignIds.has(c.id)) &&
+      !selAll.checked;
+  }
+}
+
+function toggleCampaignSelect(campaignId, checked) {
+  if (checked) state.selectedCampaignIds.add(campaignId);
+  else state.selectedCampaignIds.delete(campaignId);
+  const row = document.getElementById(`camp-row-${campaignId}`);
+  if (row) row.classList.toggle("row-selected", checked);
+  updateCampaignBulkUI();
+}
+
 async function loadCampaigns() {
   try {
     state.campaigns = await api("/campaigns");
+    const validIds = new Set(state.campaigns.map((c) => c.id));
+    for (const id of Array.from(state.selectedCampaignIds)) {
+      if (!validIds.has(id)) state.selectedCampaignIds.delete(id);
+    }
     document.getElementById("nav-campaigns-count").textContent = state.campaigns.length;
     const filterSel = document.getElementById("filter-lead-campaign");
     const prev = filterSel.value;
@@ -782,15 +818,31 @@ async function loadCampaigns() {
 
     const body = document.getElementById("campaigns-body");
     if (!state.campaigns.length) {
-      body.innerHTML = `<tr><td colspan="5" class="empty">No campaigns yet. Use the form above to target your first international city &amp; niche.</td></tr>`;
+      body.innerHTML = `<tr><td colspan="6" class="empty">No campaigns yet. Use the form above to target your first international city &amp; niche.</td></tr>`;
+      updateCampaignBulkUI();
       return;
     }
     body.innerHTML = state.campaigns
-      .map(
-        (c) => `<tr>
-          <td><strong>${esc(c.name)}</strong><div class="muted" style="font-size:11.5px;">Last scan: ${c.last_scan_at ? esc(c.last_scan_at.replace("T", " ").slice(0, 16)) : "never"}</div></td>
+      .map((c) => {
+        const isSel = state.selectedCampaignIds.has(c.id);
+        const prot = Number(c.protected_count || 0);
+        const unapp = Number(c.unapproved_count ?? Math.max(0, (c.lead_count || 0) - prot));
+        return `<tr id="camp-row-${c.id}" class="${isSel ? "row-selected" : ""}">
+          <td>
+            <input type="checkbox" class="checkbox" ${isSel ? "checked" : ""} onchange="toggleCampaignSelect(${c.id}, this.checked)" />
+          </td>
+          <td>
+            <strong>${esc(c.name)}</strong>
+            <div class="muted" style="font-size:11.5px;">Last scan: ${c.last_scan_at ? esc(c.last_scan_at.replace("T", " ").slice(0, 16)) : "ready for fresh scan"}</div>
+          </td>
           <td>${esc(c.city)}, ${esc(c.country_code)}<div class="muted mono">${esc(c.timezone)}</div></td>
-          <td><strong>${c.lead_count}</strong></td>
+          <td>
+            <div><strong>${c.lead_count}</strong> total</div>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+              ${prot > 0 ? `<span class="badge ok" title="Approved, active, replied or sent outreach — automatically protected">🔒 ${prot} protected</span>` : ""}
+              ${unapp > 0 ? `<span class="badge warn">${unapp} unapproved</span>` : ""}
+            </div>
+          </td>
           <td>${c.daily_cap}/day · <span class="badge ${c.review_mode ? "info" : "warn"}">${c.review_mode ? "Review" : "Auto"}</span></td>
           <td>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -800,12 +852,14 @@ async function loadCampaigns() {
               <button class="btn btn-sm" onclick="startStepJob(${c.id}, 'find-emails', 'Verifying emails')">Emails</button>
               <button class="btn btn-sm" onclick="startStepJob(${c.id}, 'enrich-reviews', 'Fetching Google reviews')">★ Reviews</button>
               <button class="btn btn-sm" onclick="startStepJob(${c.id}, 'generate-drafts', 'Generating drafts')">Drafts</button>
-              <button class="btn btn-danger btn-sm" onclick="deleteCampaign(${c.id}, '${esc(c.name)}')">Delete</button>
+              ${unapp > 0 ? `<button class="btn btn-sm" onclick="clearSingleCampaignUnapproved(${c.id}, '${esc(c.name)}', ${unapp})" title="Clear unapproved leads/drafts while keeping approved &amp; sent outreach">🧹 Clear (${unapp})</button>` : ""}
+              <button class="btn btn-danger btn-sm" onclick="deleteCampaign(${c.id}, '${esc(c.name)}', ${prot})">Delete</button>
             </div>
           </td>
-        </tr>`
-      )
+        </tr>`;
+      })
       .join("");
+    updateCampaignBulkUI();
   } catch (e) {
     toast(`Campaigns failed: ${e.message}`, "err");
   }
@@ -838,16 +892,84 @@ async function startStepJob(campaignId, step, label) {
   }
 }
 
-async function deleteCampaign(campaignId, name) {
-  if (!confirm(`Delete campaign "${name}" and all its leads?`)) return;
+async function clearSingleCampaignUnapproved(campaignId, name, unapprovedCount) {
+  if (!confirm(`Clear ${unapprovedCount} unapproved lead(s)/draft(s) from "${name}" so you can search fresh?\n\nAll approved, active, replied, and sent outreach sequences will stay 100% untouched.`)) return;
   try {
-    await api(`/campaigns/${campaignId}`, { method: "DELETE" });
+    const res = await api("/campaigns/bulk-action", {
+      method: "POST",
+      body: JSON.stringify({ action: "clear_unapproved", campaign_ids: [campaignId] }),
+    });
+    toast(
+      `Cleared ${res.unapproved_leads_cleared} unapproved lead(s) from "${name}" (${res.protected_leads_kept} approved/sent kept safe).`,
+      "ok"
+    );
+    loadCampaigns();
+    loadOverview();
+  } catch (e) {
+    toast(`Clear failed: ${e.message}`, "err");
+  }
+}
+
+async function deleteCampaign(campaignId, name, protectedCount = 0) {
+  if (protectedCount > 0) {
+    if (
+      !confirm(
+        `"${name}" has ${protectedCount} approved/sent outreach sequence(s).\n\nClick OK to safely clear ONLY its unapproved leads while keeping "${name}" and its ${protectedCount} approved/sent sequence(s) running!`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await api(`/campaigns/${campaignId}?protect_approved=true`, { method: "DELETE" });
+      toast(
+        `Cleared ${res.unapproved_leads_cleared} unapproved lead(s) — kept ${res.protected_leads_kept} approved/sent sequence(s) safe!`,
+        "ok"
+      );
+      loadCampaigns();
+      loadOverview();
+    } catch (e) {
+      toast(`Safe delete failed: ${e.message}`, "err");
+    }
+    return;
+  }
+  if (!confirm(`Delete campaign "${name}" and its unapproved leads?`)) return;
+  try {
+    await api(`/campaigns/${campaignId}?protect_approved=true`, { method: "DELETE" });
+    state.selectedCampaignIds.delete(campaignId);
     toast(`Deleted ${name}.`, "info");
     loadCampaigns();
     loadOverview();
   } catch (e) {
     toast(`Delete failed: ${e.message}`, "err");
   }
+}
+
+function updateLeadBulkUI() {
+  const count = state.selectedLeadIds.size;
+  const cntEl = document.getElementById("lead-selected-count");
+  const clearBtn = document.getElementById("btn-lead-clear-selected");
+  const delBtn = document.getElementById("btn-lead-delete-selected");
+  const selAll = document.getElementById("lead-select-all");
+  if (cntEl) cntEl.textContent = `${count} selected`;
+  if (clearBtn) clearBtn.disabled = count === 0;
+  if (delBtn) delBtn.disabled = count === 0;
+  if (selAll) {
+    const selectable = (state.visibleLeads || []).filter((l) => !l.is_protected);
+    selAll.checked =
+      selectable.length > 0 && selectable.every((l) => state.selectedLeadIds.has(l.id));
+    selAll.indeterminate =
+      count > 0 &&
+      selectable.some((l) => state.selectedLeadIds.has(l.id)) &&
+      !selAll.checked;
+  }
+}
+
+function toggleLeadSelect(leadId, checked) {
+  if (checked) state.selectedLeadIds.add(leadId);
+  else state.selectedLeadIds.delete(leadId);
+  const row = document.getElementById(`lead-row-${leadId}`);
+  if (row) row.classList.toggle("row-selected", checked);
+  updateLeadBulkUI();
 }
 
 async function loadLeads() {
@@ -865,23 +987,36 @@ async function loadLeads() {
   if (hasEmail) params.set("has_email", hasEmail);
   if (state.leadWhatsappOnly) params.set("whatsapp_only", "true");
   if (state.leadOpenedOnly) params.set("opened_only", "true");
-  if (!status && !state.leadOpenedOnly) params.set("hide_contacted", "true");
+  if (!status && !state.leadOpenedOnly && bucket !== "skip") params.set("hide_contacted", "true");
 
   try {
     const leads = await api(`/leads?${params.toString()}`);
+    state.visibleLeads = leads;
+    const validIds = new Set(leads.map((l) => l.id));
+    for (const id of Array.from(state.selectedLeadIds)) {
+      if (!validIds.has(id)) state.selectedLeadIds.delete(id);
+    }
     const body = document.getElementById("leads-body");
     if (!leads.length) {
-      body.innerHTML = `<tr><td colspan="6" class="empty">No leads match your filters yet.</td></tr>`;
+      body.innerHTML = `<tr><td colspan="7" class="empty">No leads match your filters yet.</td></tr>`;
+      updateLeadBulkUI();
       return;
     }
     body.innerHTML = leads
       .map(
         (l) => {
+          const isSel = state.selectedLeadIds.has(l.id);
           const flagsHtml = (l.quality_flags || [])
             .filter((fl) => fl.level === "danger")
             .map((fl) => `<span class="badge danger" style="margin-top:3px;">⚠ ${esc(fl.label)}</span>`)
             .join(" ");
-          return `<tr id="lead-row-${l.id}" class="clickable ${l.real_email_sent ? "lead-sent" : ""}" onclick="openLeadDrawer(${l.id})">
+          const tierBadge = l.verification_label
+            ? `<div style="margin-top:3px;"><span class="badge ${l.verification_tier && l.verification_tier.startsWith("onsite") ? "ok" : (l.verification_tier === "risky" || l.verification_tier === "invalid" ? "danger" : "info")}" style="font-size:10px;">${esc(l.verification_label)}</span></div>`
+            : "";
+          return `<tr id="lead-row-${l.id}" class="clickable ${l.real_email_sent ? "lead-sent" : ""} ${isSel ? "row-selected" : ""}" onclick="openLeadDrawer(${l.id})">
+            <td onclick="event.stopPropagation()">
+              <input type="checkbox" class="checkbox" ${isSel ? "checked" : ""} ${l.is_protected ? 'disabled title="Protected: approved, active, or sent sequence"' : ""} onchange="toggleLeadSelect(${l.id}, this.checked)" />
+            </td>
             <td><strong>${esc(l.business_name)}</strong><div class="muted" style="font-size:11.5px;">${esc(l.niche_key.replaceAll("_", " "))}</div>${flagsHtml ? `<div>${flagsHtml}</div>` : ""}</td>
             <td>${esc(l.city)}, ${esc(l.country_code)}</td>
             <td>
@@ -890,9 +1025,10 @@ async function loadLeads() {
               ${l.situation_label ? `<div style="margin-top:4px;"><span class="badge sit-${esc(l.situation_code || "existing_site")}">${esc(l.situation_label)}</span></div>` : ""}
             </td>
             <td class="mono">${l.website_url ? esc(l.root_domain || l.website_url) : (l.social_url ? "Social only" : "None")}</td>
-            <td class="mono">${l.primary_email ? `${esc(l.primary_email)} <span class="badge ${esc(l.verification_status || "")}">${esc(l.verification_status || "")}</span>` : (l.whatsapp_capable ? `<span class="badge ok">💬 WhatsApp</span>` : (l.social_url ? `<span class="badge info">📸 IG / Social</span>` : `<span class="badge warn">⌕ Lookup</span>`))}</td>
+            <td class="mono">${l.primary_email ? `<div>${esc(l.primary_email)} <span class="badge ${esc(l.verification_status || "")}">${esc(l.verification_status || "")}</span></div>${tierBadge}` : (l.whatsapp_capable ? `<span class="badge ok">💬 WhatsApp</span>` : (l.social_url ? `<span class="badge info">📸 IG / Social</span>` : `<span class="badge warn">⌕ Lookup</span>`))}</td>
             <td>
               <span class="badge ${esc(l.status)}">${esc(l.status)}</span>
+              ${l.is_protected ? `<div style="margin-top:4px;"><span class="badge ok">🔒 Protected</span></div>` : ""}
               ${l.real_email_sent ? `<div style="margin-top:4px;"><span class="badge verify-sent">✉ EMAIL SENT — VERIFY</span></div>` : ""}
               ${l.email_opens > 0 ? `<div style="margin-top:4px;"><span class="badge ok">📖 Opened ${l.email_opens}×${l.last_open_client ? ` · ${esc(l.last_open_client)}` : ""}</span></div>` : ""}
             </td>
@@ -900,6 +1036,7 @@ async function loadLeads() {
         }
       )
       .join("");
+    updateLeadBulkUI();
   } catch (e) {
     toast(`Leads load failed: ${e.message}`, "err");
   }
@@ -924,16 +1061,19 @@ async function openLeadDrawer(leadId) {
     const contactsHtml = d.contacts.length
       ? d.contacts
           .map(
-            (c) => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
+            (c) => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div>
                 <div class="mono">${esc(c.email)} ${c.is_primary ? '<span class="badge ok">Primary</span>' : ""}</div>
-                <div class="muted" style="font-size:11.5px;">Source: ${esc(c.source)} · Type: ${esc(c.contact_type)} · Rank: ${c.rank_score} · MX: ${esc(String(c.mx_valid))}</div>
+                <div class="muted" style="font-size:11.5px;">Source: ${esc(c.source)} · Type: ${esc(c.contact_type)} · Rank: ${c.rank_score} · Domain MX: ${esc(String(c.mx_valid))}</div>
+                ${c.verification_label ? `<div style="margin-top:3px;"><span class="badge ${c.safe_for_auto_send ? "ok" : "warn"}" style="font-size:10.5px;">${esc(c.verification_label)}</span></div>` : ""}
+                ${c.verification_note ? `<div class="muted" style="font-size:11px;margin-top:2px;">${esc(c.verification_note)}</div>` : ""}
               </div>
               <span class="badge ${esc(c.verification_status)}">${esc(c.verification_status)}</span>
             </div>`
           )
           .join("")
       : `<p class="muted">No email found yet — add one below or use the Call / IG DM script.</p>`;
+    const qual = d.qualification || {};
 
     content.innerHTML = `
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
@@ -959,9 +1099,14 @@ async function openLeadDrawer(leadId) {
       </div>
 
       <div class="card" style="padding:14px;">
-        <div class="muted" style="font-size:11px;">WEBSITE AUDIT FINDINGS</div>
+        <div class="muted" style="font-size:11px;">WEBSITE AUDIT &amp; QUALIFICATION BREAKDOWN</div>
         ${reasons}
-        ${a ? `<div class="muted" style="margin-top:10px;font-size:12px;">
+        <div class="muted" style="margin-top:8px;font-size:12px;">
+          Identity Confidence: <strong>${esc((qual.identity_confidence || "medium").toUpperCase())}</strong> ·
+          Contact Tier: <strong>${esc((qual.contact_reliability || "—").replaceAll("_", " "))}</strong>
+          ${qual.failure_type && qual.failure_type !== "none" ? ` · Classification: <strong>${esc(qual.failure_type.replaceAll("_", " "))}</strong>` : ""}
+        </div>
+        ${a ? `<div class="muted" style="margin-top:6px;font-size:12px;">
           HTTP: ${esc(a.http_status ?? "—")} · HTTPS: ${esc(String(a.has_https))} · Viewport: ${esc(String(a.has_mobile_viewport ?? "—"))} · PageSpeed: ${esc(a.mobile_pagespeed_score ?? "—")} · Tech: ${esc(a.detected_tech ?? "—")} · Copyright: ${esc(a.copyright_year ?? "—")}
         </div>` : ""}
       </div>
@@ -1693,6 +1838,7 @@ document.querySelectorAll("#lead-quick-pills button").forEach((btn) => {
     state.leadOpenedOnly = p === "opened";
     if (p === "hot") document.getElementById("filter-lead-bucket").value = "hot";
     if (p === "warm") document.getElementById("filter-lead-bucket").value = "warm";
+    if (p === "skipped") document.getElementById("filter-lead-bucket").value = "skip";
     if (p === "has_email") document.getElementById("filter-lead-email").value = "true";
     if (p === "call_dm") document.getElementById("filter-lead-email").value = "false";
     if (p === "sent") document.getElementById("filter-lead-status").value = "sent";
@@ -1769,6 +1915,155 @@ if (btnClearNiches) {
 
 document.getElementById("btn-refresh-campaigns").addEventListener("click", loadCampaigns);
 document.getElementById("btn-refresh-leads").addEventListener("click", loadLeads);
+
+// Campaign Bulk Selection & Clear-Unapproved Controls
+const campSelectAllEl = document.getElementById("camp-select-all");
+if (campSelectAllEl) {
+  campSelectAllEl.addEventListener("change", (e) => {
+    for (const c of state.campaigns) {
+      if (e.target.checked) state.selectedCampaignIds.add(c.id);
+      else state.selectedCampaignIds.delete(c.id);
+    }
+    loadCampaigns();
+  });
+}
+const btnCampClearSel = document.getElementById("btn-camp-clear-selected");
+if (btnCampClearSel) {
+  btnCampClearSel.addEventListener("click", async () => {
+    const ids = Array.from(state.selectedCampaignIds);
+    if (!ids.length) return;
+    if (!confirm(`Clear all UNAPPROVED leads & drafts in ${ids.length} selected campaign(s) so you can search fresh?\n\nEvery approved, active, replied, and sent outreach sequence will remain 100% protected.`)) return;
+    try {
+      const res = await api("/campaigns/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({ action: "clear_unapproved", campaign_ids: ids }),
+      });
+      state.selectedCampaignIds.clear();
+      toast(
+        `Cleared ${res.unapproved_leads_cleared} unapproved lead(s) (${res.protected_leads_kept} approved/sent kept safe).`,
+        "ok"
+      );
+      loadCampaigns();
+      loadOverview();
+    } catch (e) {
+      toast(`Bulk clear failed: ${e.message}`, "err");
+    }
+  });
+}
+const btnCampDelSel = document.getElementById("btn-camp-delete-selected");
+if (btnCampDelSel) {
+  btnCampDelSel.addEventListener("click", async () => {
+    const ids = Array.from(state.selectedCampaignIds);
+    if (!ids.length) return;
+    if (!confirm(`Delete ${ids.length} selected campaign(s)?\n\nAny campaign that has approved, active, or sent outreach sequences will automatically stay alive (only its unapproved leads will be cleared).`)) return;
+    try {
+      const res = await api("/campaigns/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({ action: "delete_selected_safe", campaign_ids: ids }),
+      });
+      state.selectedCampaignIds.clear();
+      toast(
+        `Deleted ${res.campaigns_deleted} unapproved campaign(s), cleared ${res.unapproved_leads_cleared} unapproved lead(s)` +
+          (res.campaigns_preserved_with_approved ? ` · preserved ${res.campaigns_preserved_with_approved} campaign(s) with approved/sent outreach!` : "!"),
+        "ok"
+      );
+      loadCampaigns();
+      loadOverview();
+    } catch (e) {
+      toast(`Bulk delete failed: ${e.message}`, "err");
+    }
+  });
+}
+const btnClearAllUnapprovedCamps = document.getElementById("btn-clear-all-unapproved-campaigns");
+if (btnClearAllUnapprovedCamps) {
+  btnClearAllUnapprovedCamps.addEventListener("click", async () => {
+    if (!confirm("Clear ALL unapproved leads, drafts, and empty unapproved campaigns across the engine so you can run fresh searches?\n\nAll approved, active, replied, and already-sent sequences stay 100% protected and continue sending on schedule.")) return;
+    try {
+      const res = await api("/campaigns/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({ action: "delete_unapproved_campaigns" }),
+      });
+      state.selectedCampaignIds.clear();
+      toast(
+        `Cleaned up ${res.unapproved_leads_cleared} unapproved lead(s) & ${res.campaigns_deleted} unapproved campaign(s) · ${res.protected_leads_kept} approved/sent outreach sequence(s) untouched!`,
+        "ok"
+      );
+      loadCampaigns();
+      loadOverview();
+    } catch (e) {
+      toast(`Clear all failed: ${e.message}`, "err");
+    }
+  });
+}
+
+// Lead Explorer Bulk Selection & Clear / Delete Controls
+const leadSelectAllEl = document.getElementById("lead-select-all");
+if (leadSelectAllEl) {
+  leadSelectAllEl.addEventListener("change", (e) => {
+    for (const l of state.visibleLeads || []) {
+      if (l.is_protected) continue;
+      if (e.target.checked) state.selectedLeadIds.add(l.id);
+      else state.selectedLeadIds.delete(l.id);
+    }
+    loadLeads();
+  });
+}
+const btnLeadClearSel = document.getElementById("btn-lead-clear-selected");
+if (btnLeadClearSel) {
+  btnLeadClearSel.addEventListener("click", async () => {
+    const ids = Array.from(state.selectedLeadIds);
+    if (!ids.length) return;
+    if (!confirm(`Clear ${ids.length} selected unapproved lead(s) without blocking them (so future searches can re-fetch them fresh)?`)) return;
+    try {
+      const res = await api("/leads/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({
+          lead_ids: ids,
+          action: "clear_allow_research",
+          protect_approved_and_sent: true,
+        }),
+      });
+      state.selectedLeadIds.clear();
+      toast(
+        `Cleared ${res.deleted} lead(s) for fresh re-search` +
+          (res.protected_skipped ? ` (${res.protected_skipped} approved/sent protected)` : ""),
+        "ok"
+      );
+      loadLeads();
+      loadOverview();
+    } catch (e) {
+      toast(`Bulk clear failed: ${e.message}`, "err");
+    }
+  });
+}
+const btnLeadDelSel = document.getElementById("btn-lead-delete-selected");
+if (btnLeadDelSel) {
+  btnLeadDelSel.addEventListener("click", async () => {
+    const ids = Array.from(state.selectedLeadIds);
+    if (!ids.length) return;
+    if (!confirm(`Permanently delete & block ${ids.length} selected unapproved lead(s) so they never appear again?`)) return;
+    try {
+      const res = await api("/leads/bulk-action", {
+        method: "POST",
+        body: JSON.stringify({
+          lead_ids: ids,
+          action: "delete_and_block",
+          protect_approved_and_sent: true,
+        }),
+      });
+      state.selectedLeadIds.clear();
+      toast(
+        `Deleted & permanently blocked ${res.deleted} lead(s)` +
+          (res.protected_skipped ? ` (${res.protected_skipped} approved/sent protected)` : ""),
+        "ok"
+      );
+      loadLeads();
+      loadOverview();
+    } catch (e) {
+      toast(`Bulk delete failed: ${e.message}`, "err");
+    }
+  });
+}
 document.getElementById("btn-refresh-drafts").addEventListener("click", loadDrafts);
 document.getElementById("filter-draft-state").addEventListener("change", loadDrafts);
 document.getElementById("filter-draft-q").addEventListener("input", renderDrafts);

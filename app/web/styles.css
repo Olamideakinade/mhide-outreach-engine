@@ -652,6 +652,14 @@ tr.clickable.lead-sent:hover td {
   background: rgba(245, 158, 11, 0.18);
 }
 
+tr.row-selected td {
+  background: rgba(91, 140, 255, 0.11);
+}
+
+tr.row-selected:hover td {
+  background: rgba(91, 140, 255, 0.17);
+}
+
 .badge.verify-sent {
   background: var(--warn-bg);
   color: #fcd34d;

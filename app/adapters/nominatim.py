@@ -106,6 +106,21 @@ def parse_nominatim_items(
         extratags = item.get("extratags") or {}
         address_dict = item.get("address") or {}
 
+        # Filter closed / disused POIs and country mismatches
+        if any(
+            str(extratags.get(k) or "").strip().lower() in ("yes", "true", "1")
+            for k in ("disused", "abandoned", "demolished", "closed")
+        ) or extratags.get("end_date"):
+            continue
+        if str(extratags.get("opening_hours") or "").strip().lower() in ("closed", "off"):
+            continue
+        item_cc = str(address_dict.get("country_code") or "").strip().upper()
+        if item_cc and len(item_cc) == 2 and country_code and item_cc != country_code.strip().upper():
+            continue
+        item_type = str(item.get("type") or "").strip().lower()
+        if item_type in ("school", "university", "college", "hospital", "police", "townhall", "courthouse", "library"):
+            continue
+
         raw_website = (
             extratags.get("website")
             or extratags.get("contact:website")
@@ -141,6 +156,7 @@ def parse_nominatim_items(
             "category": item.get("category"),
             "type": item.get("type"),
             "has_brand_tag": bool(extratags.get("brand") or extratags.get("brand:wikidata")),
+            "has_brand_wikidata": bool(extratags.get("brand:wikidata")),
         }
         if item.get("lat") and item.get("lon"):
             metadata["lat"] = item["lat"]
@@ -253,21 +269,35 @@ class NominatimAdapter(LeadSourceAdapter):
                 if items is None:
                     if made_http_call and self.min_request_interval_seconds > 0:
                         await asyncio.sleep(self.min_request_interval_seconds)
-                    resp = await client.get(
-                        self.endpoint,
-                        params={
-                            "q": term,
-                            "format": "jsonv2",
-                            "extratags": 1,
-                            "addressdetails": 1,
-                            "viewbox": viewbox,
-                            "bounded": 1,
-                            "limit": per_term_limit,
-                        },
-                    )
-                    made_http_call = True
-                    resp.raise_for_status()
-                    data = resp.json()
+                    resp: httpx.Response | None = None
+                    max_attempts = 1 if self._transport is not None else 2
+                    for attempt in range(max_attempts):
+                        try:
+                            resp = await client.get(
+                                self.endpoint,
+                                params={
+                                    "q": term,
+                                    "format": "jsonv2",
+                                    "extratags": 1,
+                                    "addressdetails": 1,
+                                    "viewbox": viewbox,
+                                    "bounded": 1,
+                                    "limit": per_term_limit,
+                                },
+                            )
+                            made_http_call = True
+                            if resp.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
+                                await asyncio.sleep(0.8)
+                                continue
+                            resp.raise_for_status()
+                            break
+                        except (httpx.TransportError, httpx.TimeoutException):
+                            made_http_call = True
+                            if attempt + 1 < max_attempts:
+                                await asyncio.sleep(0.6)
+                                continue
+                            raise
+                    data = resp.json() if resp is not None else []
                     items = data if isinstance(data, list) else []
                     if use_cache:
                         self._write_cache(cache_key, items)

@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from app.adapters.base import LeadSourceAdapter, RawLead
 from app.config import Settings, get_settings
-from app.services.normalization import normalize_email, split_website_and_social
+from app.services.normalization import (
+    normalize_business_name,
+    normalize_email,
+    split_website_and_social,
+)
 
 logger = logging.getLogger(__name__)
 
 _EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
 
-# Directory domains we ignore when treating search results as brand websites.
+# Directory, booking marketplace, review, and aggregator domains never treated as a brand's own website.
 _DIRECTORY_SKIP = {
     "yelp.com",
     "yellowpages.com",
@@ -27,9 +33,53 @@ _DIRECTORY_SKIP = {
     "bbb.org",
     "angieslist.com",
     "angi.com",
+    "homeadvisor.com",
     "thumbtack.com",
     "healthgrades.com",
     "zocdoc.com",
+    "doctify.com",
+    "vitals.com",
+    "webmd.com",
+    "practo.com",
+    "vezeeta.com",
+    "medarabia.com",
+    "fresha.com",
+    "treatwell.co.uk",
+    "vagaro.com",
+    "booksy.com",
+    "styleseat.com",
+    "mindbodyonline.com",
+    "classpass.com",
+    "groupon.com",
+    "trustpilot.com",
+    "checkatrade.com",
+    "bark.com",
+    "houzz.com",
+    "birdeye.com",
+    "nextdoor.com",
+    "avvo.com",
+    "justia.com",
+    "findlaw.com",
+    "martindale.com",
+    "lawyers.com",
+    "cylex.us.com",
+    "cylex-uk.co.uk",
+    "hotfrog.com",
+    "kompass.com",
+    "brownbook.net",
+    "opentable.com",
+    "resy.com",
+    "ubereats.com",
+    "doordash.com",
+    "deliveroo.co.uk",
+    "just-eat.co.uk",
+    "grubhub.com",
+    "booking.com",
+    "expedia.com",
+    "hotels.com",
+    "agoda.com",
+    "trivago.com",
+    "airbnb.com",
     "wikipedia.org",
     "mapquest.com",
     "foursquare.com",
@@ -53,6 +103,20 @@ _DIRECTORY_SKIP = {
     "reddit.com",
     "google.com",
     "bing.com",
+    "gov.uk",
+    "nhs.uk",
+}
+
+_MATCH_STOPWORDS = {
+    "the", "and", "of", "in", "at", "for", "with", "inc", "llc", "ltd", "pc", "plc",
+    "corp", "co", "company", "group", "services", "service", "solutions", "clinic",
+    "clinics", "studio", "center", "centre", "dental", "dentist", "dentistry",
+    "orthodontics", "medical", "health", "care", "family", "cosmetic", "spa",
+    "medspa", "beauty", "salon", "hair", "nails", "nail", "barber", "fitness",
+    "gym", "pilates", "yoga", "roofing", "roofer", "plumbing", "plumber", "hvac",
+    "heating", "accounting", "accountant", "tax", "law", "legal", "attorney",
+    "hotel", "boutique", "restaurant", "cafe", "interior", "design", "architects",
+    "official", "website", "home", "contact", "book", "online", "best", "top",
 }
 
 
@@ -63,12 +127,87 @@ def _extract_business_name_from_title(title: str) -> str:
 
 def _host_is_directory(url: str) -> bool:
     try:
-        from urllib.parse import urlparse
-
         host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        if not host:
+            return True
         return any(host == d or host.endswith(f".{d}") for d in _DIRECTORY_SKIP)
     except Exception:
         return True
+
+
+def _candidate_site_matches_business(
+    business_name: str,
+    city: str,
+    title: str,
+    root_domain: str,
+    *,
+    country_code: str = "",
+) -> bool:
+    """Verify that a search result URL/title genuinely belongs to `business_name`."""
+    from app.services.scanner import (
+        CORPORATE_CHAIN_DOMAINS,
+        is_domain_country_compatible,
+        is_listicle_or_directory_name,
+    )
+
+    if not root_domain:
+        return False
+    root_lower = root_domain.lower().removeprefix("www.")
+    if root_lower in CORPORATE_CHAIN_DOMAINS or any(
+        root_lower.endswith(f".{d}") for d in CORPORATE_CHAIN_DOMAINS
+    ):
+        return False
+    if country_code and not is_domain_country_compatible(root_lower, country_code):
+        return False
+    if title and is_listicle_or_directory_name(title):
+        return False
+
+    norm_target = normalize_business_name(business_name)
+    norm_city = normalize_business_name(city)
+    city_tokens = set(norm_city.split()) if norm_city else set()
+
+    all_target_tokens = [
+        t for t in norm_target.split()
+        if len(t) >= 3 and t not in {"the", "and", "of", "in", "at", "for", "inc", "llc", "ltd", "pc"}
+    ]
+    if not all_target_tokens:
+        return False
+
+    distinctive_tokens = [
+        t for t in all_target_tokens
+        if t not in _MATCH_STOPWORDS and t not in city_tokens
+    ]
+
+    root_label = re.sub(r"[^a-z0-9]", "", root_lower.split(".", 1)[0])
+    norm_title = normalize_business_name(title)
+    title_tokens = set(norm_title.split())
+
+    # 1. Compact full brand name matches domain label directly (e.g. "austinsmilestudio" in domain)
+    compact_target = "".join(all_target_tokens)
+    if len(compact_target) >= 6 and compact_target in root_label:
+        return True
+
+    # 2. If the brand has distinctive non-generic tokens, at least one MUST appear in the domain or title
+    if distinctive_tokens:
+        domain_hit = any(tok in root_label for tok in distinctive_tokens if len(tok) >= 4)
+        title_distinct_hits = sum(1 for tok in distinctive_tokens if tok in title_tokens)
+        total_title_hits = sum(1 for tok in all_target_tokens if tok in title_tokens)
+        if domain_hit and (not title_tokens or total_title_hits >= 1):
+            return True
+        if title_distinct_hits >= 1 and total_title_hits >= min(2, len(all_target_tokens)):
+            # Also require domain label to share at least one brand token or acronym so random blog posts don't match
+            acronym = "".join(t[0] for t in all_target_tokens if t)
+            if any(tok in root_label for tok in all_target_tokens) or (
+                len(acronym) >= 3 and acronym in root_label
+            ):
+                return True
+        return False
+
+    # 3. Purely generic/geographic brand name (e.g. "Austin Orthodontics"): require exact phrase in domain or title+domain
+    return (
+        all(tok in root_label for tok in all_target_tokens)
+        or (norm_target in norm_title and sum(1 for tok in all_target_tokens if tok in root_label) >= min(2, len(all_target_tokens)))
+    )
 
 
 class SearchAPIAdapter(LeadSourceAdapter):
@@ -109,48 +248,63 @@ class SearchAPIAdapter(LeadSourceAdapter):
         safe_count = max(1, min(count, 20))
         results: list[dict[str, str]] = []
 
+        max_attempts = 1 if self._transport is not None else 2
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds, transport=self._transport
         ) as client:
-            if self.provider == "brave":
-                resp = await client.get(
-                    "https://api.search.brave.com/res/v1/web/search",
-                    params={"q": query, "count": safe_count},
-                    headers={
-                        "X-Subscription-Token": self.api_key,
-                        "Accept": "application/json",
-                    },
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                for item in (data.get("web") or {}).get("results") or []:
-                    results.append(
-                        {
-                            "title": str(item.get("title") or ""),
-                            "url": str(item.get("url") or ""),
-                            "snippet": str(item.get("description") or ""),
-                        }
-                    )
-            elif self.provider == "google_cse":
-                resp = await client.get(
-                    "https://www.googleapis.com/customsearch/v1",
-                    params={
-                        "key": self.api_key,
-                        "cx": self.search_engine_id,
-                        "q": query,
-                        "num": min(safe_count, 10),
-                    },
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                for item in data.get("items") or []:
-                    results.append(
-                        {
-                            "title": str(item.get("title") or ""),
-                            "url": str(item.get("link") or ""),
-                            "snippet": str(item.get("snippet") or ""),
-                        }
-                    )
+            for attempt in range(max_attempts):
+                try:
+                    if self.provider == "brave":
+                        resp = await client.get(
+                            "https://api.search.brave.com/res/v1/web/search",
+                            params={"q": query, "count": safe_count},
+                            headers={
+                                "X-Subscription-Token": self.api_key,
+                                "Accept": "application/json",
+                            },
+                        )
+                        if resp.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.5)
+                            continue
+                        resp.raise_for_status()
+                        data = resp.json()
+                        for item in (data.get("web") or {}).get("results") or []:
+                            results.append(
+                                {
+                                    "title": str(item.get("title") or ""),
+                                    "url": str(item.get("url") or ""),
+                                    "snippet": str(item.get("description") or ""),
+                                }
+                            )
+                    elif self.provider == "google_cse":
+                        resp = await client.get(
+                            "https://www.googleapis.com/customsearch/v1",
+                            params={
+                                "key": self.api_key,
+                                "cx": self.search_engine_id,
+                                "q": query,
+                                "num": min(safe_count, 10),
+                            },
+                        )
+                        if resp.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.5)
+                            continue
+                        resp.raise_for_status()
+                        data = resp.json()
+                        for item in data.get("items") or []:
+                            results.append(
+                                {
+                                    "title": str(item.get("title") or ""),
+                                    "url": str(item.get("link") or ""),
+                                    "snippet": str(item.get("snippet") or ""),
+                                }
+                            )
+                    break
+                except (httpx.TransportError, httpx.TimeoutException):
+                    if attempt + 1 < max_attempts:
+                        await asyncio.sleep(0.5)
+                        continue
+                    raise
         return results
 
     async def discover(
@@ -170,9 +324,15 @@ class SearchAPIAdapter(LeadSourceAdapter):
             )
             return []
 
+        from app.services.scanner import (
+            is_domain_country_compatible,
+            is_generic_facility_name,
+            is_listicle_or_directory_name,
+        )
+
         niche_term = niche_key.replace("_", " ")
-        query = f"{niche_term} {city} website"
-        items = await self._search_raw(query, count=min(limit, 10))
+        query = f"{niche_term} {city} {country_code}".strip()
+        items = await self._search_raw(query, count=min(max(limit, 10), 20))
         leads: list[RawLead] = []
 
         for item in items:
@@ -181,13 +341,17 @@ class SearchAPIAdapter(LeadSourceAdapter):
             snippet = item.get("snippet", "").strip()
             if not url or not title or _host_is_directory(url):
                 continue
+            if is_listicle_or_directory_name(title):
+                continue
 
-            website_url, _root, social_url = split_website_and_social(url)
-            if not website_url:
+            website_url, root, social_url = split_website_and_social(url)
+            if not website_url or not root:
+                continue
+            if country_code and not is_domain_country_compatible(root, country_code):
                 continue
 
             name = _extract_business_name_from_title(title)
-            if len(name) < 2:
+            if len(name) < 2 or is_generic_facility_name(name) or is_listicle_or_directory_name(name):
                 continue
 
             email_matches = _EMAIL_RE.findall(snippet)
@@ -215,53 +379,70 @@ class SearchAPIAdapter(LeadSourceAdapter):
         return leads
 
     async def find_public_emails_for_business(
-        self, business_name: str, city: str
+        self, business_name: str, city: str, *, country_code: str = ""
     ) -> tuple[list[str], str | None]:
-        """Lookup public contact emails and website URL for a no-website business."""
+        """Lookup public contact emails and verified official website URL for a business."""
         if not self.is_configured:
             return [], None
 
-        query = f"{business_name} {city} contact email"
+        query = f'"{business_name}" {city} contact email'
         try:
             items = await self._search_raw(query, count=8)
         except Exception as exc:
             logger.info("Search API enrichment skipped for %s: %s", business_name, exc)
             return [], None
 
+        norm_target = normalize_business_name(business_name)
+        norm_city = normalize_business_name(city)
+        city_toks = set(norm_city.split()) if norm_city else set()
+        brand_toks = [
+            t for t in norm_target.split()
+            if len(t) >= 3 and t not in _MATCH_STOPWORDS and t not in city_toks
+        ] or [t for t in norm_target.split() if len(t) >= 3]
+
         emails: list[str] = []
         discovered_site: str | None = None
         for item in items:
             snippet = item.get("snippet") or ""
-            url = item.get("url") or ""
+            title = item.get("title") or ""
+            url = (item.get("url") or "").strip()
+            site, root, _soc = split_website_and_social(url) if (url and not _host_is_directory(url)) else (None, None, None)
+            site_matches = bool(
+                site
+                and root
+                and _candidate_site_matches_business(
+                    business_name, city, title, root, country_code=country_code
+                )
+            )
+            if discovered_site is None and site_matches:
+                discovered_site = site
+
+            # Only harvest snippet emails if the result actually mentions this business
+            hay = normalize_business_name(f"{title} {snippet}")
+            mentions_brand = site_matches or (
+                bool(brand_toks) and any(tok in hay.split() for tok in brand_toks)
+            )
+            if not mentions_brand:
+                continue
             for match in _EMAIL_RE.findall(snippet):
                 clean = normalize_email(match)
                 if clean and clean not in emails:
                     emails.append(clean)
-            if discovered_site is None and url and not _host_is_directory(url):
-                site, _root, _soc = split_website_and_social(url)
-                if site:
-                    discovered_site = site
         return emails, discovered_site
 
     async def find_business_website(
-        self, business_name: str, city: str
+        self, business_name: str, city: str, *, country_code: str = ""
     ) -> tuple[str | None, str | None]:
-        """Search specifically for a business's official website URL."""
+        """Search specifically for a business's official website URL with strict identity verification."""
         if not self.is_configured:
             return None, None
 
-        query = f"{business_name} {city} official website"
+        query = f'"{business_name}" {city} official website'
         try:
             items = await self._search_raw(query, count=6)
         except Exception as exc:
             logger.info("Search API website lookup skipped for %s: %s", business_name, exc)
             return None, None
-
-        from app.services.normalization import normalize_business_name
-
-        norm_target = normalize_business_name(business_name)
-        stop = {"the", "and", "of", "in", "at", "for", "inc", "llc", "ltd", "pc", "clinic", "studio", "center", "centre", "group"}
-        target_tokens = {t for t in norm_target.split() if len(t) >= 3 and t not in stop}
 
         for item in items:
             url = (item.get("url") or "").strip()
@@ -271,12 +452,8 @@ class SearchAPIAdapter(LeadSourceAdapter):
             site, root, _soc = split_website_and_social(url)
             if not site or not root:
                 continue
-            # Match hostname or title tokens against the business name
-            root_base = root.split(".", 1)[0].replace("-", "").replace("_", "")
-            norm_title = normalize_business_name(title)
-            if target_tokens and any(tok in root_base for tok in target_tokens if len(tok) >= 4):
-                return site, root
-            title_tokens = {t for t in norm_title.split() if len(t) >= 3 and t not in stop}
-            if target_tokens and len(target_tokens & title_tokens) >= min(2, len(target_tokens)):
+            if _candidate_site_matches_business(
+                business_name, city, title, root, country_code=country_code
+            ):
                 return site, root
         return None, None

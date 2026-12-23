@@ -23,7 +23,11 @@ from app.services.normalization import (
     normalize_phone,
     split_website_and_social,
 )
-from app.services.scanner import is_generic_facility_name
+from app.services.scanner import (
+    is_domain_country_compatible,
+    is_generic_facility_name,
+    is_listicle_or_directory_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,10 +118,67 @@ def record_lead_tombstone(
             existing.reason = reason
 
 
-def _preload_dedup_sets(
-    db: Session,
-) -> tuple[set[tuple[str, str]], set[str], set[str], set[tuple[str, str]]]:
-    """Load existing + deleted/emailed identifiers once for fast batch deduplication."""
+@dataclass
+class _DedupState:
+    """In-memory lookup structures distinguishing permanent tombstones from active lead records."""
+
+    seen_refs: set[tuple[str, str]] = field(default_factory=set)
+    seen_domains: set[str] = field(default_factory=set)
+    seen_phones: set[str] = field(default_factory=set)
+    tombstone_name_city: set[tuple[str, str]] = field(default_factory=set)
+    # Map (norm_name, city_lower) -> list of (root_domain | None, street_key | None)
+    active_name_city: dict[tuple[str, str], list[tuple[str | None, str | None]]] = field(
+        default_factory=dict
+    )
+
+
+def _normalize_street_key(address: str | None) -> str | None:
+    if not address:
+        return None
+    first_part = address.split(",", 1)[0].strip().lower()
+    cleaned = " ".join(first_part.split())
+    return cleaned if len(cleaned) >= 5 else None
+
+
+def _is_name_city_collision_duplicate(
+    state: _DedupState,
+    name_city_key: tuple[str, str],
+    root_domain: str | None,
+    street_key: str | None,
+) -> bool:
+    """Avoid collapsing two genuinely distinct businesses that happen to share a name in one city.
+
+    - Permanent tombstones (deleted / already_emailed) always block re-import.
+    - If two active records share `(norm_name, city)` but have *different* verified root domains
+      or *different* explicit street addresses (with no shared domain/phone), keep both distinct!
+    """
+    if name_city_key in state.tombstone_name_city:
+        return True
+    existing_entries = state.active_name_city.get(name_city_key)
+    if not existing_entries:
+        return False
+    norm_name = name_city_key[0]
+    for ex_domain, ex_street in existing_entries:
+        if root_domain and ex_domain and root_domain != ex_domain:
+            # Two different official websites -> distinct businesses/independent branches
+            continue
+        if (
+            street_key
+            and ex_street
+            and street_key != ex_street
+            and not root_domain
+            and not ex_domain
+            and len(norm_name.split()) <= 2
+        ):
+            # Short generic-ish brand name at two clearly different street addresses -> distinct
+            continue
+        return True
+    return False
+
+
+def _preload_dedup_state(db: Session) -> _DedupState:
+    """Load existing + deleted/emailed identifiers once for fast, accurate batch deduplication."""
+    state = _DedupState()
     rows = db.execute(
         select(
             Lead.source,
@@ -126,22 +187,22 @@ def _preload_dedup_sets(
             Lead.normalized_phone,
             Lead.normalized_name,
             Lead.city,
+            Lead.address,
         )
     ).all()
 
-    seen_refs: set[tuple[str, str]] = set()
-    seen_domains: set[str] = set()
-    seen_phones: set[str] = set()
-    seen_name_city: set[tuple[str, str]] = set()
-
-    for source, source_ref, root_domain, norm_phone, norm_name, city in rows:
-        seen_refs.add((source, source_ref))
-        if root_domain:
-            seen_domains.add(root_domain.lower())
+    for source, source_ref, root_domain, norm_phone, norm_name, city, address in rows:
+        state.seen_refs.add((source, source_ref))
+        dom_low = root_domain.lower() if root_domain else None
+        if dom_low:
+            state.seen_domains.add(dom_low)
         if norm_phone:
-            seen_phones.add(norm_phone)
+            state.seen_phones.add(norm_phone)
         if norm_name and city:
-            seen_name_city.add((norm_name, city.strip().lower()))
+            key = (norm_name, city.strip().lower())
+            state.active_name_city.setdefault(key, []).append(
+                (dom_low, _normalize_street_key(address))
+            )
 
     deleted_rows = db.execute(
         select(
@@ -154,15 +215,15 @@ def _preload_dedup_sets(
         )
     ).all()
     for source, source_ref, root_domain, norm_phone, norm_name, city in deleted_rows:
-        seen_refs.add((source, source_ref))
+        state.seen_refs.add((source, source_ref))
         if root_domain:
-            seen_domains.add(root_domain.lower())
+            state.seen_domains.add(root_domain.lower())
         if norm_phone:
-            seen_phones.add(norm_phone)
+            state.seen_phones.add(norm_phone)
         if norm_name and city:
-            seen_name_city.add((norm_name, city.strip().lower()))
+            state.tombstone_name_city.add((norm_name, city.strip().lower()))
 
-    return seen_refs, seen_domains, seen_phones, seen_name_city
+    return state
 
 
 async def run_discovery(
@@ -225,18 +286,37 @@ async def run_discovery(
             logger.exception("Discovery adapter '%s' failed for campaign %s", adapter.name, campaign.id)
             summary.errors.append(f"{adapter.name}: {exc}")
 
-    # Automatic free fallback: if Overpass mirrors are all busy/down and returned nothing,
-    # fall back seamlessly to OpenStreetMap Nominatim so discovery stays reliable.
+    dedup = _preload_dedup_state(db)
+
+    def _estimate_fresh_candidates(items: list[RawLead]) -> int:
+        fresh = 0
+        for r in items:
+            if (r.source, r.source_ref) in dedup.seen_refs:
+                continue
+            _, r_dom, _ = split_website_and_social(r.website_url, r.social_url)
+            if r_dom and r_dom.lower() in dedup.seen_domains:
+                continue
+            fresh += 1
+        return fresh
+
+    min_fresh_target = min(5, max(1, limit // 3))
+
+    # Automatic free fallback: if Overpass returned insufficient fresh results,
+    # fall back seamlessly to OpenStreetMap Nominatim so discovery stays productive.
     if (
         adapters is None
-        and not raw_batch
+        and _estimate_fresh_candidates(raw_batch) < min_fresh_target
         and any(a.name == "overpass" for a in active_adapters)
         and not any(a.name == "nominatim" for a in active_adapters)
         and bbox is not None
     ):
         try:
             fallback = NominatimAdapter()
-            logger.info("Overpass returned no leads; falling back to Nominatim for campaign %s", campaign.id)
+            logger.info(
+                "Primary discovery returned <%s fresh leads; topping up via Nominatim for campaign %s",
+                min_fresh_target,
+                campaign.id,
+            )
             found = await fallback.discover(
                 city=campaign.city,
                 country_code=campaign.country_code,
@@ -252,11 +332,11 @@ async def run_discovery(
             logger.exception("Fallback Nominatim adapter failed for campaign %s", campaign.id)
             summary.errors.append(f"nominatim: {exc}")
 
-    # Secondary cloud fallback: if OSM sources returned 0 results (e.g. cloud IP rate-limited),
+    # Secondary cloud fallback: if OSM sources still returned insufficient fresh results,
     # try configured SearchAPIAdapter (Brave / Google CSE) even if not originally listed.
     if (
         adapters is None
-        and not raw_batch
+        and _estimate_fresh_candidates(raw_batch) < min_fresh_target
         and not any(a.name == "search_api" for a in active_adapters)
     ):
         search_fallback = SearchAPIAdapter()
@@ -286,21 +366,38 @@ async def run_discovery(
     )
 
     summary.fetched = len(raw_batch)
-    seen_refs, seen_domains, seen_phones, seen_name_city = _preload_dedup_sets(db)
 
     for raw in raw_batch:
         norm_name = normalize_business_name(raw.business_name)
-        if not raw.business_name.strip() or not norm_name or is_generic_facility_name(raw.business_name):
+        if (
+            not raw.business_name.strip()
+            or not norm_name
+            or is_generic_facility_name(raw.business_name)
+            or is_listicle_or_directory_name(raw.business_name)
+        ):
             summary.invalid_skipped += 1
             continue
 
+        target_cc = (raw.country_code or campaign.country_code).upper()
         city_clean = (raw.city or campaign.city).strip()
         city_key = city_clean.lower()
         website_url, root_domain, social_url = split_website_and_social(
             raw.website_url, raw.social_url
         )
+        # Never attach a foreign-ccTLD domain to a local business; strip bad URL or skip search false-hit
+        if root_domain and not is_domain_country_compatible(root_domain, target_cc):
+            if raw.source.startswith("search_"):
+                summary.invalid_skipped += 1
+                continue
+            website_url = None
+            root_domain = None
+
         norm_phone = normalize_phone(raw.phone)
         clean_email = normalize_email(raw.email)
+        if clean_email and "@" in clean_email:
+            em_dom = clean_email.rsplit("@", 1)[-1]
+            if not is_domain_country_compatible(em_dom, target_cc):
+                clean_email = None
 
         # Check global suppression list before inserting anything.
         if is_suppressed(db, email=clean_email, domain=root_domain):
@@ -309,12 +406,14 @@ async def run_discovery(
 
         ref_key = (raw.source, raw.source_ref)
         name_city_key = (norm_name, city_key)
+        street_key = _normalize_street_key(raw.address)
+        dom_low = root_domain.lower() if root_domain else None
 
         is_dup = (
-            ref_key in seen_refs
-            or (root_domain is not None and root_domain in seen_domains)
-            or (norm_phone is not None and norm_phone in seen_phones)
-            or name_city_key in seen_name_city
+            ref_key in dedup.seen_refs
+            or (dom_low is not None and dom_low in dedup.seen_domains)
+            or (norm_phone is not None and norm_phone in dedup.seen_phones)
+            or _is_name_city_collision_duplicate(dedup, name_city_key, dom_low, street_key)
         )
         if is_dup:
             summary.duplicates_skipped += 1
@@ -327,7 +426,7 @@ async def run_discovery(
             niche_key=raw.niche_key or campaign.niche_key,
             city=city_clean,
             region=raw.region,
-            country_code=(raw.country_code or campaign.country_code).upper(),
+            country_code=target_cc,
             timezone=raw.timezone or campaign.timezone,
             address=raw.address,
             phone=raw.phone,
@@ -360,13 +459,13 @@ async def run_discovery(
             db.add(contact)
             summary.with_email += 1
 
-        # Track in-batch dedup sets immediately
-        seen_refs.add(ref_key)
-        seen_name_city.add(name_city_key)
-        if root_domain:
-            seen_domains.add(root_domain)
+        # Track in-batch dedup state immediately
+        dedup.seen_refs.add(ref_key)
+        dedup.active_name_city.setdefault(name_city_key, []).append((dom_low, street_key))
+        if dom_low:
+            dedup.seen_domains.add(dom_low)
         if norm_phone:
-            seen_phones.add(norm_phone)
+            dedup.seen_phones.add(norm_phone)
 
         summary.inserted += 1
         if website_url:

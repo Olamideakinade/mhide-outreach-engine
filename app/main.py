@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -47,7 +48,11 @@ from app.services.copywriter import (
     update_draft_message,
 )
 from app.services.discovery import record_lead_tombstone, run_discovery
-from app.services.email_finder import run_email_finding
+from app.services.email_finder import (
+    MXOnlyVerifier,
+    describe_contact_verification_tier,
+    run_email_finding,
+)
 from app.services.inbox_monitor import evaluate_bounce_circuit_breaker, poll_inbox_once
 from app.services.assistant import (
     build_dm_script,
@@ -60,7 +65,6 @@ from app.services.autopilot import (
     get_autopilot_status,
     run_autopilot_cycle,
 )
-from app.services.email_finder import MXOnlyVerifier
 from app.services.jobs import job_manager, make_session_factory
 from app.services.normalization import (
     extract_root_domain,
@@ -74,6 +78,7 @@ from app.services.places_enricher import (
 )
 from app.services.scanner import (
     audit_lead_website,
+    build_qualification_breakdown,
     classify_lead_situation,
     get_lead_quality_flags,
     run_campaign_scan,
@@ -314,6 +319,82 @@ class SeedDeliverabilityRequest(BaseModel):
     include_open_pixel: bool = True
 
 
+class DashboardLoginRequest(BaseModel):
+    """Login passcode payload for dashboard session unlock."""
+
+    password: str = Field(default="", max_length=256)
+
+
+class BulkCampaignActionRequest(BaseModel):
+    """Safe bulk clear/delete operations for campaigns that strictly preserve approved/active/sent outreach."""
+
+    action: Literal[
+        "clear_unapproved",
+        "delete_unapproved_campaigns",
+        "delete_selected_safe",
+    ] = "clear_unapproved"
+    campaign_ids: list[int] | None = Field(default=None, max_length=500)
+
+
+class BulkLeadActionRequest(BaseModel):
+    """Safe bulk clear or permanent delete-and-block for selected leads."""
+
+    lead_ids: list[int] = Field(min_length=1, max_length=500)
+    action: Literal["clear_allow_research", "delete_and_block"] = "clear_allow_research"
+    protect_approved_and_sent: bool = True
+
+
+def _get_protected_lead_ids(
+    db: Session,
+    *,
+    campaign_ids: list[int] | None = None,
+    lead_ids: list[int] | None = None,
+) -> set[int]:
+    """Return IDs of leads that MUST NOT be cleared because they are approved, active, replied, won, or sent."""
+    protected: set[int] = set()
+
+    lead_stmt = select(Lead.id).where(Lead.status.in_(("sent", "replied", "won")))
+    seq_stmt = select(Sequence.lead_id).where(
+        Sequence.state.in_(("approved", "active", "replied", "completed"))
+    )
+    msg_stmt = (
+        select(Message.lead_id)
+        .where(Message.direction == "out", Message.status.in_(("sent", "sending")))
+        .distinct()
+    )
+
+    if campaign_ids:
+        lead_stmt = lead_stmt.where(Lead.campaign_id.in_(campaign_ids))
+        seq_stmt = seq_stmt.where(Sequence.campaign_id.in_(campaign_ids))
+        msg_stmt = msg_stmt.join(Lead, Lead.id == Message.lead_id).where(
+            Lead.campaign_id.in_(campaign_ids)
+        )
+    if lead_ids:
+        lead_stmt = lead_stmt.where(Lead.id.in_(lead_ids))
+        seq_stmt = seq_stmt.where(Sequence.lead_id.in_(lead_ids))
+        msg_stmt = msg_stmt.where(Message.lead_id.in_(lead_ids))
+
+    protected.update(db.execute(lead_stmt).scalars().all())
+    protected.update(db.execute(seq_stmt).scalars().all())
+    protected.update(db.execute(msg_stmt).scalars().all())
+    return protected
+
+
+def _bulk_cascade_delete_leads(db: Session, target_lead_ids: list[int]) -> int:
+    """Fast batched SQL cascade removal for a list of lead IDs."""
+    if not target_lead_ids:
+        return 0
+    for start in range(0, len(target_lead_ids), 250):
+        chunk = target_lead_ids[start : start + 250]
+        db.execute(delete(SendLog).where(SendLog.lead_id.in_(chunk)))
+        db.execute(delete(Message).where(Message.lead_id.in_(chunk)))
+        db.execute(delete(Sequence).where(Sequence.lead_id.in_(chunk)))
+        db.execute(delete(Contact).where(Contact.lead_id.in_(chunk)))
+        db.execute(delete(WebsiteAudit).where(WebsiteAudit.lead_id.in_(chunk)))
+        db.execute(delete(Lead).where(Lead.id.in_(chunk)))
+    return len(target_lead_ids)
+
+
 def _detect_lan_ip() -> str | None:
     """Return this machine's local Wi-Fi/LAN IPv4 address for same-network phone access."""
     import socket
@@ -432,7 +513,8 @@ def _serialize_audit(audit: WebsiteAudit | None) -> dict[str, Any] | None:
     }
 
 
-def _serialize_contact(c: Contact) -> dict[str, Any]:
+def _serialize_contact(c: Contact, lead_root_domain: str | None = None) -> dict[str, Any]:
+    tier = describe_contact_verification_tier(c, lead_root_domain)
     return {
         "id": c.id,
         "email": c.email,
@@ -444,12 +526,24 @@ def _serialize_contact(c: Contact) -> dict[str, Any]:
         "mx_valid": c.mx_valid,
         "mx_hosts": c.mx_hosts_json or [],
         "verification_status": c.verification_status,
+        "verification_tier": tier["tier"],
+        "verification_label": tier["label"],
+        "verification_note": tier["note"],
+        "safe_for_auto_send": tier["safe_for_auto_send"],
         "is_primary": c.is_primary,
         "verified_at": c.verified_at.isoformat() if c.verified_at else None,
     }
 
 
-def _serialize_campaign(c: Campaign, lead_count: int = 0) -> dict[str, Any]:
+def _serialize_campaign(
+    c: Campaign,
+    lead_count: int = 0,
+    *,
+    protected_count: int = 0,
+    draft_count: int = 0,
+    approved_active_count: int = 0,
+) -> dict[str, Any]:
+    unapproved_count = max(0, int(lead_count) - int(protected_count))
     return {
         "id": c.id,
         "name": c.name,
@@ -463,15 +557,32 @@ def _serialize_campaign(c: Campaign, lead_count: int = 0) -> dict[str, Any]:
         "review_mode": c.review_mode,
         "status": c.status,
         "lead_count": lead_count,
+        "protected_count": protected_count,
+        "unapproved_count": unapproved_count,
+        "draft_count": draft_count,
+        "approved_active_count": approved_active_count,
         "last_scan_at": c.last_scan_at.isoformat() if c.last_scan_at else None,
         "created_at": c.created_at.isoformat() if c.created_at else None,
     }
 
 
-def _serialize_lead(lead: Lead, primary_email: str | None = None) -> dict[str, Any]:
+def _serialize_lead(
+    lead: Lead,
+    primary_email: str | None = None,
+    *,
+    primary_contact: Contact | None = None,
+) -> dict[str, Any]:
     sit_code, sit_label = classify_lead_situation(lead)
     quality_flags = get_lead_quality_flags(lead, recipient_email=primary_email)
     meta = lead.metadata_json or {}
+    qualification = meta.get("qualification") or build_qualification_breakdown(
+        lead, primary_contact=primary_contact
+    )
+    ver_tier = (
+        describe_contact_verification_tier(primary_contact, lead.root_domain)
+        if primary_contact is not None
+        else None
+    )
     if "whatsapp_capable" in meta:
         wa_capable = bool(meta.get("whatsapp_capable"))
         wa_status = str(meta.get("whatsapp_status") or "no_phone")
@@ -524,6 +635,9 @@ def _serialize_lead(lead: Lead, primary_email: str | None = None) -> dict[str, A
         "last_opened_at": meta.get("last_opened_at"),
         "last_open_client": meta.get("last_open_client"),
         "call_dm_only": lead.call_dm_only,
+        "qualification": qualification,
+        "verification_tier": ver_tier["tier"] if ver_tier else None,
+        "verification_label": ver_tier["label"] if ver_tier else None,
         "created_at": lead.created_at.isoformat() if lead.created_at else None,
     }
 
@@ -560,7 +674,7 @@ def create_app() -> FastAPI:
     if web_dir.exists():
         app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
 
-    # Optional cloud passcode protection (active only when DASHBOARD_PASSWORD is set)
+    # Cloud passcode protection (fail-closed in production if DASHBOARD_PASSWORD is missing)
     def _auth_token(secret: str) -> str:
         import hashlib
 
@@ -570,18 +684,46 @@ def create_app() -> FastAPI:
     async def dashboard_password_gate(request: Request, call_next: Any):
         cfg = get_settings()
         pw = (cfg.dashboard_password or "").strip()
-        if not pw:
-            return await call_next(request)
         path = request.url.path
-        if (
-            path in ("/health", "/auth/login", "/auth/logout")
-            or path.startswith("/static/")
-            or path.startswith("/t/o/")
-        ):
+
+        # Public health check & signed open-pixel tracking remain reachable
+        if path == "/health" or path.startswith("/t/o/"):
             return await call_next(request)
+
+        if not pw:
+            if cfg.app_env == "production":
+                if path == "/":
+                    return HTMLResponse(
+                        """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" />
+                        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                        <title>Mhide Outreach · Security Configuration Required</title>
+                        <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b14;color:#eef2ff;font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;padding:20px;}
+                        .box{width:min(440px,100%);background:#101727;border:1px solid rgba(239,68,68,.45);border-radius:16px;padding:24px;}
+                        h1{margin:0 0 8px;font-size:19px;color:#fca5a5;} p{margin:0;color:#cbd5e1;font-size:13.5px;line-height:1.55;}</style></head>
+                        <body><div class="box"><h1>Production Passcode Required</h1>
+                        <p>Set <code>DASHBOARD_PASSWORD</code> in your production environment variables to unlock the Mhide Outreach dashboard and API.</p></div></body></html>""",
+                        status_code=503,
+                    )
+                return JSONResponse(
+                    {
+                        "detail": "DASHBOARD_PASSWORD must be configured when APP_ENV=production."
+                    },
+                    status_code=503,
+                )
+            return await call_next(request)
+
+        if path in ("/auth/login", "/auth/logout") or path.startswith("/static/"):
+            return await call_next(request)
+
         cookie_val = request.cookies.get("mhide_auth", "")
-        if cookie_val == _auth_token(pw):
+        expected_tok = _auth_token(pw)
+        if cookie_val and hmac.compare_digest(cookie_val, expected_tok):
             return await call_next(request)
+
+        header_pw = request.headers.get("x-dashboard-password", "").strip()
+        if header_pw and hmac.compare_digest(header_pw, pw):
+            return await call_next(request)
+
         if path == "/":
             return HTMLResponse(
                 """<!DOCTYPE html><html lang="en"><head>
@@ -616,16 +758,23 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": "Authentication required."}, status_code=401)
 
     @app.post("/auth/login", tags=["system"])
-    def dashboard_login(payload: dict[str, str]) -> JSONResponse:
+    def dashboard_login(payload: DashboardLoginRequest) -> JSONResponse:
         cfg = get_settings()
         pw = (cfg.dashboard_password or "").strip()
-        if not pw or payload.get("password", "").strip() == pw:
+        if not pw and cfg.app_env == "production":
+            raise HTTPException(
+                status_code=503,
+                detail="DASHBOARD_PASSWORD must be configured when APP_ENV=production.",
+            )
+        submitted = (payload.password or "").strip()
+        if not pw or hmac.compare_digest(submitted, pw):
             resp = JSONResponse({"ok": True})
             if pw:
                 resp.set_cookie(
                     "mhide_auth",
                     _auth_token(pw),
                     httponly=True,
+                    secure=(cfg.app_env == "production"),
                     samesite="lax",
                     max_age=60 * 60 * 24 * 30,
                 )
@@ -780,6 +929,7 @@ def create_app() -> FastAPI:
                   (SELECT COUNT(*) FROM leads) AS total_leads,
                   (SELECT COUNT(*) FROM leads WHERE need_bucket = 'hot') AS qualified_hot,
                   (SELECT COUNT(*) FROM leads WHERE need_bucket = 'warm') AS qualified_warm,
+                  (SELECT COUNT(*) FROM leads WHERE need_bucket = 'skip' OR status = 'skipped') AS skipped_leads,
                   (SELECT COUNT(*) FROM leads WHERE call_dm_only = TRUE) AS call_dm_leads,
                   (SELECT COUNT(*) FROM leads WHERE status = 'replied') AS replied_leads,
                   (SELECT COUNT(*) FROM leads WHERE status = 'won') AS won_leads,
@@ -800,6 +950,7 @@ def create_app() -> FastAPI:
         total_leads = int(counts_row["total_leads"] or 0)
         qualified_hot = int(counts_row["qualified_hot"] or 0)
         qualified_warm = int(counts_row["qualified_warm"] or 0)
+        skipped_leads = int(counts_row["skipped_leads"] or 0)
         call_dm_leads = int(counts_row["call_dm_leads"] or 0)
         replied_leads = int(counts_row["replied_leads"] or 0)
         won_leads = int(counts_row["won_leads"] or 0)
@@ -875,6 +1026,7 @@ def create_app() -> FastAPI:
                 "found": total_leads,
                 "hot": qualified_hot,
                 "warm": qualified_warm,
+                "skipped": skipped_leads,
                 "verified_emails": verified_contacts,
                 "call_dm_only": call_dm_leads,
                 "drafts_waiting": drafts_waiting,
@@ -945,15 +1097,20 @@ def create_app() -> FastAPI:
 
         leads = db.execute(stmt).scalars().all()
         lead_ids = [lead.id for lead in leads]
-        email_map: dict[int, tuple[str, str]] = {}
+        contact_map: dict[int, Contact] = {}
         real_sent_lead_ids: set[int] = set()
+        protected_lead_ids: set[int] = set()
         if lead_ids:
-            rows = db.execute(
-                select(Contact.lead_id, Contact.email, Contact.verification_status).where(
-                    Contact.lead_id.in_(lead_ids), Contact.is_primary.is_(True)
+            primary_contacts = (
+                db.execute(
+                    select(Contact).where(
+                        Contact.lead_id.in_(lead_ids), Contact.is_primary.is_(True)
+                    )
                 )
-            ).all()
-            email_map = {lid: (em, vs) for lid, em, vs in rows}
+                .scalars()
+                .all()
+            )
+            contact_map = {c.lead_id: c for c in primary_contacts}
             real_sent_lead_ids = set(
                 db.execute(
                     select(Message.lead_id)
@@ -966,17 +1123,20 @@ def create_app() -> FastAPI:
                     .distinct()
                 ).scalars()
             )
+            protected_lead_ids = _get_protected_lead_ids(db, lead_ids=lead_ids)
 
         results = []
         for lead in leads:
-            pair = email_map.get(lead.id)
-            primary_email = pair[0] if pair else None
-            ver_status = pair[1] if pair else None
+            p_contact = contact_map.get(lead.id)
+            primary_email = p_contact.email if p_contact else None
+            ver_status = p_contact.verification_status if p_contact else None
             if has_email is True and not primary_email:
                 continue
             if has_email is False and primary_email:
                 continue
-            item = _serialize_lead(lead, primary_email=primary_email)
+            item = _serialize_lead(
+                lead, primary_email=primary_email, primary_contact=p_contact
+            )
             if whatsapp_only is True and not item["whatsapp_capable"]:
                 continue
             if opened_only is True and int(item.get("email_opens") or 0) <= 0:
@@ -986,6 +1146,7 @@ def create_app() -> FastAPI:
                 continue
             item["verification_status"] = ver_status
             item["real_email_sent"] = is_real_sent
+            item["is_protected"] = lead.id in protected_lead_ids
             results.append(item)
         return results
 
@@ -1483,23 +1644,140 @@ def create_app() -> FastAPI:
                 select(Lead.campaign_id, func.count(Lead.id)).group_by(Lead.campaign_id)
             ).all()
         )
+        protected_ids = _get_protected_lead_ids(db)
+        protected_by_camp: dict[int, int] = {}
+        if protected_ids:
+            for cid, cnt in db.execute(
+                select(Lead.campaign_id, func.count(Lead.id))
+                .where(Lead.id.in_(protected_ids))
+                .group_by(Lead.campaign_id)
+            ).all():
+                protected_by_camp[int(cid)] = int(cnt)
+
+        seq_rows = db.execute(
+            select(Sequence.campaign_id, Sequence.state, func.count(Sequence.id)).group_by(
+                Sequence.campaign_id, Sequence.state
+            )
+        ).all()
+        draft_by_camp: dict[int, int] = {}
+        approved_by_camp: dict[int, int] = {}
+        for cid, st, cnt in seq_rows:
+            if st == "draft":
+                draft_by_camp[int(cid)] = int(cnt)
+            elif st in ("approved", "active"):
+                approved_by_camp[int(cid)] = approved_by_camp.get(int(cid), 0) + int(cnt)
+
         campaigns = (
             db.execute(select(Campaign).order_by(Campaign.id.desc())).scalars().all()
         )
         return [
-            _serialize_campaign(c, lead_count=int(counts.get(c.id, 0)))
+            _serialize_campaign(
+                c,
+                lead_count=int(counts.get(c.id, 0)),
+                protected_count=protected_by_camp.get(c.id, 0),
+                draft_count=draft_by_camp.get(c.id, 0),
+                approved_active_count=approved_by_camp.get(c.id, 0),
+            )
             for c in campaigns
         ]
 
+    @app.post("/campaigns/bulk-action", tags=["campaigns"])
+    def bulk_campaign_action(
+        payload: BulkCampaignActionRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Clear unapproved leads/drafts or safely delete unapproved campaigns while preserving all approved/active/sent outreach."""
+        if payload.campaign_ids:
+            target_campaigns = (
+                db.execute(
+                    select(Campaign).where(Campaign.id.in_(payload.campaign_ids))
+                )
+                .scalars()
+                .all()
+            )
+        else:
+            if payload.action == "delete_selected_safe":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Select at least one campaign to delete.",
+                )
+            target_campaigns = db.execute(select(Campaign)).scalars().all()
+
+        if not target_campaigns:
+            return {
+                "action": payload.action,
+                "unapproved_leads_cleared": 0,
+                "campaigns_deleted": 0,
+                "campaigns_preserved_with_approved": 0,
+                "protected_leads_kept": 0,
+            }
+
+        camp_ids = [c.id for c in target_campaigns]
+        protected_ids = _get_protected_lead_ids(db, campaign_ids=camp_ids)
+
+        all_camp_leads = db.execute(
+            select(Lead.id, Lead.campaign_id).where(Lead.campaign_id.in_(camp_ids))
+        ).all()
+        unprotected_lead_ids: list[int] = []
+        protected_count_by_camp: dict[int, int] = {}
+        for lid, cid in all_camp_leads:
+            if lid in protected_ids:
+                protected_count_by_camp[int(cid)] = protected_count_by_camp.get(int(cid), 0) + 1
+            else:
+                unprotected_lead_ids.append(int(lid))
+
+        # Clear unapproved leads WITHOUT adding DeletedLead tombstones so fresh searches work cleanly!
+        cleared_leads = _bulk_cascade_delete_leads(db, unprotected_lead_ids)
+
+        campaigns_deleted = 0
+        campaigns_preserved = 0
+        for camp in target_campaigns:
+            has_protected = protected_count_by_camp.get(camp.id, 0) > 0
+            if payload.action in ("delete_unapproved_campaigns", "delete_selected_safe"):
+                if not has_protected:
+                    db.execute(delete(SendLog).where(SendLog.campaign_id == camp.id))
+                    db.delete(camp)
+                    campaigns_deleted += 1
+                else:
+                    camp.last_scan_at = None
+                    campaigns_preserved += 1
+            else:
+                camp.last_scan_at = None
+
+        db.commit()
+        return {
+            "action": payload.action,
+            "unapproved_leads_cleared": cleared_leads,
+            "campaigns_deleted": campaigns_deleted,
+            "campaigns_preserved_with_approved": campaigns_preserved,
+            "protected_leads_kept": len(protected_ids),
+        }
+
     @app.delete("/campaigns/{campaign_id}", tags=["campaigns"])
     def delete_campaign(
-        campaign_id: int, db: Session = Depends(get_db)
+        campaign_id: int,
+        protect_approved: bool = Query(default=False),
+        db: Session = Depends(get_db),
     ) -> dict[str, Any]:
         campaign = db.get(Campaign, campaign_id)
         if campaign is None:
             raise HTTPException(
                 status_code=404, detail=f"Campaign {campaign_id} not found."
             )
+        if protect_approved:
+            res = bulk_campaign_action(
+                BulkCampaignActionRequest(
+                    action="delete_selected_safe",
+                    campaign_ids=[campaign_id],
+                ),
+                db=db,
+            )
+            return {
+                "deleted": res["campaigns_deleted"] > 0,
+                "preserved_with_approved": res["campaigns_preserved_with_approved"] > 0,
+                "unapproved_leads_cleared": res["unapproved_leads_cleared"],
+                "protected_leads_kept": res["protected_leads_kept"],
+                "id": campaign_id,
+            }
         # Preserve permanent tombstones for already-emailed leads so they are never re-contacted
         camp_leads = (
             db.execute(select(Lead).where(Lead.campaign_id == campaign_id))
@@ -1981,11 +2259,15 @@ def create_app() -> FastAPI:
             .scalars()
             .all()
         )
-        primary_email = next((c.email for c in contacts if c.is_primary), None)
-        data = _serialize_lead(lead, primary_email=primary_email)
+        primary_contact = next((c for c in contacts if c.is_primary), None)
+        primary_email = primary_contact.email if primary_contact else None
+        data = _serialize_lead(
+            lead, primary_email=primary_email, primary_contact=primary_contact
+        )
         data["brand_summary"] = lead.brand_summary
         data["audit"] = _serialize_audit(lead.audit)
-        data["contacts"] = [_serialize_contact(c) for c in contacts]
+        data["contacts"] = [_serialize_contact(c, lead.root_domain) for c in contacts]
+        data["is_protected"] = bool(_get_protected_lead_ids(db, lead_ids=[lead.id]))
         data["real_email_sent"] = (
             db.execute(
                 select(Message.id)
@@ -2161,7 +2443,7 @@ def create_app() -> FastAPI:
 
         db.commit()
         db.refresh(existing)
-        return _serialize_contact(existing)
+        return _serialize_contact(existing, lead.root_domain)
 
     @app.get("/outreach/autopilot", tags=["outreach"])
     def autopilot_status_route(db: Session = Depends(get_db)) -> dict[str, Any]:
@@ -2736,6 +3018,57 @@ def create_app() -> FastAPI:
         db.execute(delete(Lead).where(Lead.id == lead_id))
         db.commit()
         return {"deleted": True, "id": lead_id}
+
+    @app.post("/leads/bulk-action", tags=["leads"])
+    def bulk_leads_action(
+        payload: BulkLeadActionRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Bulk clear unapproved leads (allowing fresh re-search) or permanently delete & block them."""
+        unique_ids = list(dict.fromkeys(payload.lead_ids))
+        protected_ids = (
+            _get_protected_lead_ids(db, lead_ids=unique_ids)
+            if payload.protect_approved_and_sent
+            else set()
+        )
+        target_ids = [lid for lid in unique_ids if lid not in protected_ids]
+        if not target_ids:
+            return {
+                "action": payload.action,
+                "deleted": 0,
+                "protected_skipped": len(protected_ids),
+                "blocked_rediscovery": payload.action == "delete_and_block",
+            }
+
+        target_leads = (
+            db.execute(select(Lead).where(Lead.id.in_(target_ids))).scalars().all()
+        )
+        affected_campaign_ids = {int(l.campaign_id) for l in target_leads}
+
+        if payload.action == "delete_and_block":
+            for lead in target_leads:
+                was_sent = lead.status in ("sent", "replied", "won", "bounced", "suppressed")
+                record_lead_tombstone(
+                    db, lead, reason="already_emailed" if was_sent else "deleted"
+                )
+
+        removed = _bulk_cascade_delete_leads(db, [l.id for l in target_leads])
+        if payload.action == "clear_allow_research" and affected_campaign_ids:
+            for camp in (
+                db.execute(
+                    select(Campaign).where(Campaign.id.in_(affected_campaign_ids))
+                )
+                .scalars()
+                .all()
+            ):
+                camp.last_scan_at = None
+
+        db.commit()
+        return {
+            "action": payload.action,
+            "deleted": removed,
+            "protected_skipped": len(protected_ids),
+            "blocked_rediscovery": payload.action == "delete_and_block",
+        }
 
     @app.delete("/leads/{lead_id}", tags=["leads"])
     def delete_lead(lead_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:

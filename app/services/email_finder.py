@@ -208,6 +208,10 @@ _PERSONAL_ROLE_LOCAL_PARTS = {
 
 _CONTACT_PATH_HINTS = (
     "contact",
+    "kontakt",
+    "contacto",
+    "contatti",
+    "get-in-touch",
     "about",
     "team",
     "staff",
@@ -227,6 +231,7 @@ _CONTACT_PATH_HINTS = (
 _FALLBACK_CONTACT_PATHS = (
     "/contact",
     "/contact-us",
+    "/kontakt",
     "/impressum",
     "/about",
     "/about-us",
@@ -271,8 +276,13 @@ def is_junk_email(email: str) -> bool:
     return False
 
 
-def classify_and_rank_email(email: str, lead_root_domain: str | None = None) -> tuple[str, int]:
-    """Return (contact_type, rank_score) prioritizing decision-makers & brand domains."""
+def classify_and_rank_email(
+    email: str,
+    lead_root_domain: str | None = None,
+    *,
+    source: str | None = None,
+) -> tuple[str, int]:
+    """Return (contact_type, rank_score) prioritizing decision-makers, official brand domains & on-site sources."""
     local, domain = email.split("@", 1)
     root = extract_root_domain(domain) or domain
 
@@ -294,7 +304,101 @@ def classify_and_rank_email(email: str, lead_root_domain: str | None = None) -> 
     elif root in _FREE_WEBMAIL_DOMAINS:
         score -= 12
 
+    if source in ("website", "manual"):
+        score += 5
+    elif source == "search":
+        # Search snippets are less authoritative than crawled official website pages
+        score -= 10
+
     return contact_type, max(1, min(100, score))
+
+
+def describe_contact_verification_tier(
+    contact: Contact,
+    lead_root_domain: str | None = None,
+) -> dict[str, Any]:
+    """Return honest verification tier metadata distinguishing domain MX from confirmed mailbox existence."""
+    v_status = contact.verification_status or "unverified"
+    src = (contact.source or "unknown").lower()
+    c_root = extract_root_domain(contact.domain or "") or (contact.domain or "").lower()
+    l_root = (lead_root_domain or "").lower().removeprefix("www.")
+
+    if v_status == "invalid" or contact.is_disposable or contact.mx_valid is False:
+        return {
+            "tier": "invalid",
+            "label": "Invalid / No Mail Server",
+            "safe_for_auto_send": False,
+            "note": "Domain has no valid mail server or failed syntax/disposable check.",
+        }
+    if v_status == "risky":
+        return {
+            "tier": "risky",
+            "label": "Risky / Uncertain Match",
+            "safe_for_auto_send": False,
+            "note": "Uncertain match or typo risk — manual verification required before sending.",
+        }
+    mx_confirmed = (contact.mx_valid is True) or (
+        v_status == "valid" and contact.mx_valid is not False
+    )
+    if v_status != "valid" or not mx_confirmed:
+        return {
+            "tier": "dns_unconfirmed",
+            "label": "DNS Unconfirmed",
+            "safe_for_auto_send": False,
+            "note": "DNS MX check did not complete; mailbox and domain unconfirmed.",
+        }
+    # MX is valid — remember MX proves domain accepts mail, NOT SMTP mailbox existence!
+    if src in ("website", "manual", "overpass", "nominatim", "osm"):
+        if l_root and c_root == l_root:
+            return {
+                "tier": "onsite_domain_mx",
+                "label": "On-Site Official Domain · MX Valid",
+                "safe_for_auto_send": True,
+                "note": "Published directly on official business site/listing; domain MX accepts mail (mailbox not SMTP-probed).",
+            }
+        if c_root in _FREE_WEBMAIL_DOMAINS:
+            return {
+                "tier": "onsite_webmail_mx",
+                "label": "Published Webmail · MX Valid",
+                "safe_for_auto_send": True,
+                "note": "Published on business site/listing using consumer webmail.",
+            }
+        return {
+            "tier": "published_custom_mx",
+            "label": "Published Email · MX Valid",
+            "safe_for_auto_send": True,
+            "note": "Published on business listing; domain MX accepts mail.",
+        }
+
+    # Third-party search snippet source
+    if l_root and c_root == l_root:
+        return {
+            "tier": "search_domain_mx",
+            "label": "Search Snippet · Domain MX Only",
+            "safe_for_auto_send": False,
+            "note": "Found via web search snippet on matching domain; MX confirms domain receives mail, not individual mailbox.",
+        }
+    return {
+        "tier": "search_unconfirmed_mx",
+        "label": "Search Match · Unconfirmed Mailbox",
+        "safe_for_auto_send": False,
+        "note": "Found via external search snippet; review manually before sending.",
+    }
+
+
+def decode_cloudflare_email(hex_str: str) -> str | None:
+    """Decode Cloudflare `data-cfemail` XOR-obfuscated hex string into plain email."""
+    clean_hex = (hex_str or "").strip()
+    if "#" in clean_hex:
+        clean_hex = clean_hex.rsplit("#", 1)[-1].strip()
+    if len(clean_hex) < 6 or len(clean_hex) % 2 != 0:
+        return None
+    try:
+        key = int(clean_hex[:2], 16)
+        chars = [chr(int(clean_hex[i : i + 2], 16) ^ key) for i in range(2, len(clean_hex), 2)]
+        return normalize_email("".join(chars))
+    except ValueError:
+        return None
 
 
 def extract_emails_from_html(html: str) -> list[str]:
@@ -313,6 +417,12 @@ def extract_emails_from_html(html: str) -> list[str]:
     # 1. Explicit mailto: links (highest confidence)
     for link in soup.select('a[href^="mailto:" i]'):
         _add(link.get("href"))
+
+    # 1b. Cloudflare Email Protection (`data-cfemail` attributes & `/cdn-cgi/l/email-protection#...` links)
+    for cf_el in soup.select("[data-cfemail]"):
+        _add(decode_cloudflare_email(str(cf_el.get("data-cfemail") or "")))
+    for cf_link in soup.select('a[href*="email-protection#" i]'):
+        _add(decode_cloudflare_email(str(cf_link.get("href") or "")))
 
     # 2. Structured data JSON-LD blocks
     for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
@@ -616,6 +726,8 @@ class MXOnlyVerifier(EmailVerifierAdapter):
         mx_valid, mx_hosts, detail = self._lookup_mx(domain)
         if mx_valid is True:
             status = "valid"
+            if not detail:
+                detail = "Domain MX records verified (confirms domain accepts mail; individual mailbox not SMTP-probed)"
         elif mx_valid is False:
             status = "invalid"
         else:
@@ -741,7 +853,19 @@ async def find_and_verify_for_lead(
             invalid_count += 1
             continue
         ver = await active_verifier.verify(email)
-        ctype, rank = classify_and_rank_email(email, lead.root_domain)
+        ctype, rank = classify_and_rank_email(email, lead.root_domain, source=source)
+
+        # Downgrade low-confidence third-party search webmail guesses to 'risky' unless domain matches brand
+        effective_status = ver.status
+        email_root = extract_root_domain(email.split("@", 1)[1]) or email.split("@", 1)[1]
+        if (
+            ver.status == "valid"
+            and source == "search"
+            and email_root in _FREE_WEBMAIL_DOMAINS
+            and lead.root_domain
+        ):
+            # Business already has an official website domain, so an external search-scraped free webmail is questionable
+            effective_status = "risky"
 
         contact = existing_map.get(email)
         if contact is None:
@@ -755,6 +879,9 @@ async def find_and_verify_for_lead(
             )
             db.add(contact)
             saved_count += 1
+        elif source == "website" and contact.source == "search":
+            # Upgrade provenance if subsequently confirmed directly on the business's own website
+            contact.source = "website"
 
         contact.contact_type = ctype
         contact.rank_score = rank
@@ -762,13 +889,13 @@ async def find_and_verify_for_lead(
         contact.is_disposable = ver.is_disposable
         contact.mx_valid = ver.mx_valid
         contact.mx_hosts_json = ver.mx_hosts
-        contact.verification_status = ver.status
+        contact.verification_status = effective_status
         contact.verified_at = now
         contact.is_primary = False
 
-        if ver.status == "valid":
+        if effective_status == "valid":
             valid_contacts.append(contact)
-        elif ver.status == "invalid":
+        elif effective_status == "invalid":
             invalid_count += 1
 
     from app.services.owner_finder import extract_decision_maker_name
@@ -795,10 +922,17 @@ async def find_and_verify_for_lead(
         lead.metadata_json = meta
 
     # Promote best valid contact to primary; otherwise route lead to free WhatsApp/DM queue.
+    from app.services.scanner import build_qualification_breakdown
+
     if valid_contacts:
         valid_contacts.sort(key=lambda c: c.rank_score, reverse=True)
         valid_contacts[0].is_primary = True
         lead.call_dm_only = False
+        meta = dict(lead.metadata_json or {})
+        meta["qualification"] = build_qualification_breakdown(
+            lead, primary_contact=valid_contacts[0]
+        )
+        lead.metadata_json = meta
         if lead.need_bucket == "skip":
             lead.status = "skipped"
             return False, saved_count, invalid_count
@@ -806,6 +940,9 @@ async def find_and_verify_for_lead(
             lead.status = "qualified" if lead.need_bucket == "hot" else "warm"
         return True, saved_count, invalid_count
 
+    meta = dict(lead.metadata_json or {})
+    meta["qualification"] = build_qualification_breakdown(lead, primary_contact=None)
+    lead.metadata_json = meta
     if lead.need_bucket == "skip":
         lead.status = "skipped"
         return False, saved_count, invalid_count

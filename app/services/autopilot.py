@@ -21,7 +21,11 @@ from app.services.copywriter import (
     lint_draft,
 )
 from app.services.discovery import run_discovery
-from app.services.email_finder import find_and_verify_for_lead, run_email_finding
+from app.services.email_finder import (
+    describe_contact_verification_tier,
+    find_and_verify_for_lead,
+    run_email_finding,
+)
 from app.services.inbox_monitor import poll_inbox_once
 from app.services.jobs import make_session_factory
 from app.services.places_enricher import (
@@ -188,6 +192,9 @@ def _auto_approve_clean_drafts(db: Session) -> int:
             continue
         contact = db.get(Contact, seq.contact_id)
         if contact is None or contact.verification_status != "valid":
+            continue
+        ver_tier = describe_contact_verification_tier(contact, lead.root_domain)
+        if not ver_tier.get("safe_for_auto_send", False):
             continue
         flags = get_lead_quality_flags(lead, recipient_email=contact.email)
         if any(f.get("level") == "danger" for f in flags):

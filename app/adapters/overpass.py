@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -101,6 +102,62 @@ def _extract_social_raw(tags: dict[str, str]) -> str | None:
     return None
 
 
+_LIFECYCLE_PREFIXES = (
+    "disused:",
+    "abandoned:",
+    "demolished:",
+    "removed:",
+    "razed:",
+    "was:",
+    "construction:",
+    "proposed:",
+)
+
+_NON_PROSPECT_AMENITIES = {
+    "school",
+    "university",
+    "college",
+    "kindergarten",
+    "hospital",
+    "police",
+    "fire_station",
+    "townhall",
+    "courthouse",
+    "library",
+    "place_of_worship",
+    "prison",
+    "embassy",
+    "post_office",
+}
+
+
+def _is_closed_or_unsuitable_osm_poi(tags: dict[str, str]) -> bool:
+    """Return True if OSM tags indicate a closed, abandoned, or public/government facility."""
+    for k, v in tags.items():
+        kl = str(k).lower()
+        vl = str(v).strip().lower()
+        if kl.startswith(_LIFECYCLE_PREFIXES) and vl not in ("no", "false", "0"):
+            return True
+        if kl in ("disused", "abandoned", "demolished", "closed", "ruins") and vl in (
+            "yes",
+            "true",
+            "1",
+        ):
+            return True
+    if tags.get("end_date"):
+        return True
+    oh = str(tags.get("opening_hours") or "").strip().lower()
+    if oh in ("closed", "off", "permanently closed"):
+        return True
+    op_type = str(tags.get("operator:type") or "").strip().lower()
+    if op_type in ("public", "government", "municipal", "military"):
+        return True
+    amenity = str(tags.get("amenity") or "").strip().lower()
+    if amenity in _NON_PROSPECT_AMENITIES:
+        return True
+    return False
+
+
 def parse_overpass_elements(
     elements: list[dict[str, Any]],
     *,
@@ -118,6 +175,12 @@ def parse_overpass_elements(
         tags = el.get("tags") or {}
         name = (tags.get("name") or "").strip()
         if not name:
+            continue
+        if _is_closed_or_unsuitable_osm_poi(tags):
+            continue
+
+        addr_cc = str(tags.get("addr:country") or "").strip().upper()
+        if addr_cc and len(addr_cc) == 2 and country_code and addr_cc != country_code.strip().upper():
             continue
 
         osm_type = str(el.get("type") or "node")
@@ -152,6 +215,7 @@ def parse_overpass_elements(
             "osm_type": osm_type,
             "osm_id": osm_id,
             "has_brand_tag": bool(tags.get("brand") or tags.get("brand:wikidata")),
+            "has_brand_wikidata": bool(tags.get("brand:wikidata")),
         }
         for meta_key in (
             "opening_hours",
@@ -316,20 +380,31 @@ class OverpassAdapter(LeadSourceAdapter):
             transport=self._transport,
         ) as client:
             for mirror in self.mirrors:
-                try:
-                    response = await client.post(mirror, data={"data": query})
-                    if response.status_code in (429, 500, 502, 503, 504):
-                        errors.append(f"{mirror}: HTTP {response.status_code}")
-                        continue
-                    response.raise_for_status()
-                    data = response.json()
-                    if not isinstance(data, dict) or "elements" not in data:
-                        errors.append(f"{mirror}: unexpected JSON payload")
-                        continue
-                    return data
-                except (httpx.HTTPError, ValueError) as exc:
-                    errors.append(f"{mirror}: {exc}")
-                    continue
+                max_attempts = 1 if self._transport is not None else 2
+                for attempt in range(max_attempts):
+                    try:
+                        response = await client.post(mirror, data={"data": query})
+                        if response.status_code in (429, 500, 502, 503, 504):
+                            if attempt + 1 < max_attempts and response.status_code in (502, 503, 504):
+                                await asyncio.sleep(0.35)
+                                continue
+                            errors.append(f"{mirror}: HTTP {response.status_code}")
+                            break
+                        response.raise_for_status()
+                        data = response.json()
+                        if not isinstance(data, dict) or "elements" not in data:
+                            errors.append(f"{mirror}: unexpected JSON payload")
+                            break
+                        return data
+                    except (httpx.TransportError, httpx.TimeoutException) as exc:
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.35)
+                            continue
+                        errors.append(f"{mirror}: {exc}")
+                        break
+                    except (httpx.HTTPError, ValueError) as exc:
+                        errors.append(f"{mirror}: {exc}")
+                        break
 
         raise RuntimeError(
             "All Overpass mirrors failed. Details: " + "; ".join(errors)
