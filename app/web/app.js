@@ -865,6 +865,7 @@ async function loadLeads() {
   if (hasEmail) params.set("has_email", hasEmail);
   if (state.leadWhatsappOnly) params.set("whatsapp_only", "true");
   if (state.leadOpenedOnly) params.set("opened_only", "true");
+  if (!status && !state.leadOpenedOnly) params.set("hide_contacted", "true");
 
   try {
     const leads = await api(`/leads?${params.toString()}`);
@@ -880,7 +881,7 @@ async function loadLeads() {
             .filter((fl) => fl.level === "danger")
             .map((fl) => `<span class="badge danger" style="margin-top:3px;">⚠ ${esc(fl.label)}</span>`)
             .join(" ");
-          return `<tr class="clickable" onclick="openLeadDrawer(${l.id})">
+          return `<tr class="clickable ${l.real_email_sent ? "lead-sent" : ""}" onclick="openLeadDrawer(${l.id})">
             <td><strong>${esc(l.business_name)}</strong><div class="muted" style="font-size:11.5px;">${esc(l.niche_key.replaceAll("_", " "))}</div>${flagsHtml ? `<div>${flagsHtml}</div>` : ""}</td>
             <td>${esc(l.city)}, ${esc(l.country_code)}</td>
             <td>
@@ -892,6 +893,7 @@ async function loadLeads() {
             <td class="mono">${l.primary_email ? `${esc(l.primary_email)} <span class="badge ${esc(l.verification_status || "")}">${esc(l.verification_status || "")}</span>` : (l.whatsapp_capable ? `<span class="badge ok">💬 WhatsApp</span>` : (l.social_url ? `<span class="badge info">📸 IG / Social</span>` : `<span class="badge warn">⌕ Lookup</span>`))}</td>
             <td>
               <span class="badge ${esc(l.status)}">${esc(l.status)}</span>
+              ${l.real_email_sent ? `<div style="margin-top:4px;"><span class="badge verify-sent">✉ EMAIL SENT — VERIFY</span></div>` : ""}
               ${l.email_opens > 0 ? `<div style="margin-top:4px;"><span class="badge ok">📖 Opened ${l.email_opens}×${l.last_open_client ? ` · ${esc(l.last_open_client)}` : ""}</span></div>` : ""}
             </td>
           </tr>`;
@@ -988,11 +990,26 @@ async function openLeadDrawer(leadId) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-sm btn-ok" onclick="setLeadStatus(${d.id}, 'won')">Mark Won</button>
         <button class="btn btn-sm" onclick="setLeadStatus(${d.id}, 'replied')">Mark Replied</button>
-        <button class="btn btn-sm btn-danger" onclick="setLeadStatus(${d.id}, 'suppressed')">Suppress</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteLead(${d.id}, ${d.real_email_sent})">Delete Lead</button>
       </div>
     `;
   } catch (e) {
     content.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`;
+  }
+}
+
+async function deleteLead(leadId, wasSent) {
+  const sentWarning = wasSent
+    ? " This lead has a real sent email; review or copy anything you need first."
+    : "";
+  if (!confirm(`Permanently delete lead #${leadId} and its related data, including contacts, audit, and email history?${sentWarning}`)) return;
+  try {
+    await api(`/leads/${leadId}/delete`, { method: "POST" });
+    document.getElementById("lead-drawer-backdrop").classList.remove("open");
+    toast(`Deleted lead #${leadId}.`, "info");
+    await Promise.all([loadLeads(), loadOverview()]);
+  } catch (e) {
+    toast(`Delete failed: ${e.message}`, "err");
   }
 }
 
@@ -1665,6 +1682,7 @@ document.querySelectorAll("#lead-quick-pills button").forEach((btn) => {
     if (p === "warm") document.getElementById("filter-lead-bucket").value = "warm";
     if (p === "has_email") document.getElementById("filter-lead-email").value = "true";
     if (p === "call_dm") document.getElementById("filter-lead-email").value = "false";
+    if (p === "sent") document.getElementById("filter-lead-status").value = "sent";
     if (p === "replied") document.getElementById("filter-lead-status").value = "replied";
     if (p === "won") document.getElementById("filter-lead-status").value = "won";
     loadLeads();

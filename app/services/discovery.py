@@ -14,7 +14,7 @@ from app.adapters.base import LeadSourceAdapter, RawLead
 from app.adapters.nominatim import NominatimAdapter
 from app.adapters.overpass import OverpassAdapter
 from app.adapters.search_api import SearchAPIAdapter
-from app.models import Campaign, Contact, Lead, SendLog
+from app.models import Campaign, Contact, DeletedLead, Lead, SendLog
 from app.presets import get_city_preset
 from app.services.normalization import (
     is_suppressed,
@@ -80,10 +80,44 @@ def _build_adapters(
     return adapters
 
 
+def record_lead_tombstone(
+    db: Session,
+    lead: Lead,
+    *,
+    reason: str = "deleted",
+) -> None:
+    """Persist a permanent tombstone so a deleted or already-emailed business never reappears."""
+    existing = db.execute(
+        select(DeletedLead).where(
+            DeletedLead.source == lead.source,
+            DeletedLead.source_ref == lead.source_ref,
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        db.add(
+            DeletedLead(
+                source=lead.source,
+                source_ref=lead.source_ref,
+                normalized_name=lead.normalized_name,
+                city=lead.city,
+                root_domain=lead.root_domain,
+                normalized_phone=lead.normalized_phone,
+                reason=reason,
+            )
+        )
+    else:
+        existing.normalized_name = existing.normalized_name or lead.normalized_name
+        existing.city = existing.city or lead.city
+        existing.root_domain = existing.root_domain or lead.root_domain
+        existing.normalized_phone = existing.normalized_phone or lead.normalized_phone
+        if reason == "already_emailed":
+            existing.reason = reason
+
+
 def _preload_dedup_sets(
     db: Session,
 ) -> tuple[set[tuple[str, str]], set[str], set[str], set[tuple[str, str]]]:
-    """Load existing identifiers once for fast batch deduplication."""
+    """Load existing + deleted/emailed identifiers once for fast batch deduplication."""
     rows = db.execute(
         select(
             Lead.source,
@@ -101,6 +135,25 @@ def _preload_dedup_sets(
     seen_name_city: set[tuple[str, str]] = set()
 
     for source, source_ref, root_domain, norm_phone, norm_name, city in rows:
+        seen_refs.add((source, source_ref))
+        if root_domain:
+            seen_domains.add(root_domain.lower())
+        if norm_phone:
+            seen_phones.add(norm_phone)
+        if norm_name and city:
+            seen_name_city.add((norm_name, city.strip().lower()))
+
+    deleted_rows = db.execute(
+        select(
+            DeletedLead.source,
+            DeletedLead.source_ref,
+            DeletedLead.root_domain,
+            DeletedLead.normalized_phone,
+            DeletedLead.normalized_name,
+            DeletedLead.city,
+        )
+    ).all()
+    for source, source_ref, root_domain, norm_phone, norm_name, city in deleted_rows:
         seen_refs.add((source, source_ref))
         if root_domain:
             seen_domains.add(root_domain.lower())

@@ -334,6 +334,27 @@ class SuppressionEntry(Base):
     )
 
 
+class DeletedLead(Base):
+    """Permanent tombstones for deleted or already-emailed leads so they never reappear in discovery."""
+
+    __tablename__ = "deleted_leads"
+    __table_args__ = (
+        UniqueConstraint("source", "source_ref", name="uq_deleted_leads_source_ref"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_ref: Mapped[str] = mapped_column(String(180), nullable=False)
+    normalized_name: Mapped[str | None] = mapped_column(String(220), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    root_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    normalized_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reason: Mapped[str] = mapped_column(String(32), default="deleted", nullable=False)
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class SendLog(Base):
     """Audit trail of scans, sends, bounces, replies, and safety events."""
 

@@ -20,7 +20,7 @@ from app.adapters.overpass import (
 )
 from app.config import Settings, get_settings
 from app.db import create_db_engine, init_db
-from app.models import Campaign, Contact, Lead, SendLog, SuppressionEntry
+from app.models import Campaign, Contact, DeletedLead, Lead, SendLog, SuppressionEntry
 from app.services.discovery import DiscoverySummary, run_discovery
 from app.services.normalization import (
     extract_root_domain,
@@ -329,6 +329,41 @@ def test_discovery_dedup_suppression_and_contact_creation(tmp_path: Path) -> Non
         assert db.query(SendLog).filter_by(event_type="scan").count() == 2
         db.refresh(camp)
         assert camp.last_scan_at is not None
+    finally:
+        db.close()
+
+
+def test_discovery_skips_leads_explicitly_deleted_by_source_ref(tmp_path: Path) -> None:
+    db = _make_session(tmp_path)
+    try:
+        camp = Campaign(
+            name="Austin Dentists",
+            country_code="US",
+            city="Austin",
+            city_preset_key="us_austin",
+            timezone="America/Chicago",
+            niche_key="dentist",
+        )
+        db.add(camp)
+        db.add(DeletedLead(source="overpass", source_ref="node/deleted-1"))
+        db.commit()
+
+        raw_lead = RawLead(
+            source="overpass",
+            source_ref="node/deleted-1",
+            business_name="Deleted Dental",
+            niche_key="dentist",
+            city="Austin",
+            country_code="US",
+            timezone="America/Chicago",
+        )
+        summary = asyncio.run(
+            run_discovery(db, camp.id, adapters=[_FakeAdapter([raw_lead])])
+        )
+
+        assert summary.inserted == 0
+        assert summary.duplicates_skipped == 1
+        assert db.query(Lead).count() == 0
     finally:
         db.close()
 

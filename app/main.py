@@ -24,6 +24,7 @@ from app.db import get_db, get_db_diagnostics, init_db
 from app.models import (
     Campaign,
     Contact,
+    DeletedLead,
     Lead,
     Message,
     SendLog,
@@ -45,7 +46,7 @@ from app.services.copywriter import (
     lint_draft,
     update_draft_message,
 )
-from app.services.discovery import run_discovery
+from app.services.discovery import record_lead_tombstone, run_discovery
 from app.services.email_finder import run_email_finding
 from app.services.inbox_monitor import evaluate_bounce_circuit_breaker, poll_inbox_once
 from app.services.assistant import (
@@ -914,6 +915,7 @@ def create_app() -> FastAPI:
         call_dm_only: bool | None = Query(default=None),
         whatsapp_only: bool | None = Query(default=None),
         opened_only: bool | None = Query(default=None),
+        hide_contacted: bool = Query(default=False),
         status: str | None = Query(default=None),
         need_bucket: str | None = Query(default=None),
         q: str | None = Query(default=None),
@@ -927,6 +929,10 @@ def create_app() -> FastAPI:
             stmt = stmt.where(Lead.call_dm_only.is_(call_dm_only))
         if status:
             stmt = stmt.where(Lead.status == status)
+        elif hide_contacted and not opened_only:
+            stmt = stmt.where(
+                Lead.status.not_in(("sent", "replied", "won", "bounced", "suppressed"))
+            )
         if need_bucket:
             stmt = stmt.where(Lead.need_bucket == need_bucket)
         if q and q.strip():
@@ -949,6 +955,7 @@ def create_app() -> FastAPI:
         leads = db.execute(stmt).scalars().all()
         lead_ids = [lead.id for lead in leads]
         email_map: dict[int, tuple[str, str]] = {}
+        real_sent_lead_ids: set[int] = set()
         if lead_ids:
             rows = db.execute(
                 select(Contact.lead_id, Contact.email, Contact.verification_status).where(
@@ -956,6 +963,18 @@ def create_app() -> FastAPI:
                 )
             ).all()
             email_map = {lid: (em, vs) for lid, em, vs in rows}
+            real_sent_lead_ids = set(
+                db.execute(
+                    select(Message.lead_id)
+                    .where(
+                        Message.lead_id.in_(lead_ids),
+                        Message.direction == "out",
+                        Message.status == "sent",
+                        Message.dry_run.is_(False),
+                    )
+                    .distinct()
+                ).scalars()
+            )
 
         results = []
         for lead in leads:
@@ -971,7 +990,11 @@ def create_app() -> FastAPI:
                 continue
             if opened_only is True and int(item.get("email_opens") or 0) <= 0:
                 continue
+            is_real_sent = lead.id in real_sent_lead_ids
+            if hide_contacted and not status and not opened_only and is_real_sent:
+                continue
             item["verification_status"] = ver_status
+            item["real_email_sent"] = is_real_sent
             results.append(item)
         return results
 
@@ -1194,6 +1217,7 @@ def create_app() -> FastAPI:
     @app.get("/search", tags=["dashboard"])
     def global_search(
         q: str = Query(min_length=1, max_length=120),
+        include_contacted: bool = Query(default=False),
         limit: int = Query(default=12, ge=1, le=50),
         db: Session = Depends(get_db),
     ) -> dict[str, Any]:
@@ -1220,20 +1244,24 @@ def create_app() -> FastAPI:
         contact_lead_ids = select(Contact.lead_id).where(
             func.lower(Contact.email).like(needle)
         )
+        lead_search_stmt = select(Lead).where(
+            or_(
+                func.lower(Lead.business_name).like(needle),
+                func.lower(Lead.city).like(needle),
+                func.lower(func.coalesce(Lead.root_domain, "")).like(needle),
+                func.lower(func.coalesce(Lead.phone, "")).like(needle),
+                func.lower(Lead.niche_key).like(needle),
+                func.lower(Lead.status).like(needle),
+                Lead.id.in_(contact_lead_ids),
+            )
+        )
+        if not include_contacted and term not in ("sent", "replied", "won", "bounced", "suppressed", "skipped"):
+            lead_search_stmt = lead_search_stmt.where(
+                Lead.status.not_in(("sent", "replied", "won", "bounced", "suppressed", "skipped"))
+            )
         matching_leads = (
             db.execute(
-                select(Lead)
-                .where(
-                    or_(
-                        func.lower(Lead.business_name).like(needle),
-                        func.lower(Lead.city).like(needle),
-                        func.lower(func.coalesce(Lead.root_domain, "")).like(needle),
-                        func.lower(func.coalesce(Lead.phone, "")).like(needle),
-                        func.lower(Lead.niche_key).like(needle),
-                        func.lower(Lead.status).like(needle),
-                        Lead.id.in_(contact_lead_ids),
-                    )
-                )
+                lead_search_stmt
                 .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
                 .limit(limit)
             )
@@ -1481,6 +1509,15 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=404, detail=f"Campaign {campaign_id} not found."
             )
+        # Preserve permanent tombstones for already-emailed leads so they are never re-contacted
+        camp_leads = (
+            db.execute(select(Lead).where(Lead.campaign_id == campaign_id))
+            .scalars()
+            .all()
+        )
+        for lead in camp_leads:
+            if lead.status in ("sent", "replied", "won", "bounced", "suppressed"):
+                record_lead_tombstone(db, lead, reason="already_emailed")
         db.delete(campaign)
         db.commit()
         return {"deleted": True, "id": campaign_id}
@@ -1648,11 +1685,15 @@ def create_app() -> FastAPI:
                 continue
             lead = seq.lead
             if payload.delete_permanently:
+                has_sent = any(m.status == "sent" for m in seq.messages)
                 for msg in list(seq.messages):
                     if msg.status != "sent":
                         db.delete(msg)
                 db.delete(seq)
                 if lead is not None:
+                    record_lead_tombstone(
+                        db, lead, reason="already_emailed" if has_sent else "deleted"
+                    )
                     lead.status = "skipped"
                 deleted += 1
                 processed += 1
@@ -1871,6 +1912,8 @@ def create_app() -> FastAPI:
                     detail=f"Sent step {msg.step} to {contact.email} ({lead.business_name})",
                 )
             )
+            if not result.dry_run:
+                record_lead_tombstone(db, lead, reason="already_emailed")
             db.commit()
             if not result.dry_run:
                 send_telegram_alert(
@@ -1952,6 +1995,19 @@ def create_app() -> FastAPI:
         data["brand_summary"] = lead.brand_summary
         data["audit"] = _serialize_audit(lead.audit)
         data["contacts"] = [_serialize_contact(c) for c in contacts]
+        data["real_email_sent"] = (
+            db.execute(
+                select(Message.id)
+                .where(
+                    Message.lead_id == lead.id,
+                    Message.direction == "out",
+                    Message.status == "sent",
+                    Message.dry_run.is_(False),
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
         return data
 
     @app.get("/campaigns/{campaign_id}/leads", tags=["leads"])
@@ -2684,6 +2740,23 @@ def create_app() -> FastAPI:
         lead.status = payload.status
         db.commit()
         return {"id": lead.id, "status": lead.status}
+
+    def remove_lead(lead_id: int, db: Session) -> dict[str, Any]:
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        record_lead_tombstone(db, lead, reason="deleted")
+        db.delete(lead)
+        db.commit()
+        return {"deleted": True, "id": lead_id}
+
+    @app.delete("/leads/{lead_id}", tags=["leads"])
+    def delete_lead(lead_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+        return remove_lead(lead_id, db)
+
+    @app.post("/leads/{lead_id}/delete", tags=["leads"])
+    def delete_lead_compat(lead_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+        return remove_lead(lead_id, db)
 
     @app.get("/suppression", tags=["safety"])
     def list_suppression(db: Session = Depends(get_db)) -> list[dict[str, Any]]:

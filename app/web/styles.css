@@ -644,6 +644,19 @@ tr.clickable:hover td {
   cursor: pointer;
 }
 
+tr.clickable.lead-sent td {
+  background: rgba(245, 158, 11, 0.10);
+}
+
+tr.clickable.lead-sent:hover td {
+  background: rgba(245, 158, 11, 0.18);
+}
+
+.badge.verify-sent {
+  background: var(--warn-bg);
+  color: #fcd34d;
+}
+
 .mono { font-family: var(--mono); font-size: 12px; }
 .muted { color: var(--muted); }
 

@@ -331,7 +331,33 @@ def test_phase7_search_lead_edit_manual_email_jobs_and_autopilot_api(
         assert ov["autopilot"]["enabled"] is True
         assert ov["warmup"]["stage"]
 
-        # 9. Delete campaign removes it cleanly
+        lead_row = next(lead for lead in client.get("/leads").json() if lead["id"] == lid)
+        assert lead_row["real_email_sent"] is False
+        with SessionCls() as db:
+            db.add(
+                Message(
+                    lead_id=lid,
+                    direction="out",
+                    step=1,
+                    subject="Sent email for verification",
+                    body="Sent by autopilot",
+                    status="sent",
+                    dry_run=False,
+                )
+            )
+            db.commit()
+        lead_row = next(lead for lead in client.get("/leads").json() if lead["id"] == lid)
+        assert lead_row["real_email_sent"] is True
+        assert client.get(f"/leads/{lid}").json()["real_email_sent"] is True
+
+        # 9. Sent leads can be deleted from the lead drawer without suppressing the email
+        delete_res = client.post(f"/leads/{lid}/delete")
+        assert delete_res.status_code == 200
+        assert delete_res.json() == {"deleted": True, "id": lid}
+        assert all(lead["id"] != lid for lead in client.get("/leads").json())
+        assert client.post(f"/leads/{lid}/delete").status_code == 404
+
+        # 10. Delete campaign removes it cleanly
         del_res = client.delete(f"/campaigns/{cid}")
         assert del_res.status_code == 200
         assert client.get("/campaigns").json() == []

@@ -117,8 +117,35 @@ def init_db(target_engine: Engine | None = None, settings: Settings | None = Non
     else:
         eng = engine
     Base.metadata.create_all(bind=eng)
+    _ensure_deleted_leads_columns(eng)
     with sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)() as db:
         seed_default_settings(db, settings=cfg)
+
+
+def _ensure_deleted_leads_columns(eng: Engine) -> None:
+    """Safely add new tombstone columns to existing SQLite / Postgres deleted_leads tables."""
+    from sqlalchemy import inspect
+
+    try:
+        inspector = inspect(eng)
+        if "deleted_leads" not in inspector.get_table_names():
+            return
+        existing = {col["name"] for col in inspector.get_columns("deleted_leads")}
+        migrations = (
+            ("normalized_name", "VARCHAR(220)"),
+            ("city", "VARCHAR(120)"),
+            ("root_domain", "VARCHAR(255)"),
+            ("normalized_phone", "VARCHAR(32)"),
+            ("reason", "VARCHAR(32) DEFAULT 'deleted'"),
+        )
+        with eng.begin() as conn:
+            for col_name, col_type in migrations:
+                if col_name not in existing:
+                    conn.execute(
+                        text(f'ALTER TABLE deleted_leads ADD COLUMN {col_name} {col_type}')
+                    )
+    except Exception:
+        pass
 
 
 def get_db_diagnostics(target_engine: Engine | None = None) -> dict[str, Any]:

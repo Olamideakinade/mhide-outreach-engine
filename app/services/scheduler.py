@@ -438,6 +438,10 @@ def run_scheduler_tick(
             summary.sent += 1
             summary.sent_today += 1
             summary.details.append(f"{event_type} seq={seq.id} step={msg.step} to={contact.email}")
+            if not result.dry_run:
+                from app.services.discovery import record_lead_tombstone
+
+                record_lead_tombstone(db, lead, reason="already_emailed")
         else:
             msg.status = "failed"
             msg.error_message = result.error
