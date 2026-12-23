@@ -1152,14 +1152,19 @@ async function deleteLead(leadId, wasSent) {
   document.getElementById("lead-drawer-backdrop").classList.remove("open");
   const row = document.getElementById(`lead-row-${leadId}`);
   if (row) row.remove();
+  state.selectedLeadIds.delete(leadId);
+  state.visibleLeads = (state.visibleLeads || []).filter((l) => l.id !== leadId);
+  updateLeadBulkUI();
   const navLeads = document.getElementById("nav-leads-count");
   if (navLeads) navLeads.textContent = String(Math.max(0, (Number(navLeads.textContent) || 1) - 1));
   try {
     await api(`/leads/${leadId}/delete`, { method: "POST" });
     toast(`Deleted lead #${leadId} permanently.`, "info");
+    loadOverview();
   } catch (e) {
     toast(`Delete failed: ${e.message}`, "err");
     loadLeads();
+    loadOverview();
   }
 }
 
@@ -1423,9 +1428,12 @@ async function deleteSeqOne(seqId, name) {
       body: JSON.stringify({ sequence_ids: [seqId], delete_permanently: true }),
     });
     toast(`Deleted "${name}" permanently.`, "info");
+    loadDrafts();
+    loadOverview();
   } catch (e) {
     toast(`Delete failed: ${e.message}`, "err");
     loadDrafts();
+    loadOverview();
   }
 }
 
@@ -1920,11 +1928,18 @@ document.getElementById("btn-refresh-leads").addEventListener("click", loadLeads
 const campSelectAllEl = document.getElementById("camp-select-all");
 if (campSelectAllEl) {
   campSelectAllEl.addEventListener("change", (e) => {
+    const checked = e.target.checked;
     for (const c of state.campaigns) {
-      if (e.target.checked) state.selectedCampaignIds.add(c.id);
+      if (checked) state.selectedCampaignIds.add(c.id);
       else state.selectedCampaignIds.delete(c.id);
+      const row = document.getElementById(`camp-row-${c.id}`);
+      if (row) {
+        row.classList.toggle("row-selected", checked);
+        const cb = row.querySelector('input[type="checkbox"]');
+        if (cb) cb.checked = checked;
+      }
     }
-    loadCampaigns();
+    updateCampaignBulkUI();
   });
 }
 const btnCampClearSel = document.getElementById("btn-camp-clear-selected");
@@ -2000,12 +2015,19 @@ if (btnClearAllUnapprovedCamps) {
 const leadSelectAllEl = document.getElementById("lead-select-all");
 if (leadSelectAllEl) {
   leadSelectAllEl.addEventListener("change", (e) => {
+    const checked = e.target.checked;
     for (const l of state.visibleLeads || []) {
       if (l.is_protected) continue;
-      if (e.target.checked) state.selectedLeadIds.add(l.id);
+      if (checked) state.selectedLeadIds.add(l.id);
       else state.selectedLeadIds.delete(l.id);
+      const row = document.getElementById(`lead-row-${l.id}`);
+      if (row) {
+        row.classList.toggle("row-selected", checked);
+        const cb = row.querySelector('input[type="checkbox"]');
+        if (cb && !cb.disabled) cb.checked = checked;
+      }
     }
-    loadLeads();
+    updateLeadBulkUI();
   });
 }
 const btnLeadClearSel = document.getElementById("btn-lead-clear-selected");
@@ -2014,6 +2036,7 @@ if (btnLeadClearSel) {
     const ids = Array.from(state.selectedLeadIds);
     if (!ids.length) return;
     if (!confirm(`Clear ${ids.length} selected unapproved lead(s) without blocking them (so future searches can re-fetch them fresh)?`)) return;
+    btnLeadClearSel.disabled = true;
     try {
       const res = await api("/leads/bulk-action", {
         method: "POST",
@@ -2024,15 +2047,19 @@ if (btnLeadClearSel) {
         }),
       });
       state.selectedLeadIds.clear();
+      const navLeads = document.getElementById("nav-leads-count");
+      if (navLeads && res.deleted) {
+        navLeads.textContent = String(Math.max(0, (Number(navLeads.textContent) || 0) - res.deleted));
+      }
       toast(
         `Cleared ${res.deleted} lead(s) for fresh re-search` +
           (res.protected_skipped ? ` (${res.protected_skipped} approved/sent protected)` : ""),
         "ok"
       );
-      loadLeads();
-      loadOverview();
+      await Promise.all([loadLeads(), loadCampaigns(), loadOverview()]);
     } catch (e) {
       toast(`Bulk clear failed: ${e.message}`, "err");
+      updateLeadBulkUI();
     }
   });
 }
@@ -2042,6 +2069,7 @@ if (btnLeadDelSel) {
     const ids = Array.from(state.selectedLeadIds);
     if (!ids.length) return;
     if (!confirm(`Permanently delete & block ${ids.length} selected unapproved lead(s) so they never appear again?`)) return;
+    btnLeadDelSel.disabled = true;
     try {
       const res = await api("/leads/bulk-action", {
         method: "POST",
@@ -2052,15 +2080,19 @@ if (btnLeadDelSel) {
         }),
       });
       state.selectedLeadIds.clear();
+      const navLeads = document.getElementById("nav-leads-count");
+      if (navLeads && res.deleted) {
+        navLeads.textContent = String(Math.max(0, (Number(navLeads.textContent) || 0) - res.deleted));
+      }
       toast(
         `Deleted & permanently blocked ${res.deleted} lead(s)` +
           (res.protected_skipped ? ` (${res.protected_skipped} approved/sent protected)` : ""),
         "ok"
       );
-      loadLeads();
-      loadOverview();
+      await Promise.all([loadLeads(), loadCampaigns(), loadOverview()]);
     } catch (e) {
       toast(`Bulk delete failed: ${e.message}`, "err");
+      updateLeadBulkUI();
     }
   });
 }

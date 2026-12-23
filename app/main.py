@@ -47,7 +47,11 @@ from app.services.copywriter import (
     lint_draft,
     update_draft_message,
 )
-from app.services.discovery import record_lead_tombstone, run_discovery
+from app.services.discovery import (
+    record_lead_tombstone,
+    record_lead_tombstones_batch,
+    run_discovery,
+)
 from app.services.email_finder import (
     MXOnlyVerifier,
     describe_contact_verification_tier,
@@ -1784,9 +1788,10 @@ def create_app() -> FastAPI:
             .scalars()
             .all()
         )
-        for lead in camp_leads:
-            if lead.status in ("sent", "replied", "won", "bounced", "suppressed"):
-                record_lead_tombstone(db, lead, reason="already_emailed")
+        emailed_leads = [
+            l for l in camp_leads if l.status in ("sent", "replied", "won", "bounced", "suppressed")
+        ]
+        record_lead_tombstones_batch(db, emailed_leads, default_reason="already_emailed")
         db.delete(campaign)
         db.commit()
         return {"deleted": True, "id": campaign_id}
@@ -3045,11 +3050,7 @@ def create_app() -> FastAPI:
         affected_campaign_ids = {int(l.campaign_id) for l in target_leads}
 
         if payload.action == "delete_and_block":
-            for lead in target_leads:
-                was_sent = lead.status in ("sent", "replied", "won", "bounced", "suppressed")
-                record_lead_tombstone(
-                    db, lead, reason="already_emailed" if was_sent else "deleted"
-                )
+            record_lead_tombstones_batch(db, target_leads, default_reason="deleted")
 
         removed = _bulk_cascade_delete_leads(db, [l.id for l in target_leads])
         if payload.action == "clear_allow_research" and affected_campaign_ids:

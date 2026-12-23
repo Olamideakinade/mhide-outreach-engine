@@ -91,6 +91,21 @@ def record_lead_tombstone(
     reason: str = "deleted",
 ) -> None:
     """Persist a permanent tombstone so a deleted or already-emailed business never reappears."""
+    # Check pending objects in the current session first (session uses autoflush=False)
+    for pending in db.new:
+        if (
+            isinstance(pending, DeletedLead)
+            and pending.source == lead.source
+            and pending.source_ref == lead.source_ref
+        ):
+            pending.normalized_name = pending.normalized_name or lead.normalized_name
+            pending.city = pending.city or lead.city
+            pending.root_domain = pending.root_domain or lead.root_domain
+            pending.normalized_phone = pending.normalized_phone or lead.normalized_phone
+            if reason == "already_emailed":
+                pending.reason = reason
+            return
+
     existing = db.execute(
         select(DeletedLead).where(
             DeletedLead.source == lead.source,
@@ -116,6 +131,73 @@ def record_lead_tombstone(
         existing.normalized_phone = existing.normalized_phone or lead.normalized_phone
         if reason == "already_emailed":
             existing.reason = reason
+
+
+def record_lead_tombstones_batch(
+    db: Session,
+    leads: list[Lead],
+    *,
+    default_reason: str = "deleted",
+) -> None:
+    """Fast, duplicate-safe batch tombstone upsert (1 query instead of N roundtrips)."""
+    if not leads:
+        return
+
+    # 1. Deduplicate incoming leads by (source, source_ref)
+    by_key: dict[tuple[str, str], tuple[Lead, str]] = {}
+    for lead in leads:
+        key = (lead.source, lead.source_ref)
+        reason = (
+            "already_emailed"
+            if lead.status in ("sent", "replied", "won", "bounced", "suppressed")
+            else default_reason
+        )
+        if key not in by_key or reason == "already_emailed":
+            by_key[key] = (lead, reason)
+
+    # 2. Index already-pending tombstones in this session
+    pending_map: dict[tuple[str, str], DeletedLead] = {
+        (obj.source, obj.source_ref): obj
+        for obj in db.new
+        if isinstance(obj, DeletedLead)
+    }
+
+    # 3. Fetch all existing DB tombstones for these source_refs in one query
+    refs = list({k[1] for k in by_key})
+    existing_map: dict[tuple[str, str], DeletedLead] = {}
+    for start in range(0, len(refs), 250):
+        chunk = refs[start : start + 250]
+        rows = (
+            db.execute(
+                select(DeletedLead).where(DeletedLead.source_ref.in_(chunk))
+            )
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            existing_map[(row.source, row.source_ref)] = row
+
+    for key, (lead, reason) in by_key.items():
+        target = existing_map.get(key) or pending_map.get(key)
+        if target is None:
+            tomb = DeletedLead(
+                source=lead.source,
+                source_ref=lead.source_ref,
+                normalized_name=lead.normalized_name,
+                city=lead.city,
+                root_domain=lead.root_domain,
+                normalized_phone=lead.normalized_phone,
+                reason=reason,
+            )
+            db.add(tomb)
+            pending_map[key] = tomb
+        else:
+            target.normalized_name = target.normalized_name or lead.normalized_name
+            target.city = target.city or lead.city
+            target.root_domain = target.root_domain or lead.root_domain
+            target.normalized_phone = target.normalized_phone or lead.normalized_phone
+            if reason == "already_emailed":
+                target.reason = reason
 
 
 @dataclass

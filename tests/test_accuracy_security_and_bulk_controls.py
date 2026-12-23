@@ -700,6 +700,49 @@ def test_bulk_clear_and_delete_protects_approved_active_and_sent_outreach(
         assert l_res.json()["deleted"] == 1
         assert l_res.json()["protected_skipped"] == 1
 
+        # 2b. Pre-existing tombstone for a lead's (source, source_ref) must NOT crash delete_and_block!
+        with SessionCls() as db:
+            pre_tomb = Lead(
+                campaign_id=unapp_id,
+                business_name="Already Tombstoned Salon",
+                normalized_name="already tombstoned salon",
+                niche_key="salon_spa",
+                city="Miami",
+                country_code="US",
+                timezone="America/New_York",
+                source="nominatim",
+                source_ref="node/dup-tomb-1",
+                status="new",
+            )
+            db.add(pre_tomb)
+            db.add(
+                DeletedLead(
+                    source="nominatim",
+                    source_ref="node/dup-tomb-1",
+                    normalized_name="already tombstoned salon",
+                    city="Miami",
+                    reason="deleted",
+                )
+            )
+            db.commit()
+            dup_lead_id = pre_tomb.id
+
+        blk_res = client.post(
+            "/leads/bulk-action",
+            json={
+                "lead_ids": [dup_lead_id],
+                "action": "delete_and_block",
+                "protect_approved_and_sent": True,
+            },
+        )
+        assert blk_res.status_code == 200
+        assert blk_res.json()["deleted"] == 1
+
+        # Clean up that test tombstone so the assertion below verifies clear_unapproved adds 0 tombstones
+        with SessionCls() as db:
+            db.query(DeletedLead).delete()
+            db.commit()
+
         # 3. Global 'delete_unapproved_campaigns' deletes Miami campaign, clears unapproved draft in Austin,
         #    and keeps Austin campaign + both Approved and Sent sequences 100% intact!
         c_res = client.post(
