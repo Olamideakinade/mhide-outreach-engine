@@ -30,6 +30,7 @@ from app.services.places_enricher import (
 )
 from app.services.scanner import get_lead_quality_flags, run_campaign_scan
 from app.services.scheduler import (
+    get_all_runtime_settings,
     get_runtime_setting,
     run_scheduler_tick,
     set_runtime_setting,
@@ -61,15 +62,21 @@ class AutopilotCycleResult:
         return asdict(self)
 
 
-def get_autopilot_status(db: Session, settings: Settings | None = None) -> dict[str, Any]:
+def get_autopilot_status(
+    db: Session,
+    settings: Settings | None = None,
+    *,
+    runtime_map: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     cfg = settings or get_settings()
-    enabled = bool(get_runtime_setting(db, "autopilot_enabled", False))
-    interval_min = int(get_runtime_setting(db, "autopilot_interval_minutes", 10) or 10)
-    auto_replenish = bool(get_runtime_setting(db, "autopilot_auto_replenish", True))
-    auto_approve_clean = bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False))
-    min_queue = int(get_runtime_setting(db, "autopilot_min_queue", 5) or 5)
-    last_run_at = get_runtime_setting(db, "autopilot_last_run_at", None)
-    last_summary = get_runtime_setting(db, "autopilot_last_summary", None)
+    rt = runtime_map if runtime_map is not None else get_all_runtime_settings(db)
+    enabled = bool(rt.get("autopilot_enabled", False))
+    interval_min = int(rt.get("autopilot_interval_minutes", 10) or 10)
+    auto_replenish = bool(rt.get("autopilot_auto_replenish", True))
+    auto_approve_clean = bool(rt.get("autopilot_auto_approve_clean", False))
+    min_queue = int(rt.get("autopilot_min_queue", 5) or 5)
+    last_run_at = rt.get("autopilot_last_run_at", None)
+    last_summary = rt.get("autopilot_last_summary", None)
     return {
         "enabled": enabled,
         "interval_minutes": max(2, min(interval_min, 120)),
@@ -78,11 +85,9 @@ def get_autopilot_status(db: Session, settings: Settings | None = None) -> dict[
         "min_queue": max(1, min(min_queue, 50)),
         "last_run_at": last_run_at,
         "last_summary": last_summary,
-        "dry_run": bool(get_runtime_setting(db, "dry_run", cfg.dry_run)),
-        "global_pause": bool(get_runtime_setting(db, "global_pause", False)),
-        "circuit_breaker_tripped": bool(
-            get_runtime_setting(db, "circuit_breaker_tripped", False)
-        ),
+        "dry_run": bool(rt.get("dry_run", cfg.dry_run)),
+        "global_pause": bool(rt.get("global_pause", False)),
+        "circuit_breaker_tripped": bool(rt.get("circuit_breaker_tripped", False)),
     }
 
 

@@ -881,7 +881,7 @@ async function loadLeads() {
             .filter((fl) => fl.level === "danger")
             .map((fl) => `<span class="badge danger" style="margin-top:3px;">⚠ ${esc(fl.label)}</span>`)
             .join(" ");
-          return `<tr class="clickable ${l.real_email_sent ? "lead-sent" : ""}" onclick="openLeadDrawer(${l.id})">
+          return `<tr id="lead-row-${l.id}" class="clickable ${l.real_email_sent ? "lead-sent" : ""}" onclick="openLeadDrawer(${l.id})">
             <td><strong>${esc(l.business_name)}</strong><div class="muted" style="font-size:11.5px;">${esc(l.niche_key.replaceAll("_", " "))}</div>${flagsHtml ? `<div>${flagsHtml}</div>` : ""}</td>
             <td>${esc(l.city)}, ${esc(l.country_code)}</td>
             <td>
@@ -1003,13 +1003,18 @@ async function deleteLead(leadId, wasSent) {
     ? " This lead has a real sent email; review or copy anything you need first."
     : "";
   if (!confirm(`Permanently delete lead #${leadId} and its related data, including contacts, audit, and email history?${sentWarning}`)) return;
+  // Optimistic instant UI removal (0ms perceived latency)
+  document.getElementById("lead-drawer-backdrop").classList.remove("open");
+  const row = document.getElementById(`lead-row-${leadId}`);
+  if (row) row.remove();
+  const navLeads = document.getElementById("nav-leads-count");
+  if (navLeads) navLeads.textContent = String(Math.max(0, (Number(navLeads.textContent) || 1) - 1));
   try {
     await api(`/leads/${leadId}/delete`, { method: "POST" });
-    document.getElementById("lead-drawer-backdrop").classList.remove("open");
-    toast(`Deleted lead #${leadId}.`, "info");
-    await Promise.all([loadLeads(), loadOverview()]);
+    toast(`Deleted lead #${leadId} permanently.`, "info");
   } catch (e) {
     toast(`Delete failed: ${e.message}`, "err");
+    loadLeads();
   }
 }
 
@@ -1260,18 +1265,22 @@ function renderDrafts() {
 }
 
 async function deleteSeqOne(seqId, name) {
-  if (!confirm(`Delete sequence for "${name}" and skip this lead?`)) return;
+  if (!confirm(`Delete sequence for "${name}" and block this lead from reappearing?`)) return;
+  // Optimistic instant card removal
+  const card = document.getElementById(`seq-card-${seqId}`);
+  if (card) card.remove();
+  state.selectedDraftIds.delete(seqId);
+  state.drafts = state.drafts.filter((s) => s.id !== seqId);
+  updateBulkSelectionUI();
   try {
     await api("/sequences/bulk-discard", {
       method: "POST",
       body: JSON.stringify({ sequence_ids: [seqId], delete_permanently: true }),
     });
-    state.selectedDraftIds.delete(seqId);
-    toast(`Deleted "${name}" and marked lead skipped.`, "info");
-    loadDrafts();
-    loadOverview();
+    toast(`Deleted "${name}" permanently.`, "info");
   } catch (e) {
     toast(`Delete failed: ${e.message}`, "err");
+    loadDrafts();
   }
 }
 
@@ -1290,13 +1299,17 @@ async function saveMessage(msgId) {
 }
 
 async function approveSeq(seqId) {
+  // Optimistic instant feedback
+  const card = document.getElementById(`seq-card-${seqId}`);
+  const activeState = document.getElementById("filter-draft-state")?.value;
+  if (card && activeState === "draft") card.remove();
   try {
     await api(`/sequences/${seqId}/approve`, { method: "POST" });
-    toast("Sequence approved! Click Send Now anytime or let Autopilot send it.", "ok");
+    toast("Sequence approved! Autopilot will send it in local business hours.", "ok");
     loadDrafts();
-    loadOverview();
   } catch (e) {
     toast(`Approve blocked: ${e.message}`, "err");
+    loadDrafts();
   }
 }
 

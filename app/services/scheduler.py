@@ -43,6 +43,12 @@ class SchedulerTickSummary:
         return asdict(self)
 
 
+def get_all_runtime_settings(db: Session) -> dict[str, Any]:
+    """Fetch all runtime settings in 1 single SQL query (huge speedup over remote Postgres)."""
+    rows = db.execute(select(AppSetting.key, AppSetting.value_json)).all()
+    return {str(k): v for k, v in rows}
+
+
 def get_runtime_setting(db: Session, key: str, default: Any = None) -> Any:
     row = db.get(AppSetting, key)
     return default if row is None else row.value_json

@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app import __version__
@@ -99,6 +99,7 @@ from app.services.whatsapp_verifier import (
 )
 from app.services.scheduler import (
     count_sent_today,
+    get_all_runtime_settings,
     get_runtime_setting,
     run_scheduler_tick,
     set_runtime_setting,
@@ -766,8 +767,9 @@ def create_app() -> FastAPI:
     @app.get("/overview", tags=["dashboard"])
     def dashboard_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
         cfg = get_settings()
+        rt = get_all_runtime_settings(db)
         tripped, bounce_rate = evaluate_bounce_circuit_breaker(db, settings=cfg)
-        raw_cap = get_runtime_setting(db, "daily_cap", cfg.default_daily_cap)
+        raw_cap = rt.get("daily_cap", cfg.default_daily_cap)
         daily_cap = cfg.effective_daily_cap(int(raw_cap))
 
         counts_row = db.execute(
@@ -821,15 +823,11 @@ def create_app() -> FastAPI:
 
         return {
             "status": {
-                "dry_run": bool(get_runtime_setting(db, "dry_run", cfg.dry_run)),
-                "review_mode": bool(get_runtime_setting(db, "review_mode", cfg.review_mode)),
-                "global_pause": bool(get_runtime_setting(db, "global_pause", False)),
-                "circuit_breaker_tripped": bool(
-                    get_runtime_setting(db, "circuit_breaker_tripped", tripped)
-                ),
-                "circuit_breaker_reason": str(
-                    get_runtime_setting(db, "circuit_breaker_reason", "")
-                ),
+                "dry_run": bool(rt.get("dry_run", cfg.dry_run)),
+                "review_mode": bool(rt.get("review_mode", cfg.review_mode)),
+                "global_pause": bool(rt.get("global_pause", False)),
+                "circuit_breaker_tripped": bool(rt.get("circuit_breaker_tripped", tripped)),
+                "circuit_breaker_reason": str(rt.get("circuit_breaker_reason", "")),
                 "sent_today": count_sent_today(db),
                 "daily_cap": daily_cap,
                 "hard_daily_ceiling": cfg.hard_daily_ceiling,
@@ -845,28 +843,21 @@ def create_app() -> FastAPI:
                 "telegram_configured": bool(cfg.telegram_bot_token.strip()),
                 "telegram_chat_linked": bool(
                     (cfg.telegram_chat_id or "").strip()
-                    or str(get_runtime_setting(db, "telegram_chat_id", "")).strip()
+                    or str(rt.get("telegram_chat_id", "")).strip()
                 ),
                 "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
                 "cloud_sync_url": cfg.cloud_sync_url.strip(),
                 "shared_postgres_active": not cfg.is_sqlite,
-                "open_tracking_enabled": bool(
-                    get_runtime_setting(db, "open_tracking_enabled", True)
-                ),
-                "open_tracking_mode": str(
-                    get_runtime_setting(db, "open_tracking_mode", "all") or "all"
-                ),
+                "open_tracking_enabled": bool(rt.get("open_tracking_enabled", True)),
+                "open_tracking_mode": str(rt.get("open_tracking_mode", "all") or "all"),
                 "offer_summary": str(
-                    get_runtime_setting(
-                        db,
+                    rt.get(
                         "offer_summary",
                         "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote",
                     )
                     or ""
                 ),
-                "autopilot_auto_sync": bool(
-                    get_runtime_setting(db, "autopilot_auto_sync", True)
-                ),
+                "autopilot_auto_sync": bool(rt.get("autopilot_auto_sync", True)),
                 "public_base_url": cfg.public_base_url,
                 "phone_url": (
                     f"http://{lan_ip}:{cfg.port}"
@@ -874,7 +865,7 @@ def create_app() -> FastAPI:
                     else None
                 ),
             },
-            "autopilot": get_autopilot_status(db, settings=cfg),
+            "autopilot": get_autopilot_status(db, settings=cfg, runtime_map=rt),
             "warmup": {
                 **get_warmup_recommendation(real_sent, cfg.is_gmail_address),
                 "real_sent_total": real_sent,
@@ -2203,19 +2194,16 @@ def create_app() -> FastAPI:
     @app.get("/outreach/status", tags=["outreach"])
     def outreach_status(db: Session = Depends(get_db)) -> dict[str, Any]:
         cfg = get_settings()
+        rt = get_all_runtime_settings(db)
         tripped, bounce_rate = evaluate_bounce_circuit_breaker(db, settings=cfg)
-        raw_cap = get_runtime_setting(db, "daily_cap", cfg.default_daily_cap)
+        raw_cap = rt.get("daily_cap", cfg.default_daily_cap)
         daily_cap = cfg.effective_daily_cap(int(raw_cap))
         return {
-            "dry_run": bool(get_runtime_setting(db, "dry_run", cfg.dry_run)),
-            "review_mode": bool(get_runtime_setting(db, "review_mode", cfg.review_mode)),
-            "global_pause": bool(get_runtime_setting(db, "global_pause", False)),
-            "circuit_breaker_tripped": bool(
-                get_runtime_setting(db, "circuit_breaker_tripped", tripped)
-            ),
-            "circuit_breaker_reason": str(
-                get_runtime_setting(db, "circuit_breaker_reason", "")
-            ),
+            "dry_run": bool(rt.get("dry_run", cfg.dry_run)),
+            "review_mode": bool(rt.get("review_mode", cfg.review_mode)),
+            "global_pause": bool(rt.get("global_pause", False)),
+            "circuit_breaker_tripped": bool(rt.get("circuit_breaker_tripped", tripped)),
+            "circuit_breaker_reason": str(rt.get("circuit_breaker_reason", "")),
             "sent_today": count_sent_today(db),
             "daily_cap": daily_cap,
             "hard_daily_ceiling": cfg.hard_daily_ceiling,
@@ -2231,28 +2219,21 @@ def create_app() -> FastAPI:
             "telegram_configured": bool(cfg.telegram_bot_token.strip()),
             "telegram_chat_linked": bool(
                 (cfg.telegram_chat_id or "").strip()
-                or str(get_runtime_setting(db, "telegram_chat_id", "")).strip()
+                or str(rt.get("telegram_chat_id", "")).strip()
             ),
             "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
             "cloud_sync_url": cfg.cloud_sync_url.strip(),
             "shared_postgres_active": not cfg.is_sqlite,
-            "open_tracking_enabled": bool(
-                get_runtime_setting(db, "open_tracking_enabled", True)
-            ),
-            "open_tracking_mode": str(
-                get_runtime_setting(db, "open_tracking_mode", "all") or "all"
-            ),
+            "open_tracking_enabled": bool(rt.get("open_tracking_enabled", True)),
+            "open_tracking_mode": str(rt.get("open_tracking_mode", "all") or "all"),
             "offer_summary": str(
-                get_runtime_setting(
-                    db,
+                rt.get(
                     "offer_summary",
                     "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote",
                 )
                 or ""
             ),
-            "autopilot_auto_sync": bool(
-                get_runtime_setting(db, "autopilot_auto_sync", True)
-            ),
+            "autopilot_auto_sync": bool(rt.get("autopilot_auto_sync", True)),
             "public_base_url": cfg.public_base_url,
         }
 
@@ -2507,7 +2488,7 @@ def create_app() -> FastAPI:
                     Lead.status.not_in(("skipped", "suppressed", "bounced", "won")),
                 )
                 .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
-                .limit(160)
+                .limit(60)
             )
             .unique()
             .scalars()
@@ -2746,7 +2727,13 @@ def create_app() -> FastAPI:
         if lead is None:
             raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
         record_lead_tombstone(db, lead, reason="deleted")
-        db.delete(lead)
+        # Direct SQL cascade avoids 6+ slow ORM lazy-load roundtrips over remote Neon Postgres
+        db.execute(delete(SendLog).where(SendLog.lead_id == lead_id))
+        db.execute(delete(Message).where(Message.lead_id == lead_id))
+        db.execute(delete(Sequence).where(Sequence.lead_id == lead_id))
+        db.execute(delete(Contact).where(Contact.lead_id == lead_id))
+        db.execute(delete(WebsiteAudit).where(WebsiteAudit.lead_id == lead_id))
+        db.execute(delete(Lead).where(Lead.id == lead_id))
         db.commit()
         return {"deleted": True, "id": lead_id}
 
