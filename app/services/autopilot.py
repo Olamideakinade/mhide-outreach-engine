@@ -501,7 +501,8 @@ async def run_autopilot_cycle(
         for camp in active_campaigns:
             if not force_replenish and replenished_this_cycle >= 2:
                 break
-            ready = _count_ready_sequences(db, camp.id)
+            camp_id = int(camp.id)
+            ready = _count_ready_sequences(db, camp_id)
             if not force_replenish and ready >= min_queue:
                 continue
             last_scan = camp.last_scan_at
@@ -510,18 +511,19 @@ async def run_autopilot_cycle(
             if not force_replenish and last_scan is not None and last_scan > cooldown_cutoff:
                 continue
             try:
-                d_sum = await run_discovery(db, camp.id, limit=20, use_cache=True)
-                await run_campaign_scan(db, camp.id, limit=20, use_pagespeed=False)
-                await run_campaign_places_enrichment(db, camp.id, limit=15, settings=cfg)
-                await run_email_finding(db, camp.id, limit=20)
-                c_sum = await generate_drafts_for_campaign(db, camp.id, limit=20)
+                d_sum = await run_discovery(db, camp_id, limit=20, use_cache=True)
+                await run_campaign_scan(db, camp_id, limit=20, use_pagespeed=False)
+                await run_campaign_places_enrichment(db, camp_id, limit=15, settings=cfg)
+                await run_email_finding(db, camp_id, limit=20)
+                c_sum = await generate_drafts_for_campaign(db, camp_id, limit=20)
                 result.campaigns_replenished += 1
                 result.leads_discovered += d_sum.inserted
                 result.drafts_created += c_sum.sequences_created
                 replenished_this_cycle += 1
             except Exception as exc:
+                db.rollback()
                 logger.exception(
-                    "Autopilot replenish failed for campaign %s: %s", camp.id, exc
+                    "Autopilot replenish failed for campaign %s: %s", camp_id, exc
                 )
 
         # Autonomous Campaign Expansion: if global open queue (draft + approved) is low
@@ -547,20 +549,22 @@ async def run_autopilot_cycle(
         ):
             new_camp = auto_create_next_campaign(db, now, settings=cfg)
             if new_camp is not None:
+                new_camp_id = int(new_camp.id)
                 result.campaigns_auto_created += 1
                 try:
-                    d_sum = await run_discovery(db, new_camp.id, limit=20, use_cache=True)
-                    await run_campaign_scan(db, new_camp.id, limit=20, use_pagespeed=False)
-                    await run_campaign_places_enrichment(db, new_camp.id, limit=15, settings=cfg)
-                    await run_email_finding(db, new_camp.id, limit=20)
-                    c_sum = await generate_drafts_for_campaign(db, new_camp.id, limit=20)
+                    d_sum = await run_discovery(db, new_camp_id, limit=20, use_cache=True)
+                    await run_campaign_scan(db, new_camp_id, limit=20, use_pagespeed=False)
+                    await run_campaign_places_enrichment(db, new_camp_id, limit=15, settings=cfg)
+                    await run_email_finding(db, new_camp_id, limit=20)
+                    c_sum = await generate_drafts_for_campaign(db, new_camp_id, limit=20)
                     result.campaigns_replenished += 1
                     result.leads_discovered += d_sum.inserted
                     result.drafts_created += c_sum.sequences_created
                 except Exception as exc:
+                    db.rollback()
                     logger.exception(
                         "Autopilot pipeline on newly auto-created campaign %s failed: %s",
-                        new_camp.id,
+                        new_camp_id,
                         exc,
                     )
 

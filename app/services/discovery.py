@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.adapters.base import LeadSourceAdapter, RawLead
@@ -447,6 +448,8 @@ async def run_discovery(
         )
     )
 
+    # Refresh dedup snapshot AFTER slow network discovery calls so concurrent cloud/local runs don't collide
+    dedup = _preload_dedup_state(db)
     summary.fetched = len(raw_batch)
 
     for raw in raw_batch:
@@ -501,44 +504,54 @@ async def run_discovery(
             summary.duplicates_skipped += 1
             continue
 
-        lead = Lead(
-            campaign_id=campaign.id,
-            business_name=raw.business_name.strip(),
-            normalized_name=norm_name,
-            niche_key=raw.niche_key or campaign.niche_key,
-            city=city_clean,
-            region=raw.region,
-            country_code=target_cc,
-            timezone=raw.timezone or campaign.timezone,
-            address=raw.address,
-            phone=raw.phone,
-            normalized_phone=norm_phone,
-            website_url=website_url,
-            root_domain=root_domain,
-            social_url=social_url,
-            source=raw.source,
-            source_ref=raw.source_ref,
-            status="new",
-            need_bucket="unscored",
-            metadata_json=raw.metadata or {},
-        )
-        db.add(lead)
-        db.flush()
+        try:
+            with db.begin_nested():
+                lead = Lead(
+                    campaign_id=campaign.id,
+                    business_name=raw.business_name.strip(),
+                    normalized_name=norm_name,
+                    niche_key=raw.niche_key or campaign.niche_key,
+                    city=city_clean,
+                    region=raw.region,
+                    country_code=target_cc,
+                    timezone=raw.timezone or campaign.timezone,
+                    address=raw.address,
+                    phone=raw.phone,
+                    normalized_phone=norm_phone,
+                    website_url=website_url,
+                    root_domain=root_domain,
+                    social_url=social_url,
+                    source=raw.source,
+                    source_ref=raw.source_ref,
+                    status="new",
+                    need_bucket="unscored",
+                    metadata_json=raw.metadata or {},
+                )
+                db.add(lead)
+                db.flush()
+
+                if clean_email:
+                    local_part, email_domain = clean_email.split("@", 1)
+                    contact = Contact(
+                        lead_id=lead.id,
+                        email=clean_email,
+                        local_part=local_part,
+                        domain=email_domain,
+                        source=raw.source,
+                        contact_type="unknown",
+                        syntax_valid=True,
+                        verification_status="unverified",
+                        is_primary=True,
+                    )
+                    db.add(contact)
+                    db.flush()
+        except IntegrityError:
+            # Another concurrent worker (e.g. Render Cloud + Local Mac sharing Neon DB) inserted this ref first
+            summary.duplicates_skipped += 1
+            dedup.seen_refs.add(ref_key)
+            continue
 
         if clean_email:
-            local_part, email_domain = clean_email.split("@", 1)
-            contact = Contact(
-                lead_id=lead.id,
-                email=clean_email,
-                local_part=local_part,
-                domain=email_domain,
-                source=raw.source,
-                contact_type="unknown",
-                syntax_valid=True,
-                verification_status="unverified",
-                is_primary=True,
-            )
-            db.add(contact)
             summary.with_email += 1
 
         # Track in-batch dedup state immediately
