@@ -97,9 +97,13 @@ from app.services.open_tracker import (
 )
 from app.services.telegram_notifier import (
     detect_and_save_chat_id,
+    dispatch_sequence_step_now,
     format_email_open_alert,
     format_sent_alert,
+    process_telegram_update,
+    push_pending_drafts_to_telegram,
     send_telegram_alert,
+    verify_telegram_webhook_secret,
 )
 from app.services.whatsapp_verifier import (
     build_whatsapp_send_url,
@@ -216,6 +220,7 @@ class AutopilotUpdateRequest(BaseModel):
     enabled: bool | None = None
     interval_minutes: int | None = Field(default=None, ge=2, le=120)
     auto_replenish: bool | None = None
+    auto_create_campaigns: bool | None = None
     auto_approve_clean: bool | None = None
     min_queue: int | None = Field(default=None, ge=1, le=50)
 
@@ -690,8 +695,12 @@ def create_app() -> FastAPI:
         pw = (cfg.dashboard_password or "").strip()
         path = request.url.path
 
-        # Public health check & signed open-pixel tracking remain reachable
-        if path == "/health" or path.startswith("/t/o/"):
+        # Public health check, signed open-pixel tracking & HMAC-verified Telegram HUD webhook remain reachable
+        if (
+            path == "/health"
+            or path.startswith("/t/o/")
+            or path.startswith("/telegram/webhook/")
+        ):
             return await call_next(request)
 
         if not pw:
@@ -2050,179 +2059,20 @@ def create_app() -> FastAPI:
         db: Session = Depends(get_db),
     ) -> dict[str, Any]:
         """Immediately dispatch the current step of one sequence (bypasses local time window)."""
-        from datetime import datetime, timezone
-        from app.adapters.gmail_smtp import GmailSMTPAdapter
-        from app.services.copywriter import lint_draft
-        from app.services.normalization import is_suppressed
-        from app.services.scheduler import (
-            _atomic_claim_message,
-            _get_effective_global_cap,
-            _get_thread_headers,
-            count_sent_today,
-            next_window_start_utc,
-        )
-
-        cfg = get_settings()
-        seq = db.get(Sequence, sequence_id)
-        if seq is None:
-            raise HTTPException(status_code=404, detail=f"Sequence {sequence_id} not found.")
-        if seq.state == "draft" and auto_approve:
-            try:
-                seq = approve_sequence(db, sequence_id)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            except PermissionError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-        if seq.state not in ("approved", "active"):
-            raise HTTPException(
-                status_code=409,
-                detail=f"Sequence is '{seq.state}'. Approve it before sending.",
+        try:
+            return dispatch_sequence_step_now(
+                db, sequence_id, auto_approve=auto_approve
             )
-        if bool(get_runtime_setting(db, "global_pause", False)):
-            raise HTTPException(status_code=409, detail="Global pause is ON. Resume sending first.")
-        if bool(get_runtime_setting(db, "circuit_breaker_tripped", False)):
-            raise HTTPException(status_code=409, detail="Bounce circuit breaker is tripped. Reset in Settings first.")
-
-        now = datetime.now(timezone.utc)
-        daily_cap = _get_effective_global_cap(db, cfg)
-        sent_today = count_sent_today(db, now_utc=now)
-        if sent_today >= daily_cap:
-            raise HTTPException(
-                status_code=429,
-                detail=f"Daily send cap reached ({sent_today}/{daily_cap}). Try again tomorrow or raise cap safely.",
-            )
-
-        lead = seq.lead
-        contact = db.get(Contact, seq.contact_id)
-        if contact is None:
-            raise HTTPException(status_code=400, detail="Sequence is missing a contact email.")
-        if is_suppressed(db, email=contact.email, domain=lead.root_domain):
-            raise HTTPException(status_code=409, detail="This contact/domain is on your suppression list.")
-
-        msg = db.execute(
-            select(Message)
-            .where(
-                Message.sequence_id == seq.id,
-                Message.direction == "out",
-                Message.step == seq.current_step,
-                Message.status == "approved",
-            )
-            .limit(1)
-        ).scalar_one_or_none()
-        if msg is None:
-            raise HTTPException(status_code=409, detail="No approved message found for the current step.")
-
-        lint = lint_draft(msg.step, msg.subject, msg.body)
-        if not lint.passed:
-            raise HTTPException(status_code=400, detail=f"Blocked by lint: {'; '.join(lint.issues)}")
-
-        dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
-        if not _atomic_claim_message(db, msg.id, now):
-            raise HTTPException(status_code=409, detail="Message was already claimed/sent.")
-
-        in_reply_to, references = _get_thread_headers(db, seq.id)
-        html_body: str | None = None
-        if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
-            track_mode = get_runtime_setting(db, "open_tracking_mode", "all")
-            if should_attach_open_pixel(msg.id, track_mode):
-                pixel_url = build_open_pixel_url(msg.id, settings=cfg)
-                html_body = build_tracked_html_body(msg.body, pixel_url)
-        mailer = GmailSMTPAdapter(settings=cfg)
-        result = mailer.send(
-            OutgoingEmail(
-                to_email=contact.email,
-                subject=msg.subject,
-                body=msg.body,
-                from_email=cfg.sender_email,
-                from_name=cfg.sender_name,
-                in_reply_to=in_reply_to,
-                references=references,
-                html_body=html_body,
-            ),
-            dry_run=dry_run,
-        )
-        campaign = seq.campaign
-        if result.success:
-            msg.status = "sent"
-            msg.dry_run = result.dry_run
-            msg.rfc_message_id = result.rfc_message_id
-            msg.in_reply_to = in_reply_to
-            msg.thread_ref = result.thread_ref
-            msg.sent_at = now
-            msg.error_message = None
-            lead.status = "sent"
-            if seq.current_step == 1:
-                seq.state = "active"
-                seq.current_step = 2
-                seq.next_send_at = next_window_start_utc(
-                    now,
-                    lead.timezone,
-                    min_days_ahead=campaign.seq_delay_step2_days,
-                    allowed_weekdays=campaign.send_weekdays_json,
-                    settings=cfg,
-                )
-            elif seq.current_step == 2:
-                seq.state = "active"
-                seq.current_step = 3
-                gap_days = max(1, campaign.seq_delay_step3_days - campaign.seq_delay_step2_days)
-                seq.next_send_at = next_window_start_utc(
-                    now,
-                    lead.timezone,
-                    min_days_ahead=gap_days,
-                    allowed_weekdays=campaign.send_weekdays_json,
-                    settings=cfg,
-                )
-            else:
-                seq.state = "completed"
-                seq.next_send_at = None
-            event_type = "dry_run_sent" if result.dry_run else "sent"
-            db.add(
-                SendLog(
-                    log_date=now.strftime("%Y-%m-%d"),
-                    event_type=event_type,
-                    campaign_id=campaign.id,
-                    lead_id=lead.id,
-                    message_id=msg.id,
-                    detail=f"Sent step {msg.step} to {contact.email} ({lead.business_name})",
-                )
-            )
-            if not result.dry_run:
-                record_lead_tombstone(db, lead, reason="already_emailed")
-            db.commit()
-            if not result.dry_run:
-                send_telegram_alert(
-                    format_sent_alert(
-                        business_name=lead.business_name,
-                        city=lead.city,
-                        to_email=contact.email,
-                        step=msg.step,
-                        sent_today=sent_today + 1,
-                        daily_cap=daily_cap,
-                    ),
-                    db=db,
-                    settings=cfg,
-                )
-            return {
-                "success": True,
-                "dry_run": result.dry_run,
-                "to": contact.email,
-                "step": msg.step,
-                "rfc_message_id": result.rfc_message_id,
-            }
-        msg.status = "failed"
-        msg.error_message = result.error
-        db.add(
-            SendLog(
-                log_date=now.strftime("%Y-%m-%d"),
-                event_type="send_failed",
-                campaign_id=campaign.id,
-                lead_id=lead.id,
-                message_id=msg.id,
-                detail=f"Failed step {msg.step} to {contact.email}: {result.error}",
-            )
-        )
-        db.commit()
-        raise HTTPException(status_code=502, detail=f"Send failed: {result.error}")
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OverflowError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.post("/leads/{lead_id}/regenerate-drafts", tags=["copy"])
     async def regenerate_lead_drafts(
@@ -2464,6 +2314,10 @@ def create_app() -> FastAPI:
             set_runtime_setting(db, "autopilot_interval_minutes", payload.interval_minutes)
         if payload.auto_replenish is not None:
             set_runtime_setting(db, "autopilot_auto_replenish", payload.auto_replenish)
+        if payload.auto_create_campaigns is not None:
+            set_runtime_setting(
+                db, "autopilot_auto_create_campaigns", payload.auto_create_campaigns
+            )
         if payload.auto_approve_clean is not None:
             set_runtime_setting(db, "autopilot_auto_approve_clean", payload.auto_approve_clean)
         if payload.min_queue is not None:
@@ -3360,6 +3214,29 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Cloud pull failed: {exc}") from exc
+
+    @app.post("/telegram/webhook/{secret}", include_in_schema=False)
+    async def telegram_hud_webhook(
+        secret: str,
+        payload: dict[str, Any],
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """24/7 HTTPS Telegram webhook receiver for instant Draft HUD Approve / Edit / Send Now / Skip."""
+        if not verify_telegram_webhook_secret(secret):
+            raise HTTPException(status_code=403, detail="Invalid Telegram webhook secret.")
+        return await process_telegram_update(db, payload)
+
+    @app.post("/telegram/push-drafts", tags=["outreach"])
+    def push_drafts_to_telegram_route(
+        force_resend: bool = Query(default=True),
+        limit: int = Query(default=5, ge=1, le=15),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Push waiting Draft sequences directly to Mhide's Telegram Approval HUD."""
+        pushed = push_pending_drafts_to_telegram(
+            db, limit=limit, force_resend=force_resend
+        )
+        return {"ok": True, "pushed": pushed}
 
     @app.post("/settings/telegram", tags=["safety"])
     def save_telegram_settings(

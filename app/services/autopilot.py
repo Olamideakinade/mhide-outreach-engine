@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.adapters.gmail_smtp import GmailSMTPAdapter
 from app.config import Settings, get_settings
 from app.models import Campaign, Contact, Lead, Message, SendLog, Sequence
+from app.presets import INTERNATIONAL_CITIES, NICHES, get_city_preset, get_niche_preset
 from app.services.copywriter import (
     approve_sequence,
     generate_drafts_for_campaign,
@@ -40,7 +41,12 @@ from app.services.scheduler import (
     set_runtime_setting,
 )
 from app.services.sync_store import pull_snapshot_from_cloud, push_snapshot_to_cloud
-from app.services.telegram_notifier import detect_and_save_chat_id
+from app.services.telegram_notifier import (
+    detect_and_save_chat_id,
+    poll_telegram_updates_once,
+    push_pending_drafts_to_telegram,
+    register_telegram_webhook_if_production,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +60,12 @@ class AutopilotCycleResult:
     inbox_polled: bool = False
     replies_matched: int = 0
     bounces_processed: int = 0
+    campaigns_auto_created: int = 0
     campaigns_replenished: int = 0
     leads_discovered: int = 0
     drafts_created: int = 0
     drafts_auto_approved: int = 0
+    telegram_drafts_pushed: int = 0
     scheduler_sent: int = 0
     scheduler_paused: bool = False
     scheduler_note: str | None = None
@@ -77,6 +85,7 @@ def get_autopilot_status(
     enabled = bool(rt.get("autopilot_enabled", False))
     interval_min = int(rt.get("autopilot_interval_minutes", 10) or 10)
     auto_replenish = bool(rt.get("autopilot_auto_replenish", True))
+    auto_create_campaigns = bool(rt.get("autopilot_auto_create_campaigns", True))
     auto_approve_clean = bool(rt.get("autopilot_auto_approve_clean", False))
     min_queue = int(rt.get("autopilot_min_queue", 5) or 5)
     last_run_at = rt.get("autopilot_last_run_at", None)
@@ -85,6 +94,7 @@ def get_autopilot_status(
         "enabled": enabled,
         "interval_minutes": max(2, min(interval_min, 120)),
         "auto_replenish": auto_replenish,
+        "auto_create_campaigns": auto_create_campaigns,
         "auto_approve_clean": auto_approve_clean,
         "min_queue": max(1, min(min_queue, 50)),
         "last_run_at": last_run_at,
@@ -105,6 +115,143 @@ def _count_ready_sequences(db: Session, campaign_id: int) -> int:
         ).scalar()
         or 0
     )
+
+
+_PRIORITY_AUTO_CITY_KEYS: tuple[str, ...] = (
+    "us_austin",
+    "us_miami",
+    "us_dallas",
+    "us_chicago",
+    "us_denver",
+    "us_atlanta",
+    "us_boston",
+    "us_seattle",
+    "us_los_angeles",
+    "gb_london",
+    "gb_manchester",
+    "gb_edinburgh",
+    "gb_bristol",
+    "ca_toronto",
+    "ca_vancouver",
+    "ca_calgary",
+    "au_sydney",
+    "au_melbourne",
+    "au_brisbane",
+    "au_perth",
+    "ie_dublin",
+    "ae_dubai",
+    "ae_abudhabi",
+    "sg_singapore",
+    "nz_auckland",
+    "nl_amsterdam",
+    "ch_zurich",
+)
+
+_PRIORITY_AUTO_NICHE_KEYS: tuple[str, ...] = (
+    "dentist",
+    "med_spa",
+    "roofer_contractor",
+    "plumber",
+    "hvac",
+    "law_firm",
+    "accountant",
+    "clinic",
+    "salon_spa",
+    "interior_design",
+    "gym_fitness",
+    "boutique_hotel",
+)
+
+
+def _timezone_window_rank(tz_name: str, now_utc: datetime) -> int:
+    try:
+        local = now_utc.astimezone(ZoneInfo(tz_name or "UTC"))
+        if local.weekday() >= 5:
+            return 3
+        mins = local.hour * 60 + local.minute
+        if 8 * 60 + 30 <= mins < 17 * 60:
+            return 0
+        if 6 * 60 <= mins < 8 * 60 + 30:
+            return 1
+        return 2
+    except Exception:
+        return 2
+
+
+def auto_create_next_campaign(
+    db: Session,
+    now_utc: datetime,
+    *,
+    settings: Settings | None = None,
+) -> Campaign | None:
+    """Autonomously create one unexplored high-ticket (city, niche) campaign prioritized by open local business hours."""
+    cfg = settings or get_settings()
+    existing_rows = db.execute(
+        select(Campaign.city_preset_key, Campaign.city, Campaign.country_code, Campaign.niche_key)
+    ).all()
+    existing_preset_pairs = {
+        (str(cpk), str(nk)) for cpk, _city, _cc, nk in existing_rows if cpk and nk
+    }
+    existing_city_pairs = {
+        (str(city or "").strip().lower(), str(cc or "").strip().upper(), str(nk))
+        for _cpk, city, cc, nk in existing_rows
+    }
+
+    ordered_city_keys = list(_PRIORITY_AUTO_CITY_KEYS) + [
+        k for k in INTERNATIONAL_CITIES if k not in _PRIORITY_AUTO_CITY_KEYS
+    ]
+    ordered_niche_keys = list(_PRIORITY_AUTO_NICHE_KEYS) + [
+        k for k in NICHES if k not in _PRIORITY_AUTO_NICHE_KEYS
+    ]
+
+    candidates: list[tuple[int, int, str, str]] = []
+    idx_rank = 0
+    for n_key in ordered_niche_keys:
+        if get_niche_preset(n_key) is None:
+            continue
+        for c_key in ordered_city_keys:
+            c_preset = get_city_preset(c_key)
+            if c_preset is None:
+                continue
+            if (c_key, n_key) in existing_preset_pairs:
+                continue
+            if (c_preset.city.lower(), c_preset.country_code.upper(), n_key) in existing_city_pairs:
+                continue
+            tz_rank = _timezone_window_rank(c_preset.timezone, now_utc)
+            candidates.append((tz_rank, idx_rank, c_key, n_key))
+            idx_rank += 1
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    _tz_r, _idx_r, chosen_city_key, chosen_niche_key = candidates[0]
+    city_preset = get_city_preset(chosen_city_key)
+    niche_preset = get_niche_preset(chosen_niche_key)
+    if city_preset is None or niche_preset is None:
+        return None
+
+    review_mode = bool(get_runtime_setting(db, "review_mode", cfg.review_mode))
+    raw_cap = int(get_runtime_setting(db, "daily_cap", cfg.default_daily_cap) or cfg.default_daily_cap)
+    daily_cap = cfg.effective_daily_cap(raw_cap)
+
+    camp = Campaign(
+        name=f"{city_preset.city} — {niche_preset.label}",
+        country_code=city_preset.country_code,
+        city=city_preset.city,
+        city_preset_key=city_preset.key,
+        timezone=city_preset.timezone,
+        niche_key=niche_preset.key,
+        sources_json=["overpass", "nominatim"],
+        daily_cap=daily_cap,
+        review_mode=review_mode,
+        status="active",
+    )
+    db.add(camp)
+    db.commit()
+    db.refresh(camp)
+    logger.info("Autopilot auto-created new campaign #%s: %s", camp.id, camp.name)
+    return camp
 
 
 def _campaign_window_priority(camp: Campaign, now_utc: datetime) -> int:
@@ -377,6 +524,46 @@ async def run_autopilot_cycle(
                     "Autopilot replenish failed for campaign %s: %s", camp.id, exc
                 )
 
+        # Autonomous Campaign Expansion: if global open queue (draft + approved) is low
+        # and existing campaigns didn't yield enough fresh drafts, auto-create & explore a new market!
+        total_waiting_queue = int(
+            db.execute(
+                select(func.count(Sequence.id)).where(
+                    Sequence.state.in_(("draft", "approved"))
+                )
+            ).scalar()
+            or 0
+        )
+        auto_create_enabled = bool(
+            get_runtime_setting(db, "autopilot_auto_create_campaigns", True)
+        )
+        if (
+            auto_create_enabled
+            and cfg.app_env != "test"
+            and (
+                not active_campaigns
+                or (total_waiting_queue < max(min_queue, 6) and result.drafts_created == 0)
+            )
+        ):
+            new_camp = auto_create_next_campaign(db, now, settings=cfg)
+            if new_camp is not None:
+                result.campaigns_auto_created += 1
+                try:
+                    d_sum = await run_discovery(db, new_camp.id, limit=20, use_cache=True)
+                    await run_campaign_scan(db, new_camp.id, limit=20, use_pagespeed=False)
+                    await run_campaign_places_enrichment(db, new_camp.id, limit=15, settings=cfg)
+                    await run_email_finding(db, new_camp.id, limit=20)
+                    c_sum = await generate_drafts_for_campaign(db, new_camp.id, limit=20)
+                    result.campaigns_replenished += 1
+                    result.leads_discovered += d_sum.inserted
+                    result.drafts_created += c_sum.sequences_created
+                except Exception as exc:
+                    logger.exception(
+                        "Autopilot pipeline on newly auto-created campaign %s failed: %s",
+                        new_camp.id,
+                        exc,
+                    )
+
         # Enrich up to 3 unrated hot/warm leads with Google review signals BEFORE auto-approval
         if cfg.google_places_api_key.strip() or (
             cfg.search_api_provider == "brave" and cfg.search_api_key.strip()
@@ -452,6 +639,15 @@ async def run_autopilot_cycle(
                 )
             )
 
+    # Push any waiting unapproved clean Drafts directly to Mhide's Telegram Approval HUD!
+    if cfg.app_env != "test" and cfg.telegram_bot_token.strip():
+        try:
+            result.telegram_drafts_pushed = push_pending_drafts_to_telegram(
+                db, limit=5, settings=cfg
+            )
+        except Exception as exc:
+            logger.debug("Telegram Draft HUD push skipped: %s", exc)
+
     set_runtime_setting(db, "autopilot_last_run_at", result.ran_at)
     set_runtime_setting(db, "autopilot_last_summary", result.to_dict())
     db.add(
@@ -487,6 +683,7 @@ class AutopilotLoop:
 
     def __init__(self) -> None:
         self._task: asyncio.Task[Any] | None = None
+        self._tg_task: asyncio.Task[Any] | None = None
         self._stop_event: asyncio.Event | None = None
 
     def start(self) -> None:
@@ -494,17 +691,47 @@ class AutopilotLoop:
             return
         self._stop_event = asyncio.Event()
         self._task = asyncio.create_task(self._run_forever())
+        self._tg_task = asyncio.create_task(self._run_telegram_hud_poller())
 
     async def stop(self) -> None:
         if self._stop_event is not None:
             self._stop_event.set()
-        if self._task is not None:
-            self._task.cancel()
+        for t in (self._task, self._tg_task):
+            if t is not None:
+                t.cancel()
+                try:
+                    await t
+                except asyncio.CancelledError:
+                    pass
+        self._task = None
+        self._tg_task = None
+
+    async def _run_telegram_hud_poller(self) -> None:
+        """Register 24/7 Render HTTPS webhook in production; otherwise poll getUpdates every 3.5s for instant HUD button response."""
+        assert self._stop_event is not None
+        SessionFactory = make_session_factory()
+        try:
+            await asyncio.to_thread(register_telegram_webhook_if_production)
+        except Exception as exc:
+            logger.debug("Telegram webhook setup skipped: %s", exc)
+
+        while not self._stop_event.is_set():
+            cfg = get_settings()
+            if cfg.app_env != "test" and cfg.telegram_bot_token.strip():
+                def _poll_once() -> None:
+                    with SessionFactory() as tg_db:
+                        asyncio.run(poll_telegram_updates_once(tg_db, settings=cfg))
+
+                try:
+                    await asyncio.to_thread(_poll_once)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug("Telegram HUD poller tick skipped: %s", exc)
             try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
+                await asyncio.wait_for(self._stop_event.wait(), timeout=3.5)
+            except asyncio.TimeoutError:
+                continue
 
     async def _run_forever(self) -> None:
         assert self._stop_event is not None

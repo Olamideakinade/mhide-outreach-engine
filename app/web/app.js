@@ -618,6 +618,8 @@ async function loadOverview() {
 
     // Autopilot card
     document.getElementById("ap-toggle").checked = !!ap.enabled;
+    const apAutoCreateEl = document.getElementById("ap-auto-create");
+    if (apAutoCreateEl) apAutoCreateEl.checked = ap.auto_create_campaigns !== false;
     const apAutoEl = document.getElementById("ap-auto-approve");
     if (apAutoEl) apAutoEl.checked = !!ap.auto_approve_clean;
     document.getElementById("ap-interval").value = String(ap.interval_minutes || 10);
@@ -1791,6 +1793,28 @@ document.getElementById("ap-interval").addEventListener("change", async (e) => {
     toast(err.message, "err");
   }
 });
+const apAutoCreateInput = document.getElementById("ap-auto-create");
+if (apAutoCreateInput) {
+  apAutoCreateInput.addEventListener("change", async (e) => {
+    const checked = e.target.checked;
+    try {
+      await api("/outreach/autopilot", {
+        method: "PATCH",
+        body: JSON.stringify({ auto_create_campaigns: checked }),
+      });
+      toast(
+        checked
+          ? "Autonomous campaign creation ON: engine will auto-launch new international markets & push drafts to your Telegram HUD."
+          : "Autonomous campaign creation paused.",
+        checked ? "ok" : "info"
+      );
+      loadOverview();
+    } catch (err) {
+      e.target.checked = !checked;
+      toast(err.message, "err");
+    }
+  });
+}
 const apAutoApproveEl = document.getElementById("ap-auto-approve");
 if (apAutoApproveEl) {
   apAutoApproveEl.addEventListener("change", async (e) => {
@@ -2109,6 +2133,25 @@ document.querySelectorAll("#draft-state-pills button").forEach((btn) => {
     loadDrafts();
   });
 });
+const btnPushTgDrafts = document.getElementById("btn-push-telegram-drafts");
+if (btnPushTgDrafts) {
+  btnPushTgDrafts.addEventListener("click", async () => {
+    btnPushTgDrafts.disabled = true;
+    try {
+      const res = await api("/telegram/push-drafts?force_resend=true", { method: "POST" });
+      toast(
+        res.pushed > 0
+          ? `📲 Sent ${res.pushed} draft(s) to your Telegram HUD! Tap Approve, Edit, or Send Now on your phone.`
+          : "No waiting unapproved drafts to send right now.",
+        res.pushed > 0 ? "ok" : "info"
+      );
+    } catch (e) {
+      toast(`Telegram push failed: ${e.message}`, "err");
+    } finally {
+      btnPushTgDrafts.disabled = false;
+    }
+  });
+}
 document.getElementById("btn-approve-all-drafts").addEventListener("click", async () => {
   if (!confirm("Approve all clean Draft sequences (passes lint, no risk warnings)?")) return;
   try {
@@ -2665,6 +2708,42 @@ document.getElementById("places-config-form").addEventListener("submit", async (
   }
 });
 
+/* ---------- ALWAYS-ON SILENT LIVE SYNC (12s HEARTBEAT) ---------- */
+let liveSyncBusy = false;
+function isUserActivelyEditingOrSelecting() {
+  const el = document.activeElement;
+  if (el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName)) return true;
+  if (document.getElementById("loader-overlay")?.classList.contains("open")) return true;
+  if (document.getElementById("lead-drawer-backdrop")?.classList.contains("open")) return true;
+  if (
+    state.selectedCampaignIds.size > 0 ||
+    state.selectedLeadIds.size > 0 ||
+    state.selectedDraftIds.size > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function startLiveDashboardSync() {
+  setInterval(async () => {
+    if (document.visibilityState !== "visible" || liveSyncBusy) return;
+    if (isUserActivelyEditingOrSelecting()) return;
+    liveSyncBusy = true;
+    try {
+      await loadOverview();
+      if (state.view === "campaigns") await loadCampaigns();
+      else if (state.view === "leads") await loadLeads();
+      else if (state.view === "drafts") await loadDrafts();
+      else if (state.view === "inbox") await loadInbox();
+    } catch {
+      // Silent background refresh — never interrupt user with transient toasts
+    } finally {
+      liveSyncBusy = false;
+    }
+  }, 12000);
+}
+
 /* ---------- BOOT WITH LIVE 0% -> 100% SPLASH ---------- */
 (async function init() {
   openLoader({
@@ -2681,4 +2760,5 @@ document.getElementById("places-config-form").addEventListener("submit", async (
   await loadCampaigns();
   updateLoader({ percent: 100, stage: "Ready", detail: "All systems online", stageIndex: 2, isDone: true });
   setTimeout(closeLoader, 420);
+  startLiveDashboardSync();
 })();

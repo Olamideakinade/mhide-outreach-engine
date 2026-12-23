@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import re
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -20,6 +21,8 @@ from app.services.normalization import (
 )
 
 logger = logging.getLogger(__name__)
+
+_SEARCH_QUOTA_COOL_UNTIL: float = 0.0
 
 _EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
 
@@ -243,7 +246,10 @@ class SearchAPIAdapter(LeadSourceAdapter):
         return False
 
     async def _search_raw(self, query: str, *, count: int = 10) -> list[dict[str, str]]:
+        global _SEARCH_QUOTA_COOL_UNTIL
         if not self.is_configured:
+            return []
+        if self._transport is None and time.time() < _SEARCH_QUOTA_COOL_UNTIL:
             return []
         safe_count = max(1, min(count, 20))
         results: list[dict[str, str]] = []
@@ -263,6 +269,14 @@ class SearchAPIAdapter(LeadSourceAdapter):
                                 "Accept": "application/json",
                             },
                         )
+                        if resp.status_code in (402, 403):
+                            if self._transport is None:
+                                _SEARCH_QUOTA_COOL_UNTIL = time.time() + 6 * 3600
+                                logger.warning(
+                                    "Brave Search API quota exhausted (HTTP %s); pausing Search API calls for 6h and using free OSM + crawler.",
+                                    resp.status_code,
+                                )
+                            return []
                         if resp.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
                             await asyncio.sleep(0.5)
                             continue
@@ -286,6 +300,10 @@ class SearchAPIAdapter(LeadSourceAdapter):
                                 "num": min(safe_count, 10),
                             },
                         )
+                        if resp.status_code in (402, 403):
+                            if self._transport is None:
+                                _SEARCH_QUOTA_COOL_UNTIL = time.time() + 6 * 3600
+                            return []
                         if resp.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
                             await asyncio.sleep(0.5)
                             continue

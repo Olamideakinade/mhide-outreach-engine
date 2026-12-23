@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261223e" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -75,7 +75,7 @@
           <div class="search-results" id="global-search-results"></div>
         </div>
         <div class="bar-meta">
-          <span class="badge ok" id="bar-db-badge" style="display:none;">⚡ Neon Cloud DB Live</span>
+          <span class="badge ok" id="bar-db-badge" style="display:none;">⚡ Live Cloud Sync ON</span>
           <span class="badge info" id="bar-autopilot-badge">Autopilot OFF</span>
           <button class="btn btn-sm" id="btn-bar-refresh" title="Refresh active view">↻ Refresh</button>
         </div>
@@ -135,9 +135,13 @@
                   <option value="30">Every 30 min</option>
                   <option value="60">Every 60 min</option>
                 </select>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;" title="Autonomously create &amp; explore fresh international city/niche campaigns when queue runs low">
+                  <input type="checkbox" class="checkbox" id="ap-auto-create" checked style="width:16px;height:16px;" />
+                  <span>Auto-create campaigns</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;" title="Leave unchecked to approve/edit every draft via Telegram HUD before sending">
                   <input type="checkbox" class="checkbox" id="ap-auto-approve" style="width:16px;height:16px;" />
-                  <span>Auto-send clean verified drafts</span>
+                  <span>Auto-send without approval</span>
                 </label>
                 <button class="btn btn-primary btn-sm" id="btn-ap-run-now">Run Autonomous Cycle Now</button>
               </div>
@@ -428,6 +432,7 @@
               <div class="topbar-sub">Color-coded by status &amp; situation. Approve, edit, or click <strong>Send Now</strong> directly on any sequence.</div>
             </div>
             <div class="topbar-actions">
+              <button class="btn btn-primary btn-sm" id="btn-push-telegram-drafts" title="Send waiting drafts to your Telegram bot with 1-tap Approve, Edit &amp; Send Now buttons">📲 Send Drafts to Telegram HUD</button>
               <button class="btn btn-ok btn-sm" id="btn-approve-all-drafts" title="Approve all clean drafts that pass lint and have no risk warnings">✓ Approve All Clean Drafts</button>
               <button class="btn btn-sm" id="btn-refresh-drafts">↻ Refresh</button>
             </div>
@@ -800,6 +805,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261223d"></script>
+  <script src="/static/app.js?v=20261223e"></script>
 </body>
 </html>

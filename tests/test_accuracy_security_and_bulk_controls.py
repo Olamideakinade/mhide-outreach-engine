@@ -771,3 +771,226 @@ def test_bulk_clear_and_delete_protects_approved_active_and_sent_outreach(
         assert kept_ids == {approved_lead_id, sent_lead_id}
         kept_states = {s.state for s in db.query(Sequence).all()}
         assert kept_states == {"approved", "active"}
+
+
+def test_autonomous_campaign_auto_creation_and_telegram_draft_hud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from datetime import datetime, timezone
+    from app.services.autopilot import auto_create_next_campaign
+    from app.services.telegram_notifier import (
+        compute_telegram_webhook_secret,
+        process_telegram_update,
+        push_pending_drafts_to_telegram,
+    )
+
+    url, SessionCls = _make_session(tmp_path, "tg_hud.db")
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:TEST_HUD_TOKEN")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "99887766")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "hud-pass")
+    get_settings.cache_clear()
+    cfg = get_settings()
+
+    tg_calls: list[tuple[str, dict]] = []
+
+    def tg_handler(req: httpx.Request) -> httpx.Response:
+        method = req.url.path.rsplit("/", 1)[-1]
+        body = json.loads(req.content.decode("utf-8")) if req.content else {}
+        tg_calls.append((method, body))
+        if method == "sendMessage":
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 501}})
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    mock_tg = httpx.MockTransport(tg_handler)
+
+    with SessionCls() as db:
+        # 1. Autonomous campaign creation picks an unexplored market in business hours without duplicating
+        wed_15_utc = datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc)  # 9:00 AM in Austin, 3:00 PM in London
+        c1 = auto_create_next_campaign(db, wed_15_utc, settings=cfg)
+        c2 = auto_create_next_campaign(db, wed_15_utc, settings=cfg)
+        assert c1 is not None and c2 is not None
+        assert (c1.city_preset_key, c1.niche_key) != (c2.city_preset_key, c2.niche_key)
+
+        # 2. Seed a clean Draft sequence and push it to Telegram Draft HUD
+        lead = Lead(
+            campaign_id=c1.id,
+            business_name="Bright Harbour Dental",
+            normalized_name="bright harbour dental",
+            niche_key=c1.niche_key,
+            city=c1.city,
+            country_code=c1.country_code,
+            timezone=c1.timezone,
+            website_url="http://brightharbourdental.com",
+            root_domain="brightharbourdental.com",
+            source="overpass",
+            source_ref="node/8801",
+            status="qualified",
+            need_score=85,
+            need_bucket="hot",
+            metadata_json={"outreach_brief": {"recommendation": "CONTACT"}},
+        )
+        db.add(lead)
+        db.flush()
+        db.add(
+            WebsiteAudit(
+                lead_id=lead.id,
+                need_score=85,
+                reasons_json=["Site loads over HTTP — shows 'Not Secure' in Chrome"],
+            )
+        )
+        contact = Contact(
+            lead_id=lead.id,
+            email="hello@brightharbourdental.com",
+            local_part="hello",
+            domain="brightharbourdental.com",
+            source="website",
+            mx_valid=True,
+            verification_status="valid",
+            is_primary=True,
+        )
+        db.add(contact)
+        db.flush()
+        seq = Sequence(
+            campaign_id=c1.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            state="draft",
+            current_step=1,
+            max_steps=3,
+        )
+        db.add(seq)
+        db.flush()
+        msg1 = Message(
+            sequence_id=seq.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            direction="out",
+            step=1,
+            subject="Bright Harbour Dental website",
+            body=(
+                "Hi Bright Harbour Dental team,\n\n"
+                "Noticed brightharbourdental.com currently loads over HTTP in Chrome. "
+                "I'm an independent web developer and rebuild clean, secure clinic websites in 5–7 days.\n\n"
+                "Would you be open to seeing a quick 1-page outline?\n\n"
+                "Best,\nMhide\nWeb Developer\n\n"
+                "If this isn't relevant, just reply 'no' and I won't reach out again."
+            ),
+            status="draft",
+        )
+        db.add(msg1)
+        db.commit()
+        seq_id = seq.id
+        msg1_id = msg1.id
+
+        pushed = push_pending_drafts_to_telegram(
+            db, settings=cfg, transport=mock_tg
+        )
+        assert pushed == 1
+        # Second call without force_resend does NOT duplicate-spam the same draft
+        assert push_pending_drafts_to_telegram(db, settings=cfg, transport=mock_tg) == 0
+        sent_payload = tg_calls[0][1]
+        assert "Bright Harbour Dental" in sent_payload["text"]
+        cb_buttons = [
+            btn["callback_data"]
+            for row in sent_payload["reply_markup"]["inline_keyboard"]
+            for btn in row
+        ]
+        assert f"approve:{seq_id}" in cb_buttons
+        assert f"edit:{seq_id}:1" in cb_buttons
+        assert f"sendnow:{seq_id}" in cb_buttons
+
+        # 3. Unauthorized chat ID cannot approve or edit
+        unauth = asyncio.run(
+            process_telegram_update(
+                db,
+                {
+                    "callback_query": {
+                        "id": "cb-bad",
+                        "data": f"approve:{seq_id}",
+                        "message": {"message_id": 501, "chat": {"id": 111111}},
+                    }
+                },
+                settings=cfg,
+                transport=mock_tg,
+            )
+        )
+        assert unauth["ok"] is False
+
+        # 4. Authorized 'Edit Draft' callback + text reply updates subject & body while preserving opt-out!
+        edit_cb = asyncio.run(
+            process_telegram_update(
+                db,
+                {
+                    "callback_query": {
+                        "id": "cb-edit",
+                        "data": f"edit:{seq_id}:1",
+                        "message": {"message_id": 501, "chat": {"id": 99887766}},
+                    }
+                },
+                settings=cfg,
+                transport=mock_tg,
+            )
+        )
+        assert edit_cb["action"] == "edit_prompted"
+
+        edit_reply = asyncio.run(
+            process_telegram_update(
+                db,
+                {
+                    "message": {
+                        "chat": {"id": 99887766},
+                        "text": (
+                            "Subject: quick note on brightharbourdental.com\n\n"
+                            "Hi team,\n\n"
+                            "Saw brightharbourdental.com loads without HTTPS in Chrome right now. "
+                            "I'm a web developer and build fast, mobile-ready clinic sites in 5–7 days for a flat quote.\n\n"
+                            "Open to a quick 1-page outline?\n\nBest,\nMhide"
+                        ),
+                    }
+                },
+                settings=cfg,
+                transport=mock_tg,
+            )
+        )
+        assert edit_reply["action"] == "edited"
+        assert edit_reply["lint_passed"] is True
+        db.refresh(msg1)
+        assert msg1.subject == "quick note on brightharbourdental.com"
+        assert "reply 'no'" in msg1.body.lower()
+
+        # 5. Authorized 'Approve' callback moves sequence to 'approved'
+        app_cb = asyncio.run(
+            process_telegram_update(
+                db,
+                {
+                    "callback_query": {
+                        "id": "cb-ok",
+                        "data": f"approve:{seq_id}",
+                        "message": {"message_id": 501, "chat": {"id": 99887766}},
+                    }
+                },
+                settings=cfg,
+                transport=mock_tg,
+            )
+        )
+        assert app_cb["action"] == "approved"
+        db.refresh(seq)
+        assert seq.state == "approved"
+
+    # 6. Verify /telegram/webhook/{secret} enforces HMAC secret even while DASHBOARD_PASSWORD is active
+    app = create_app()
+
+    def _override_db():
+        with SessionCls() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_db
+    valid_secret = compute_telegram_webhook_secret("123456:TEST_HUD_TOKEN")
+    with TestClient(app) as client:
+        assert client.post("/telegram/webhook/wrong-secret", json={}).status_code == 403
+        ok_wh = client.post(f"/telegram/webhook/{valid_secret}", json={"update_id": 1})
+        assert ok_wh.status_code == 200
+
