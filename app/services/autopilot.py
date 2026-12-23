@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.adapters.gmail_smtp import GmailSMTPAdapter
 from app.config import Settings, get_settings
-from app.models import Campaign, Contact, Lead, SendLog, Sequence
+from app.models import Campaign, Contact, Lead, Message, SendLog, Sequence
 from app.services.copywriter import (
     approve_sequence,
     generate_drafts_for_campaign,
@@ -144,6 +144,44 @@ def _campaign_engagement_momentum(db: Session, campaign_id: int) -> float:
     return replies * 10.0 + opens * 1.5
 
 
+def _recover_transient_failed_sends(db: Session) -> int:
+    """Re-queue approved/active outbound messages that failed only due to transient network/IPv6 errors."""
+    failed_msgs = (
+        db.execute(
+            select(Message)
+            .join(Sequence, Sequence.id == Message.sequence_id)
+            .where(
+                Message.direction == "out",
+                Message.status == "failed",
+                Sequence.state.in_(("approved", "active")),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    recovered = 0
+    transient_markers = (
+        "network is unreachable",
+        "timed out",
+        "timeout",
+        "temporary failure",
+        "connection reset",
+        "connection refused",
+        "eof occurred",
+        "server disconnected",
+    )
+    for msg in failed_msgs:
+        err = (msg.error_message or "").lower()
+        if any(m in err for m in transient_markers):
+            msg.status = "approved"
+            msg.error_message = None
+            msg.sent_at = None
+            recovered += 1
+    if recovered:
+        db.commit()
+    return recovered
+
+
 def _cleanup_skip_drafts(db: Session) -> int:
     """Automatically stop draft sequences that Gemini flagged as SKIP so the queue stays clean."""
     drafts = (
@@ -264,7 +302,8 @@ async def run_autopilot_cycle(
         except Exception as exc:
             logger.exception("Autopilot inbox poll failed: %s", exc)
 
-    # 2. Clean SKIP drafts & auto-approve clean verified CONTACT drafts BEFORE sending
+    # 2. Recover transient network-failed sends, clean SKIP drafts & auto-approve clean CONTACT drafts BEFORE sending
+    _recover_transient_failed_sends(db)
     _cleanup_skip_drafts(db)
     if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
         result.drafts_auto_approved = _auto_approve_clean_drafts(db)
@@ -367,8 +406,10 @@ async def run_autopilot_cycle(
 
         # Auto-clean any new SKIP drafts & approve clean verified CONTACT drafts
         _cleanup_skip_drafts(db)
+        newly_approved = 0
         if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
-            result.drafts_auto_approved += _auto_approve_clean_drafts(db)
+            newly_approved = _auto_approve_clean_drafts(db)
+            result.drafts_auto_approved += newly_approved
 
         # Also gently enrich up to 3 existing no_email hot leads per cycle using Brave/Clearbit
         no_email_hot = (
@@ -389,6 +430,27 @@ async def run_autopilot_cycle(
             except Exception:
                 continue
         db.commit()
+
+        # If newly approved drafts appeared in this cycle and nothing sent yet, dispatch immediately!
+        if newly_approved > 0 and result.scheduler_sent == 0 and not result.scheduler_paused:
+            tick2 = run_scheduler_tick(
+                db,
+                mailer=mailer,
+                now_utc=datetime.now(timezone.utc),
+                dry_run_override=dry_run,
+                max_to_send_this_tick=1,
+                settings=cfg,
+            )
+            result.scheduler_sent += tick2.sent
+            result.scheduler_paused = tick2.paused
+            result.scheduler_note = (
+                tick2.pause_reason
+                if tick2.paused
+                else (
+                    f"sent={result.scheduler_sent} skipped_window={tick2.skipped_window} "
+                    f"({tick2.sent_today}/{tick2.daily_cap})"
+                )
+            )
 
     set_runtime_setting(db, "autopilot_last_run_at", result.ran_at)
     set_runtime_setting(db, "autopilot_last_summary", result.to_dict())

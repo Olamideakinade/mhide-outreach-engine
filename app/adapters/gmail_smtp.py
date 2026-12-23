@@ -8,6 +8,7 @@ import imaplib
 import logging
 import re
 import smtplib
+import socket
 import ssl
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -18,6 +19,61 @@ from app.adapters.base import IncomingEmail, MailerAdapter, OutgoingEmail, SendR
 from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+def _create_ipv4_preferred_connection(
+    host: str, port: int, timeout: float = 20.0
+) -> socket.socket:
+    """Connect preferring IPv4 (AF_INET) to avoid Errno 101 Network is unreachable on IPv4-only cloud containers."""
+    last_exc: OSError | None = None
+    for family in (socket.AF_INET, socket.AF_UNSPEC):
+        try:
+            infos = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
+        except OSError as exc:
+            last_exc = exc
+            continue
+        for af, socktype, proto, _canon, sa in infos:
+            sock: socket.socket | None = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                sock.settimeout(timeout)
+                sock.connect(sa)
+                return sock
+            except OSError as exc:
+                last_exc = exc
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+    if last_exc is not None:
+        raise last_exc
+    return socket.create_connection((host, port), timeout=timeout)
+
+
+class _IPv4SMTP(smtplib.SMTP):
+    """SMTP client that prefers IPv4 sockets while preserving TLS SNI hostname verification."""
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        return _create_ipv4_preferred_connection(host, port, timeout)
+
+
+class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
+    """SMTP_SSL client that prefers IPv4 sockets while preserving TLS SNI hostname verification."""
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        raw_sock = _create_ipv4_preferred_connection(host, port, timeout)
+        return self.context.wrap_socket(raw_sock, server_hostname=self._host)
+
+
+class _IPv4IMAP4_SSL(imaplib.IMAP4_SSL):
+    """IMAP4_SSL client that prefers IPv4 sockets while preserving TLS SNI hostname verification."""
+
+    def _create_socket(self, timeout: float | None = None) -> socket.socket:
+        raw_sock = _create_ipv4_preferred_connection(
+            self.host, self.port, timeout or 20.0
+        )
+        return self.ssl_context.wrap_socket(raw_sock, server_hostname=self.host)
 
 _BOUNCE_SENDER_RE = re.compile(
     r"(mailer-daemon|postmaster|mail delivery subsystem|delivery status)",
@@ -174,13 +230,21 @@ class GmailSMTPAdapter(MailerAdapter):
         try:
             context = ssl.create_default_context()
             if self.smtp_port == 465:
-                with smtplib.SMTP_SSL(
-                    self.smtp_host, self.smtp_port, timeout=20, context=context
-                ) as server:
-                    server.login(self.username, self.password)
-                    server.send_message(msg)
+                try:
+                    with _IPv4SMTP_SSL(
+                        self.smtp_host, self.smtp_port, timeout=20, context=context
+                    ) as server:
+                        server.login(self.username, self.password)
+                        server.send_message(msg)
+                except OSError as exc_465:
+                    # Automatic STARTTLS port 587 fallback if cloud host blocks port 465
+                    logger.warning("SMTP port 465 failed (%s); retrying STARTTLS on 587", exc_465)
+                    with _IPv4SMTP(self.smtp_host, 587, timeout=20) as server:
+                        server.starttls(context=context)
+                        server.login(self.username, self.password)
+                        server.send_message(msg)
             else:
-                with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=20) as server:
+                with _IPv4SMTP(self.smtp_host, self.smtp_port, timeout=20) as server:
                     server.starttls(context=context)
                     server.login(self.username, self.password)
                     server.send_message(msg)
@@ -217,12 +281,17 @@ class GmailSMTPAdapter(MailerAdapter):
         context = ssl.create_default_context()
         try:
             if self.smtp_port == 465:
-                with smtplib.SMTP_SSL(
-                    self.smtp_host, self.smtp_port, timeout=15, context=context
-                ) as server:
-                    server.login(self.username, self.password)
+                try:
+                    with _IPv4SMTP_SSL(
+                        self.smtp_host, self.smtp_port, timeout=15, context=context
+                    ) as server:
+                        server.login(self.username, self.password)
+                except OSError:
+                    with _IPv4SMTP(self.smtp_host, 587, timeout=15) as server:
+                        server.starttls(context=context)
+                        server.login(self.username, self.password)
             else:
-                with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=15) as server:
+                with _IPv4SMTP(self.smtp_host, self.smtp_port, timeout=15) as server:
                     server.starttls(context=context)
                     server.login(self.username, self.password)
             smtp_ok = True
@@ -230,7 +299,7 @@ class GmailSMTPAdapter(MailerAdapter):
             errors.append(f"SMTP: {type(exc).__name__}: {exc}")
 
         try:
-            with imaplib.IMAP4_SSL(self.imap_host, self.imap_port, ssl_context=context) as imap:
+            with _IPv4IMAP4_SSL(self.imap_host, self.imap_port, ssl_context=context) as imap:
                 imap.login(self.username, self.password)
                 imap.logout()
             imap_ok = True
@@ -254,7 +323,7 @@ class GmailSMTPAdapter(MailerAdapter):
         context = ssl.create_default_context()
         results: list[IncomingEmail] = []
         try:
-            with imaplib.IMAP4_SSL(self.imap_host, self.imap_port, ssl_context=context) as imap:
+            with _IPv4IMAP4_SSL(self.imap_host, self.imap_port, ssl_context=context) as imap:
                 imap.login(self.username, self.password)
                 imap.select("INBOX", readonly=True)
 

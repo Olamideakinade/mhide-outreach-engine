@@ -1,0 +1,44 @@
+name: 24/7 Cloud Autopilot Keep-Alive & Trigger
+
+on:
+  schedule:
+    # Runs every 10 minutes 24/7 even when local PC is turned off.
+    # Keeps Render awake so its built-in Autopilot loop runs continuously,
+    # and directly triggers /outreach/autopilot/run-now when DASHBOARD_PASSWORD secret is configured.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wake-and-run-autopilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake Render Cloud & Trigger Autopilot
+        env:
+          CLOUD_URL: https://mhide-outreach-engine.onrender.com
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "Pinging ${CLOUD_URL}/health to keep Render awake 24/7..."
+          for attempt in 1 2 3; do
+            if curl -fsS --max-time 45 "${CLOUD_URL}/health"; then
+              echo ""
+              echo "Render is awake (attempt ${attempt})."
+              break
+            fi
+            echo "Render waking from cold start (attempt ${attempt}); waiting 10s..."
+            sleep 10
+          done
+
+          if [ -n "${DASHBOARD_PASSWORD}" ]; then
+            echo "Triggering autonomous Autopilot cycle..."
+            curl -fsS --max-time 180 -X POST \
+              -H "X-Dashboard-Password: ${DASHBOARD_PASSWORD}" \
+              "${CLOUD_URL}/outreach/autopilot/run-now" || true
+            echo ""
+          else
+            echo "DASHBOARD_PASSWORD secret not set; Render stay-awake ping completed so built-in Autopilot loop runs continuously."
+          fi
