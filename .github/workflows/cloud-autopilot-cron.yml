@@ -1,12 +1,14 @@
-name: 24/7 Cloud Autopilot Keep-Alive & Trigger
+name: 24/7 Cloud Autopilot Keep-Alive & SMTP Sender
 
 on:
   schedule:
-    # Runs every 10 minutes 24/7 even when local PC is turned off.
-    # Keeps Render awake so its built-in Autopilot loop runs continuously,
-    # and directly triggers /outreach/autopilot/run-now when DASHBOARD_PASSWORD secret is configured.
+    # Runs every 10 minutes 24/7 even when the local PC is completely turned off.
     - cron: "*/10 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: cloud-autopilot
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -14,17 +16,17 @@ permissions:
 jobs:
   wake-and-run-autopilot:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - name: Wake Render Cloud & Trigger Autopilot
+      - name: Wake Render Cloud
         env:
           CLOUD_URL: https://mhide-outreach-engine.onrender.com
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           set -euo pipefail
-          echo "Pinging ${CLOUD_URL}/health to keep Render awake 24/7..."
+          echo "Pinging ${CLOUD_URL}/healthz to keep Render awake 24/7..."
           for attempt in 1 2 3; do
-            if curl -fsS --max-time 45 "${CLOUD_URL}/health"; then
+            if curl -fsS --max-time 30 "${CLOUD_URL}/healthz"; then
               echo ""
               echo "Render is awake (attempt ${attempt})."
               break
@@ -34,11 +36,38 @@ jobs:
           done
 
           if [ -n "${DASHBOARD_PASSWORD}" ]; then
-            echo "Triggering autonomous Autopilot cycle..."
+            echo "Triggering autonomous Render Autopilot cycle (discovery, audit, drafts, Telegram)..."
             curl -fsS --max-time 180 -X POST \
               -H "X-Dashboard-Password: ${DASHBOARD_PASSWORD}" \
               "${CLOUD_URL}/outreach/autopilot/run-now" || true
             echo ""
-          else
-            echo "DASHBOARD_PASSWORD secret not set; Render stay-awake ping completed so built-in Autopilot loop runs continuously."
           fi
+
+      - name: Check out repository for cloud SMTP tick
+        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        run: pip install --no-cache-dir -r requirements.txt
+
+      - name: Run 24/7 Gmail SMTP Send & IMAP Reply Tick (bypasses Render SMTP firewall)
+        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        env:
+          APP_ENV: production
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SENDER_EMAIL: ${{ secrets.SENDER_EMAIL || 'mhide.dev@gmail.com' }}
+          SENDER_NAME: ${{ secrets.SENDER_NAME || 'Mhide' }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          DRY_RUN: "false"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python -m scripts.run_cloud_send_tick

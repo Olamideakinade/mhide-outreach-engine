@@ -319,11 +319,25 @@ def run_scheduler_tick(
             db.commit()
             continue
 
-        # Never send to suppressed email or domain
+        # Never send to suppressed email/domain or confirmed invalid/conflicting email statuses
         if is_suppressed(db, email=contact.email, domain=lead.root_domain):
             seq.state = "stopped"
             seq.stop_reason = "suppressed"
             lead.status = "suppressed"
+            for m in seq.messages:
+                if m.direction == "out" and m.status in ("draft", "approved"):
+                    m.status = "discarded"
+            db.commit()
+            summary.skipped_suppressed += 1
+            continue
+
+        if (contact.email_status or "").upper() in (
+            "DOMAIN_NOT_FOUND",
+            "INVALID_SYNTAX",
+            "CONFLICTING_EMAIL",
+        ):
+            seq.state = "stopped"
+            seq.stop_reason = f"blocked_{(contact.email_status or '').lower()}"
             for m in seq.messages:
                 if m.direction == "out" and m.status in ("draft", "approved"):
                     m.status = "discarded"
