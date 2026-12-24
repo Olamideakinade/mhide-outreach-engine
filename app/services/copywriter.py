@@ -431,13 +431,58 @@ async def generate_drafts_for_lead(
         db.flush()
         outcome = "created"
 
+    from app.services.outreach_quality import score_outreach_message
+
+    prior_msgs = [
+        (ps or "", pb or "")
+        for ps, pb in db.execute(
+            select(Message.subject, Message.body)
+            .where(
+                Message.direction == "out",
+                Message.step == 1,
+                Message.lead_id != lead.id,
+                Message.status.in_(("draft", "approved", "sent")),
+            )
+            .order_by(Message.id.desc())
+            .limit(40)
+        ).all()
+    ]
+    audit = lead.audit
+    lang_code = (
+        (audit.detected_language if audit else None)
+        or lead.preferred_language
+        or "en"
+    )
+    opp_type = (audit.opportunity_type if audit else None) or lead.opportunity_type
+    verified_id = (lead.identity_status or "UNVERIFIED") not in ("IDENTITY_MISMATCH", "REJECTED")
+
     for draft in drafts:
+        q_rep = score_outreach_message(
+            channel="email",
+            step=draft.step,
+            subject=draft.subject,
+            body=draft.body,
+            business_name=lead.business_name,
+            city=lead.city,
+            website_excerpt=(audit.raw_excerpt if audit else None),
+            has_verified_identity=verified_id,
+            has_evidence_for_defect=True,
+            opportunity_type=opp_type,
+            language_code=lang_code,
+            expected_language=lang_code,
+            prior_messages=prior_msgs if draft.step == 1 else [],
+        )
         db.add(
             Message(
                 sequence_id=seq.id,
                 lead_id=lead.id,
                 contact_id=primary.id,
                 direction="out",
+                channel="email",
+                language_code=lang_code,
+                quality_score=q_rep.total_score,
+                originality_score=q_rep.originality.get("originality_score", 100),
+                quality_report_json=q_rep.to_dict(),
                 step=draft.step,
                 subject=draft.subject,
                 body=draft.body,
@@ -544,6 +589,11 @@ def approve_sequence(db: Session, sequence_id: int) -> Sequence:
         if not check.passed:
             raise ValueError(
                 f"Step {msg.step} failed safety lint: {'; '.join(check.issues)}"
+            )
+        q_rep = msg.quality_report_json or {}
+        if q_rep.get("hard_blocked"):
+            raise ValueError(
+                f"Step {msg.step} blocked by quality/originality guard: {'; '.join((q_rep.get('issues') or [])[:3])}"
             )
 
     for msg in outbound:

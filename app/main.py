@@ -2912,6 +2912,34 @@ def create_app() -> FastAPI:
             "search_provider_health": get_search_provider_health(),
         }
 
+    @app.get("/leads/{lead_id}/channel-messages", tags=["leads"])
+    def lead_channel_messages(
+        lead_id: int,
+        language: str | None = Query(default=None),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Generate distinct, platform-native WhatsApp, Facebook DM & Contact Form messages with quality scores."""
+        from app.services.outreach_quality import generate_channel_message
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        return {
+            "lead_id": lead.id,
+            "business_name": lead.business_name,
+            "channels": {
+                ch: generate_channel_message(lead, channel=ch, language_override=language)
+                for ch in ("whatsapp", "facebook", "contact_form")
+            },
+        }
+
+    @app.get("/analytics/conversion", tags=["dashboard"])
+    def analytics_conversion(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Honest Phase 16 conversion analytics from actual recorded outcomes only."""
+        from app.services.outreach_quality import build_conversion_analytics
+
+        return build_conversion_analytics(db)
+
     @app.get("/search/provider-health", tags=["discovery"])
     def search_provider_health() -> dict[str, Any]:
         """Expose honest live search provider availability (never hiding quota exhaustion)."""

@@ -165,6 +165,13 @@ def _ensure_additive_columns(eng: Engine) -> None:
             ("ownership_confidence", "FLOAT"),
             ("evidence_note", "TEXT"),
         ),
+        "messages": (
+            ("channel", "VARCHAR(24) DEFAULT 'email'"),
+            ("language_code", "VARCHAR(16)"),
+            ("quality_score", "INTEGER"),
+            ("originality_score", "INTEGER"),
+            ("quality_report_json", "JSON"),
+        ),
     }
 
     try:

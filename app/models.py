@@ -342,6 +342,11 @@ class Message(TimestampMixin, Base):
     )
 
     direction: Mapped[str] = mapped_column(String(8), nullable=False)  # out | in
+    channel: Mapped[str | None] = mapped_column(String(24), default="email", nullable=True)
+    language_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    quality_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    originality_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quality_report_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     step: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     subject: Mapped[str] = mapped_column(String(300), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
