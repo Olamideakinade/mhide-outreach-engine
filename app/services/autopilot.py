@@ -25,6 +25,7 @@ from app.services.discovery import run_discovery
 from app.services.email_finder import (
     describe_contact_verification_tier,
     find_and_verify_for_lead,
+    is_non_buyer_email,
     run_email_finding,
 )
 from app.services.inbox_monitor import poll_inbox_once
@@ -118,6 +119,13 @@ def _count_ready_sequences(db: Session, campaign_id: int) -> int:
 
 
 _PRIORITY_AUTO_CITY_KEYS: tuple[str, ...] = (
+    # Active year-round high-ticket markets (no Dec 24–Jan 4 shutdown) first
+    "ae_dubai",
+    "ae_abudhabi",
+    "sg_singapore",
+    "qa_doha",
+    "sa_riyadh",
+    "hk_hongkong",
     "us_austin",
     "us_miami",
     "us_dallas",
@@ -139,9 +147,6 @@ _PRIORITY_AUTO_CITY_KEYS: tuple[str, ...] = (
     "au_brisbane",
     "au_perth",
     "ie_dublin",
-    "ae_dubai",
-    "ae_abudhabi",
-    "sg_singapore",
     "nz_auckland",
     "nl_amsterdam",
     "ch_zurich",
@@ -352,15 +357,33 @@ def _cleanup_skip_drafts(db: Session) -> int:
     return cleaned
 
 
+_BLOCKED_AUTOSEND_WEBSITE_STATUSES = {
+    "TEMPORARILY_UNAVAILABLE",
+    "CONNECTION_TIMEOUT",
+    "BOT_PROTECTED",
+    "ACCESS_RESTRICTED",
+    "IDENTITY_MISMATCH",
+}
+
+_BLOCKED_AUTOSEND_EMAIL_STATUSES = {
+    "MX_AVAILABLE_UNCONFIRMED_MAILBOX",
+    "INVALID_SYNTAX",
+    "DOMAIN_NOT_FOUND",
+    "CONFLICTING_EMAIL",
+}
+
+
 def _auto_approve_clean_drafts(db: Session) -> int:
-    """Safely auto-approve verified, clean CONTACT drafts so Autopilot sends on schedule.
+    """Safely auto-approve verified, clean, high-intent CONTACT drafts so Autopilot sends on schedule.
 
     Strict guardrails — ALL must pass before a draft is auto-approved:
       1. Lead need_bucket is 'hot' or 'warm' (never 'skip').
       2. outreach_brief.recommendation == 'CONTACT'.
-      3. Primary contact email is MX-verified ('valid', never 'unverified'/'invalid').
-      4. Zero 'danger' quality flags (no generic OSM name, franchise, foreign TLD mismatch).
-      5. All outbound draft messages pass lint_draft cleanly.
+      3. If audited, website_status is NOT a transient/bot/mismatch status.
+      4. Primary contact email is MX-verified ('valid'), NOT a non-buyer inbox
+         (checkin@/reservations@/frontdesk@/support@/billing@), and NOT an unconfirmed search snippet.
+      5. Zero 'danger' quality flags (no generic OSM name, franchise, foreign TLD mismatch).
+      6. All outbound draft messages pass lint_draft cleanly.
     """
     drafts = (
         db.execute(select(Sequence).where(Sequence.state == "draft"))
@@ -372,11 +395,19 @@ def _auto_approve_clean_drafts(db: Session) -> int:
         lead = seq.lead
         if lead is None or lead.need_bucket not in ("hot", "warm"):
             continue
+        if lead.audit is not None:
+            ws = (lead.audit.website_status or "").upper()
+            if ws in _BLOCKED_AUTOSEND_WEBSITE_STATUSES:
+                continue
         brief = (lead.metadata_json or {}).get("outreach_brief") or {}
         if brief.get("recommendation") != "CONTACT":
             continue
         contact = db.get(Contact, seq.contact_id)
         if contact is None or contact.verification_status != "valid":
+            continue
+        if is_non_buyer_email(contact.email):
+            continue
+        if (contact.email_status or "").upper() in _BLOCKED_AUTOSEND_EMAIL_STATUSES:
             continue
         ver_tier = describe_contact_verification_tier(contact, lead.root_domain)
         if not ver_tier.get("safe_for_auto_send", False):

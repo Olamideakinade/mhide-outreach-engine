@@ -7,10 +7,13 @@ builds 1-click wa.me deep links with pre-filled conversational messages.
 
 from __future__ import annotations
 
+import html as html_lib
 import re
 from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import quote
+
+import httpx
 
 from app.models import Lead
 
@@ -284,6 +287,231 @@ def build_whatsapp_send_url(e164_digits: str | None, message_text: str = "") -> 
     if message_text.strip():
         return f"https://wa.me/{clean}?text={quote(message_text.strip())}"
     return f"https://wa.me/{clean}"
+
+
+_WA_INVALID_MARKERS = (
+    "phone number shared via url is invalid",
+    "invalid phone number",
+    "number isn't on whatsapp",
+    "not on whatsapp",
+    "this account doesn't exist",
+    "could not find this number",
+)
+
+_WA_GENERIC_TITLES = {
+    "whatsapp",
+    "share on whatsapp",
+    "chat on whatsapp",
+    "whatsapp messenger",
+    "whatsapp web",
+    "whatsapp business",
+}
+
+_OG_TITLE_RE = re.compile(
+    r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+    re.IGNORECASE,
+)
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+async def probe_whatsapp_link(
+    e164_digits: str | None,
+    *,
+    timeout_seconds: float = 8.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Convert a phone number into a wa.me link and probe HTTP redirect/HTML honestly.
+
+    Important honesty caveat: Meta frequently serves a generic HTTP 200 "Share on WhatsApp"
+    page for *both* registered and unregistered numbers. This probe therefore:
+      - returns ``whatsapp_link_invalid`` when WhatsApp explicitly returns 404 or an invalid-number error
+      - returns ``whatsapp_link_confirmed`` ONLY when HTML metadata exposes a real business/profile title
+      - returns ``whatsapp_link_reachable_unconfirmed`` for generic HTTP 200 pages (never overclaiming!)
+    """
+    clean = re.sub(r"\D", "", e164_digits or "")
+    if not (8 <= len(clean) <= 15):
+        return {
+            "e164_digits": None,
+            "wa_url": None,
+            "final_url": None,
+            "http_status": None,
+            "status": "no_phone",
+            "whatsapp_capable": False,
+            "confirmed": False,
+            "reason": "No valid E.164 phone number to probe.",
+        }
+
+    wa_url = f"https://wa.me/{clean}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        async with httpx.AsyncClient(
+            timeout=timeout_seconds,
+            follow_redirects=True,
+            max_redirects=5,
+            headers=headers,
+            transport=transport,
+        ) as client:
+            resp = await client.get(wa_url)
+    except Exception as exc:
+        return {
+            "e164_digits": clean,
+            "wa_url": wa_url,
+            "final_url": None,
+            "http_status": None,
+            "status": "whatsapp_probe_unavailable",
+            "whatsapp_capable": False,
+            "confirmed": False,
+            "reason": f"Could not reach wa.me link right now ({type(exc).__name__}).",
+        }
+
+    final_url = str(resp.url)
+    body = resp.text or ""
+    body_low = body.lower()
+
+    if resp.status_code in (404, 410):
+        return {
+            "e164_digits": clean,
+            "wa_url": wa_url,
+            "final_url": final_url,
+            "http_status": resp.status_code,
+            "status": "whatsapp_link_invalid",
+            "whatsapp_capable": False,
+            "confirmed": True,
+            "reason": f"wa.me link returned HTTP {resp.status_code} (number appears invalid).",
+        }
+
+    if any(marker in body_low for marker in _WA_INVALID_MARKERS):
+        return {
+            "e164_digits": clean,
+            "wa_url": wa_url,
+            "final_url": final_url,
+            "http_status": resp.status_code,
+            "status": "whatsapp_link_invalid",
+            "whatsapp_capable": False,
+            "confirmed": True,
+            "reason": "WhatsApp explicitly reported this phone number link as invalid.",
+        }
+
+    # Check if Meta returned a real populated profile/business title rather than the generic page
+    og_match = _OG_TITLE_RE.search(body)
+    title_match = _TITLE_RE.search(body)
+    raw_title = (
+        og_match.group(1)
+        if og_match
+        else (title_match.group(1) if title_match else "")
+    )
+    clean_title = html_lib.unescape(re.sub(r"\s+", " ", raw_title).strip())
+    low_title = clean_title.lower()
+
+    if (
+        resp.status_code == 200
+        and clean_title
+        and low_title not in _WA_GENERIC_TITLES
+        and not low_title.startswith("share on whatsapp")
+        and not low_title.startswith("chat on whatsapp")
+        and "error" not in low_title
+        and "login" not in low_title
+    ):
+        return {
+            "e164_digits": clean,
+            "wa_url": wa_url,
+            "final_url": final_url,
+            "http_status": resp.status_code,
+            "status": "whatsapp_link_confirmed",
+            "whatsapp_capable": True,
+            "confirmed": True,
+            "profile_title": clean_title[:120],
+            "reason": f"wa.me link resolved to named WhatsApp profile: '{clean_title[:80]}'.",
+        }
+
+    return {
+        "e164_digits": clean,
+        "wa_url": wa_url,
+        "final_url": final_url,
+        "http_status": resp.status_code,
+        "status": "whatsapp_link_reachable_unconfirmed",
+        "whatsapp_capable": False,
+        "confirmed": False,
+        "reason": (
+            f"wa.me link opened WhatsApp (HTTP {resp.status_code}), but Meta returns the same "
+            "generic page for unregistered numbers — double-check inside WhatsApp before sending."
+        ),
+    }
+
+
+async def probe_and_save_lead_whatsapp(
+    lead: Lead,
+    *,
+    timeout_seconds: float = 8.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Run live wa.me link probe on a lead's normalized number and store honest result on metadata."""
+    base = evaluate_lead_free_channels(lead)
+    meta = dict(lead.metadata_json or {})
+    if base["whatsapp_status"] == "verified_link":
+        meta["whatsapp_probe_status"] = "verified_link"
+        meta["whatsapp_probe_reason"] = base["whatsapp_reason"]
+        lead.metadata_json = meta
+        return {
+            **base,
+            "probe_status": "verified_link",
+            "confirmed": True,
+            "http_status": None,
+        }
+
+    e164 = base["whatsapp_e164"] or to_e164_digits(lead.phone, lead.country_code)
+    if not e164 or base["whatsapp_status"] in ("toll_free_invalid", "landline_no_whatsapp"):
+        return {
+            **base,
+            "probe_status": base["whatsapp_status"],
+            "confirmed": False,
+            "http_status": None,
+        }
+
+    probe = await probe_whatsapp_link(
+        e164, timeout_seconds=timeout_seconds, transport=transport
+    )
+    meta["whatsapp_probe_status"] = probe["status"]
+    meta["whatsapp_probe_reason"] = probe["reason"]
+    meta["whatsapp_probe_http_status"] = probe["http_status"]
+    meta["whatsapp_probe_url"] = probe["wa_url"]
+
+    if probe["status"] == "whatsapp_link_invalid":
+        meta["whatsapp_status"] = "whatsapp_link_invalid"
+        meta["whatsapp_capable"] = False
+        meta["whatsapp_reason"] = probe["reason"]
+    elif probe["status"] == "whatsapp_link_confirmed":
+        meta["whatsapp_status"] = "whatsapp_link_confirmed"
+        meta["whatsapp_capable"] = True
+        meta["whatsapp_e164"] = e164
+        meta["whatsapp_url"] = probe["wa_url"]
+        meta["whatsapp_reason"] = probe["reason"]
+    else:
+        # Generic HTTP 200: keep existing mobile-prefix capability honest & record caveat
+        meta["whatsapp_reason"] = probe["reason"]
+        if base["whatsapp_status"] == "whatsapp_ready":
+            meta["whatsapp_status"] = "mobile_line_unconfirmed"
+
+    lead.metadata_json = meta
+    return {
+        "whatsapp_status": meta["whatsapp_status"],
+        "whatsapp_capable": bool(meta.get("whatsapp_capable")),
+        "whatsapp_e164": meta.get("whatsapp_e164"),
+        "whatsapp_url": meta.get("whatsapp_url"),
+        "whatsapp_reason": meta.get("whatsapp_reason"),
+        "probe_status": probe["status"],
+        "confirmed": probe["confirmed"],
+        "http_status": probe["http_status"],
+        "has_social_dm": base["has_social_dm"],
+        "has_any_free_channel": bool(meta.get("whatsapp_capable")) or base["has_social_dm"],
+    }
 
 
 def evaluate_lead_free_channels(lead: Lead) -> dict[str, Any]:

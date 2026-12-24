@@ -112,6 +112,7 @@ from app.services.whatsapp_verifier import (
     build_whatsapp_send_url,
     classify_phone_for_whatsapp,
     evaluate_lead_free_channels,
+    probe_and_save_lead_whatsapp,
 )
 from app.services.scheduler import (
     count_sent_today,
@@ -1056,12 +1057,12 @@ def create_app() -> FastAPI:
                 "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
                 "cloud_sync_url": cfg.cloud_sync_url.strip(),
                 "shared_postgres_active": not cfg.is_sqlite,
-                "open_tracking_enabled": bool(rt.get("open_tracking_enabled", True)),
-                "open_tracking_mode": str(rt.get("open_tracking_mode", "all") or "all"),
+                "open_tracking_enabled": bool(rt.get("open_tracking_enabled", False)),
+                "open_tracking_mode": str(rt.get("open_tracking_mode", "off") or "off"),
                 "offer_summary": str(
                     rt.get(
                         "offer_summary",
-                        "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote",
+                        "a quick 45-second walkthrough video showing 2 specific fixes (or a simple 1-page homepage direction)",
                     )
                     or ""
                 ),
@@ -2504,12 +2505,12 @@ def create_app() -> FastAPI:
             "cloud_sync_configured": bool(cfg.cloud_sync_url.strip()),
             "cloud_sync_url": cfg.cloud_sync_url.strip(),
             "shared_postgres_active": not cfg.is_sqlite,
-            "open_tracking_enabled": bool(rt.get("open_tracking_enabled", True)),
-            "open_tracking_mode": str(rt.get("open_tracking_mode", "all") or "all"),
+            "open_tracking_enabled": bool(rt.get("open_tracking_enabled", False)),
+            "open_tracking_mode": str(rt.get("open_tracking_mode", "off") or "off"),
             "offer_summary": str(
                 rt.get(
                     "offer_summary",
-                    "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote",
+                    "a quick 45-second walkthrough video showing 2 specific fixes (or a simple 1-page homepage direction)",
                 )
                 or ""
             ),
@@ -2660,7 +2661,7 @@ def create_app() -> FastAPI:
         db.flush()
 
         html_body: str | None = None
-        if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
+        if bool(get_runtime_setting(db, "open_tracking_enabled", False)):
             pixel_url = build_open_pixel_url(out_msg.id, settings=cfg)
             html_body = build_tracked_html_body(out_msg.body, pixel_url)
 
@@ -2752,6 +2753,18 @@ def create_app() -> FastAPI:
             "whatsapp_send_url": wa_send_url,
             "whatsapp_reason": ch["whatsapp_reason"],
         }
+
+    @app.post("/leads/{lead_id}/verify-whatsapp", tags=["leads"])
+    async def verify_lead_whatsapp_endpoint(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Convert a lead's phone number to a wa.me link and run an honest live HTTP probe."""
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        res = await probe_and_save_lead_whatsapp(lead)
+        db.commit()
+        return {"lead_id": lead.id, "business_name": lead.business_name, **res}
 
     @app.get("/assistant/hit-list", tags=["assistant"])
     def fast_close_hit_list(
@@ -2922,7 +2935,7 @@ def create_app() -> FastAPI:
         return {
             "campaigns": rows,
             "ab_tracking": {
-                "mode": str(get_runtime_setting(db, "open_tracking_mode", "all") or "all"),
+                "mode": str(get_runtime_setting(db, "open_tracking_mode", "off") or "off"),
                 "pixel_arm_sent": even_sent,
                 "pixel_arm_replies": even_rep,
                 "plain_arm_sent": odd_sent,

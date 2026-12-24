@@ -32,6 +32,13 @@ _PLACEHOLDER_RE = re.compile(
 
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 
+_GENERIC_SUBJECT_RE = re.compile(
+    r"^(?:your website(?: error| access| is down| link)?|website(?: idea| redesign| update)?|"
+    r"quick question(?: about your website)?|digital presence for .+|"
+    r"online presence for .+|free website(?: idea| mockup)?)$",
+    re.IGNORECASE,
+)
+
 _SPAM_PHRASES_RE = re.compile(
     r"\b(act now|limited time offer|100%\s*free|guaranteed results?|risk[- ]free|"
     r"buy now|click here|double your revenue|make money fast|urgent response|"
@@ -113,6 +120,10 @@ def lint_draft(step: int, subject: str, body: str) -> LintResult:
         issues.append("Subject is empty")
     elif len(subj) > 100:
         issues.append(f"Subject is too long ({len(subj)} chars; keep <= 100)")
+    elif step == 1 and _GENERIC_SUBJECT_RE.match(subj):
+        issues.append(
+            f"Subject is too generic ('{subj}') — include the actual business name or street"
+        )
 
     if not text:
         return LintResult(passed=False, issues=issues + ["Body is empty"])
@@ -288,7 +299,7 @@ def build_copy_context(
 
     effective_offer = (
         (offer_summary or "").strip()
-        or "a clean, mobile-ready 3–5 page site built and live in 5–7 days for a straightforward flat quote"
+        or "a quick 45-second walkthrough video showing 2 specific fixes (or a simple 1-page homepage direction)"
     )
 
     return CopyContext(

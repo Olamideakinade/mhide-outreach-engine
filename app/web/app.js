@@ -1169,10 +1169,11 @@ async function openLeadDrawer(leadId) {
           <div class="muted" style="font-size:11px;">FREE WHATSAPP / INSTAGRAM DM SCRIPT</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             ${dm.whatsapp_capable && dm.whatsapp_e164 ? `<button class="btn btn-ok btn-sm" type="button" onclick="openWhatsAppWithScript('${esc(dm.whatsapp_e164)}')">💬 Send on WhatsApp</button>` : ""}
+            ${(d.phone || dm.whatsapp_e164) ? `<button class="btn btn-sm" type="button" onclick="verifyLeadWhatsApp(${d.id}, this)">🔍 Verify wa.me Link</button>` : ""}
             <button class="btn btn-sm" type="button" onclick="copyText(document.getElementById('dm-script-text').value, 'DM script copied!')">Copy Script</button>
           </div>
         </div>
-        ${dm.whatsapp_reason ? `<div class="muted" style="font-size:11.5px;margin-bottom:6px;">${esc(dm.whatsapp_reason)}</div>` : ""}
+        ${dm.whatsapp_reason ? `<div class="muted" id="wa-verify-reason-${d.id}" style="font-size:11.5px;margin-bottom:6px;">${esc(dm.whatsapp_reason)}</div>` : `<div class="muted" id="wa-verify-reason-${d.id}" style="font-size:11.5px;margin-bottom:6px;"></div>`}
         <textarea id="dm-script-text" style="min-height:92px;">${esc(dm.script)}</textarea>
       </div>
 
@@ -1184,6 +1185,30 @@ async function openLeadDrawer(leadId) {
     `;
   } catch (e) {
     content.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`;
+  }
+}
+
+async function verifyLeadWhatsApp(leadId, btn) {
+  const prev = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Probing wa.me…";
+  }
+  try {
+    const res = await api(`/leads/${leadId}/verify-whatsapp`, { method: "POST" });
+    const noteEl = document.getElementById(`wa-verify-reason-${leadId}`);
+    if (noteEl) {
+      noteEl.textContent = `[${res.probe_status || res.whatsapp_status}] ${res.whatsapp_reason || ""}`;
+    }
+    toast(res.whatsapp_reason || `WhatsApp check: ${res.whatsapp_status}`);
+    await openLeadDrawer(leadId);
+  } catch (e) {
+    toast(`WhatsApp check failed: ${e.message}`, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prev || "🔍 Verify wa.me Link";
+    }
   }
 }
 
@@ -1664,7 +1689,7 @@ async function loadSettings() {
     document.getElementById("set-review-mode").checked = st.review_mode;
     document.getElementById("set-global-pause").checked = st.global_pause;
     const openModeEl = document.getElementById("set-open-tracking-mode");
-    if (openModeEl) openModeEl.value = st.open_tracking_mode || (st.open_tracking_enabled === false ? "off" : "all");
+    if (openModeEl) openModeEl.value = st.open_tracking_mode || (st.open_tracking_enabled === true ? "all" : "off");
     const offerEl = document.getElementById("set-offer-summary");
     if (offerEl && st.offer_summary !== undefined) offerEl.value = st.offer_summary;
     document.getElementById("set-daily-cap").value = st.daily_cap;
@@ -2363,7 +2388,7 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
         dry_run: document.getElementById("set-dry-run").checked,
         review_mode: document.getElementById("set-review-mode").checked,
         global_pause: document.getElementById("set-global-pause").checked,
-        open_tracking_mode: document.getElementById("set-open-tracking-mode")?.value || "all",
+        open_tracking_mode: document.getElementById("set-open-tracking-mode")?.value || "off",
         offer_summary: document.getElementById("set-offer-summary")?.value.trim() || "",
         daily_cap: Number(document.getElementById("set-daily-cap").value) || 15,
       }),

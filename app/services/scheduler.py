@@ -371,14 +371,14 @@ def run_scheduler_tick(
         summary.attempted += 1
         in_reply_to, references = _get_thread_headers(db, seq.id)
         html_body: str | None = None
-        if bool(get_runtime_setting(db, "open_tracking_enabled", True)):
+        if bool(get_runtime_setting(db, "open_tracking_enabled", False)):
             from app.services.open_tracker import (
                 build_open_pixel_url,
                 build_tracked_html_body,
                 should_attach_open_pixel,
             )
 
-            track_mode = get_runtime_setting(db, "open_tracking_mode", "all")
+            track_mode = get_runtime_setting(db, "open_tracking_mode", "off")
             if should_attach_open_pixel(msg.id, track_mode):
                 pixel_url = build_open_pixel_url(msg.id, settings=cfg)
                 html_body = build_tracked_html_body(msg.body, pixel_url)

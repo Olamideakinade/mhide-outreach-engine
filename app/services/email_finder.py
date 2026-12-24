@@ -160,32 +160,77 @@ _BLOCKED_LOCAL_PARTS = {
     "filler",
 }
 
+_NON_BUYER_LOCAL_PARTS = {
+    "checkin",
+    "check-in",
+    "check_in",
+    "reservations",
+    "reservation",
+    "reservationsdesk",
+    "booking",
+    "bookings",
+    "appointment",
+    "appointments",
+    "frontdesk",
+    "front-desk",
+    "reception",
+    "desk",
+    "concierge",
+    "support",
+    "help",
+    "helpdesk",
+    "customerservice",
+    "service",
+    "billing",
+    "accounts",
+    "accounting",
+    "orders",
+    "shipping",
+    "returns",
+}
+
 _GOOD_GENERIC_LOCAL_PARTS = {
-    "hello": 76,
-    "hi": 74,
-    "hey": 72,
-    "contact": 75,
-    "enquiries": 73,
-    "inquiries": 73,
-    "enquiry": 72,
-    "inquiry": 72,
+    "hello": 78,
+    "hi": 76,
+    "hey": 74,
+    "contact": 76,
+    "enquiries": 74,
+    "inquiries": 74,
+    "enquiry": 73,
+    "inquiry": 73,
     "welcome": 70,
     "studio": 70,
     "team": 68,
     "office": 66,
-    "frontdesk": 66,
-    "reception": 65,
-    "bookings": 65,
-    "booking": 65,
-    "appointments": 64,
-    "reservations": 64,
     "sales": 62,
     "admin": 58,
     "info": 60,
-    "support": 50,
-    "help": 50,
-    "billing": 40,
-    "accounts": 45,
+    # Non-buyer / front-desk / reservation inboxes ranked far below owner/brand emails
+    "frontdesk": 22,
+    "reception": 22,
+    "desk": 20,
+    "concierge": 20,
+    "bookings": 18,
+    "booking": 18,
+    "appointments": 18,
+    "appointment": 18,
+    "reservations": 16,
+    "reservation": 16,
+    "reservationsdesk": 14,
+    "checkin": 14,
+    "check-in": 14,
+    "check_in": 14,
+    "support": 16,
+    "help": 16,
+    "helpdesk": 14,
+    "customerservice": 14,
+    "service": 16,
+    "accounts": 14,
+    "accounting": 14,
+    "billing": 12,
+    "orders": 12,
+    "shipping": 12,
+    "returns": 12,
 }
 
 _PERSONAL_ROLE_LOCAL_PARTS = {
@@ -205,6 +250,31 @@ _PERSONAL_ROLE_LOCAL_PARTS = {
     "attorney",
     "solicitor",
 }
+
+
+def is_non_buyer_email(email: str | None) -> bool:
+    """Return True if an inbox belongs to front-desk/reservations/support/billing rather than a buyer."""
+    clean = normalize_email(email or "")
+    if not clean or "@" not in clean:
+        return False
+    local = clean.split("@", 1)[0].lower()
+    if local in _NON_BUYER_LOCAL_PARTS:
+        return True
+    # Catch patterns like "comocuisineres@" (reservations suffix) or "cliniccheckin@"
+    if any(
+        local.endswith(suffix)
+        for suffix in (
+            "reservations",
+            "reservation",
+            "frontdesk",
+            "checkin",
+            "billing",
+            "helpdesk",
+            "support",
+        )
+    ):
+        return True
+    return False
 
 _CONTACT_PATH_HINTS = (
     "contact",
@@ -286,18 +356,27 @@ def classify_and_rank_email(
     local, domain = email.split("@", 1)
     root = extract_root_domain(domain) or domain
 
-    if local in _GOOD_GENERIC_LOCAL_PARTS:
+    if is_non_buyer_email(email):
+        contact_type = "generic"
+        score = _GOOD_GENERIC_LOCAL_PARTS.get(local, 15)
+    elif local in _GOOD_GENERIC_LOCAL_PARTS:
         contact_type = "generic"
         score = _GOOD_GENERIC_LOCAL_PARTS[local]
     elif local in _PERSONAL_ROLE_LOCAL_PARTS or local.startswith(("dr.", "dr_")):
         contact_type = "personal"
-        score = 90
+        score = 94
     elif re.fullmatch(r"[a-z]{2,20}(?:\.[a-z]{2,20})?", local):
         contact_type = "personal"
         score = 86
     else:
         contact_type = "unknown"
         score = 55
+
+    # Keep non-buyer inboxes capped low even on matching official domains
+    if is_non_buyer_email(email):
+        if lead_root_domain and root == lead_root_domain.lower():
+            score += 5
+        return contact_type, max(1, min(30, score))
 
     if lead_root_domain and root == lead_root_domain.lower():
         score += 15
@@ -329,6 +408,13 @@ def describe_contact_verification_tier(
             "label": "Invalid / No Mail Server",
             "safe_for_auto_send": False,
             "note": "Domain has no valid mail server or failed syntax/disposable check.",
+        }
+    if is_non_buyer_email(contact.email):
+        return {
+            "tier": "non_buyer_inbox",
+            "label": "Non-Buyer / Front-Desk Inbox",
+            "safe_for_auto_send": False,
+            "note": "Reservations, check-in, front-desk, or support inbox rarely reaches the owner — find a decision-maker email first.",
         }
     if v_status == "risky":
         return {

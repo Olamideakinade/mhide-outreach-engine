@@ -155,12 +155,12 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
 
         if is_social:
             if style == 0:
-                # Structure: Transparent role -> concrete gap -> direct offer (statement, no question)
+                # Structure: Transparent role -> concrete gap -> low-friction walkthrough offer
                 subject_1 = f"{brand} — standalone website"
                 body_1 = (
                     f"{greeting}\n\n"
                     f"I build websites for local businesses. Your listing for {brand} in {city} currently links out to social media rather than a site of your own.\n\n"
-                    f"If you'd like a single page where new clients can {customer_action} without digging through posts, I can put together a quick homepage concept for you to look at.\n\n"
+                    f"I can record a quick 45-second walkthrough showing a simple 1-page layout for {brand} where clients can {customer_action}. Okay if I send it over?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 1:
@@ -169,7 +169,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"{brand}'s online link goes straight to social right now. I'm a web developer and build clean, dedicated sites for businesses like yours — gives new people in {city} one clear place to {customer_action}.\n\n"
-                    f"Reply if you'd like to see a brief example layout.\n\n"
+                    f"Happy to send a quick 1-page homepage direction if you'd like a look.\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 2:
@@ -178,7 +178,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Someone looking up a {noun} in {city} and clicking {brand} ends up on a social profile, which makes it harder to quickly {customer_action}.\n\n"
-                    f"I design straightforward websites to solve that exact gap. Happy to sketch a direction specifically for {brand} if building a site is on your list.\n\n"
+                    f"I put together clean sites that fix that exact gap. Want me to send a quick 45-second walkthrough of how a dedicated page for {brand} could look?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
@@ -187,7 +187,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Have you thought about moving {brand} beyond social media with a dedicated website? I'm a freelance web developer and work on clean, focused sites that make it easier for local clients to {customer_action}.\n\n"
-                    f"Let me know if you want me to share a few clear layout ideas tailored to {brand}.\n\n"
+                    f"If you'd like, I can share a short 1-page direction tailored to {brand}.\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
@@ -203,7 +203,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"I'm a freelance web developer working with independent businesses. Your {city} map listing for {brand} doesn't have a website attached, so new clients have to rely on phone calls or word of mouth to learn what you do.\n\n"
-                    f"If you'd like a clear site where people can {customer_action}, I can draft a simple homepage concept for {brand}.\n\n"
+                    f"Okay if I send a quick 45-second walkthrough showing a simple homepage direction where people can {customer_action}?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 1:
@@ -211,7 +211,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Reaching out because {brand} in {city} doesn't have a website listed online. I build clean, easy-to-manage websites that help a {noun} let new visitors {customer_action}.\n\n"
-                    f"Just reply if you'd like to talk through what a simple first version could look like.\n\n"
+                    f"Reply if you'd like me to share a quick 1-page homepage direction for {brand}.\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 2:
@@ -219,7 +219,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"When people in {city} search for a {noun}, having your own page gives them an instant way to {customer_action}. I build those sites directly for small teams without agency overhead.\n\n"
-                    f"If launching a site for {brand} is on your roadmap, I can send over a rough homepage direction.\n\n"
+                    f"Want me to send a quick 45-second walkthrough of a rough homepage idea for {brand}?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
@@ -227,7 +227,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Is putting a website live for {brand} something you've planned? I develop clean sites for local businesses — giving clients in {city} a straightforward place to {customer_action}.\n\n"
-                    f"Happy to share a short outline or homepage concept whenever the timing fits.\n\n"
+                    f"Happy to send a short 1-page outline whenever you'd like to see it.\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
@@ -496,16 +496,19 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "PHASE 2 — SPECIFIC OFFER, PAST PROOF & STRICT BANS:\n"
         "- Focus on ONE genuine verified gap (discontinued `.business.site` 404 link, expired/down site, social-only with no standalone site, "
         "no website listed, HTTP 'Not Secure' warning, or specific mobile/booking friction).\n"
-        "- Make a SPECIFIC, concrete offer grounded in `concrete_offer_package` (e.g. getting a clean 3–5 page mobile site live in 5–7 days for a flat fixed quote) rather than vague 'want some ideas?'.\n"
+        "- EMAIL 1 ZERO-COMMITMENT CTA: Do NOT pitch pricing, flat quotes, retainers, or timelines in Email 1! "
+        "Instead offer ONE tiny, zero-commitment next step — e.g. sending a quick 45-second walkthrough showing 2 specific fixes "
+        "or a simple 1-page homepage direction (still 0 links in Email 1).\n"
         "- In Step 2 (Day 4), weave in ONE practical specialty-specific feature idea PLUS a brief plain-text nod to `relevant_past_project_proof_plain_text` (mention the project name in plain words WITHOUT any `.com` or URL!) so they see real proof.\n"
         "- STRICT BANS (automatic rejection if violated):\n"
+        "  * NEVER use generic subjects like 'your website', 'your website error', 'your website access', 'quick question', or 'Digital presence for ...'. Always name their business or street in the subject!\n"
         "  * NEVER claim they are 'missing out on', 'losing customers/clients/patients', 'costing you', or 'scaring off customers'.\n"
         "  * NEVER claim their site is 'stuck on a verification screen'.\n"
         "  * NEVER state or guess Mhide's location ('based in ...', 'local to ...').\n"
         "  * NEVER use AI clichés ('online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything').\n"
         "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.za`, `.ng`) in ANY of the 3 emails.\n\n"
         "PHASE 3 — 3-STEP SEQUENCE SPECS:\n"
-        "- Step 1 (Day 0): 45–80 words. Natural 2–5 word subject (NO 'Re:', NO hype). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
+        "- Step 1 (Day 0): 45–80 words. Specific 2–5 word subject naming their business or street (NO 'Re:', NO hype, NO generic 'your website'). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
         f"And end Step 1 with: \"{OPT_OUT_LINE}\"\n"
         "- Step 2 (Day 4): 28–55 words. Subject starts with 'Re: '. 1 concrete feature idea + plain-text mention of the matching past project + easy reply question.\n"
         "- Step 3 (Day 9): 18–32 words. Subject starts with 'Re: '. Respectful, zero-pressure close-out.\n\n"
