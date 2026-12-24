@@ -352,9 +352,20 @@ def run_scheduler_tick(
             .limit(1)
         ).scalar_one_or_none()
         if msg is None:
-            seq.state = "completed"
-            seq.next_send_at = None
-            db.commit()
+            has_pending_or_failed = db.execute(
+                select(Message.id)
+                .where(
+                    Message.sequence_id == seq.id,
+                    Message.direction == "out",
+                    Message.step == seq.current_step,
+                    Message.status.in_(("failed", "sending", "draft")),
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if has_pending_or_failed is None:
+                seq.state = "completed"
+                seq.next_send_at = None
+                db.commit()
             continue
 
         # Final lint check right before send
