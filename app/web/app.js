@@ -1136,15 +1136,27 @@ async function openLeadDrawer(leadId) {
       </div>
 
       <div class="card" style="padding:14px;">
-        <div class="muted" style="font-size:11px;">EVIDENCE, WEBSITE STATUS &amp; IDENTITY VERIFICATION</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+          <div class="muted" style="font-size:11px;">EVIDENCE, WEBSITE STATUS &amp; IDENTITY VERIFICATION</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" type="button" onclick="researchLeadWebsite(${d.id}, this)">🔍 Research Website Again</button>
+            <button class="btn btn-sm" type="button" onclick="toggleDiscoveryEvidence(${d.id}, this)">🧾 View Discovery Evidence</button>
+          </div>
+        </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;">
-          <span class="badge info">Site: ${esc(d.website_status || "UNKNOWN")}</span>
+          <span class="badge info">Existence: ${esc(d.existence_status || d.website_status || "UNKNOWN")}</span>
+          <span class="badge info">Availability: ${esc(d.availability_status || "UNKNOWN")}</span>
+          ${d.opportunity_type ? `<span class="badge ${d.opportunity_type === "WELL_BUILT_WEBSITE" || d.opportunity_type === "ENTERPRISE_OR_CHAIN" ? "warn" : "ok"}">Opp: ${esc(d.opportunity_type)}</span>` : ""}
+          ${d.detected_language ? `<span class="badge info">Lang: ${esc((d.detected_language_name || d.detected_language).toUpperCase())}</span>` : ""}
           <span class="badge ${d.identity_status === "VERIFIED" ? "ok" : (d.identity_status === "IDENTITY_MISMATCH" || d.identity_status === "REJECTED" ? "danger" : "warn")}">Identity: ${esc(d.identity_status || "UNVERIFIED")}${d.identity_confidence != null ? ` (${Math.round(d.identity_confidence * 100)}%)` : ""}</span>
           <span class="badge ${d.qualification_label === "HOT" ? "hot" : (d.qualification_label === "WARM" ? "warm" : (d.qualification_label === "REJECTED" ? "danger" : "info"))}">Class: ${esc(d.qualification_label || "NEEDS_REVIEW")}</span>
         </div>
+        ${(d.services_found || []).length ? `<div class="muted" style="font-size:11.5px;margin-bottom:4px;"><strong>Services:</strong> ${esc(d.services_found.slice(0, 5).join(" · "))}</div>` : ""}
+        ${(d.pages_inspected || []).length ? `<div class="muted" style="font-size:11.5px;margin-bottom:4px;"><strong>Pages inspected:</strong> ${d.pages_inspected.length}</div>` : ""}
         ${reasons}
         ${idEvidence}
         ${idConflicts}
+        <div id="discovery-evidence-box-${d.id}" style="display:none;margin-top:10px;padding:10px;border:1px solid rgba(148,163,184,.2);border-radius:8px;font-size:11.5px;"></div>
         <div class="muted" style="margin-top:8px;font-size:12px;">
           Contact Tier: <strong>${esc((qual.contact_reliability || "—").replaceAll("_", " "))}</strong>
           ${a && a.dns_status ? ` · DNS: <strong>${esc(a.dns_status)}</strong>` : ""}
@@ -1185,6 +1197,54 @@ async function openLeadDrawer(leadId) {
     `;
   } catch (e) {
     content.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`;
+  }
+}
+
+async function researchLeadWebsite(leadId, btn) {
+  const prev = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Researching…";
+  }
+  try {
+    const res = await api(`/leads/${leadId}/research-website`, { method: "POST" });
+    toast(`Research done: ${res.existence_status} / ${res.availability_status} (${res.qualification_label})`);
+    await openLeadDrawer(leadId);
+  } catch (e) {
+    toast(`Research failed: ${e.message}`, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prev || "🔍 Research Website Again";
+    }
+  }
+}
+
+async function toggleDiscoveryEvidence(leadId, btn) {
+  const box = document.getElementById(`discovery-evidence-box-${leadId}`);
+  if (!box) return;
+  if (box.style.display === "block") {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "block";
+  box.innerHTML = `<span class="muted">Loading discovery evidence…</span>`;
+  try {
+    const ev = await api(`/leads/${leadId}/discovery-evidence`);
+    const dr = ev.website_discovery || {};
+    const queries = (dr.queries_performed || []).map((q) => `<li><code>${esc(q)}</code></li>`).join("") || "<li class='muted'>None yet</li>";
+    const provs = Object.entries(dr.provider_statuses || {}).map(([k, v]) => `<span class="badge ${v === "ok" ? "ok" : "warn"}">${esc(k)}: ${esc(v)}</span>`).join(" ") || "<span class='muted'>No search queries run</span>";
+    const rej = (dr.rejected_candidates || []).slice(0, 6).map((c) => `<li><strong>${esc(c.root_domain || c.url)}</strong> (${esc(c.category)}): ${esc((c.reasons || []).slice(0, 1).join(" "))}</li>`).join("") || "<li class='muted'>None</li>";
+    const pages = ((ev.website_audit || {}).pages_inspected || []).map((u) => `<li>${esc(u)}</li>`).join("") || "<li class='muted'>None</li>";
+    box.innerHTML = `
+      <div><strong>Summary:</strong> ${esc(dr.summary || "—")}</div>
+      <div style="margin-top:6px;"><strong>Providers:</strong> ${provs}</div>
+      <div style="margin-top:6px;"><strong>Queries Performed (${(dr.queries_performed || []).length}):</strong><ul class="reasons-list">${queries}</ul></div>
+      <div style="margin-top:6px;"><strong>Rejected / Non-Official Candidates (${(dr.rejected_candidates || []).length}):</strong><ul class="reasons-list">${rej}</ul></div>
+      <div style="margin-top:6px;"><strong>Pages Inspected:</strong><ul class="reasons-list">${pages}</ul></div>
+    `;
+  } catch (e) {
+    box.innerHTML = `<span class="muted">Could not load evidence: ${esc(e.message)}</span>`;
   }
 }
 

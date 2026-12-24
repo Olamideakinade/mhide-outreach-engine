@@ -188,15 +188,27 @@ def verify_business_website_identity(
     country_code: str = "",
     niche_key: str = "",
     phone: str | None = None,
+    address: str | None = None,
+    social_url: str | None = None,
     website_url: str | None = None,
     page_title: str = "",
     page_excerpt: str = "",
     meta_description: str = "",
     email_domain: str | None = None,
+    jsonld_names: list[str] | None = None,
+    jsonld_phones: list[str] | None = None,
+    jsonld_addresses: list[str] | None = None,
+    jsonld_same_as: list[str] | None = None,
+    discovered_social_url: str | None = None,
 ) -> IdentityVerificationResult:
-    """Cross-check business identity against a candidate website or email domain."""
+    """Cross-check business identity with multi-signal explainable confidence scoring.
+
+    Hard rule: NEVER award VERIFIED status from domain-name similarity alone — require at least
+    two independent confirming signals (e.g. phone+name, title+city, address+name, social+name).
+    """
     evidence: list[str] = []
     conflicts: list[str] = []
+    independent_signals = 0
 
     norm_name = normalize_business_name(business_name)
     if not norm_name or len(norm_name) < 2:
@@ -206,7 +218,17 @@ def verify_business_website_identity(
             conflicts=["Business name is missing or invalid."],
         )
 
-    combined_text = f"{page_title} {meta_description} {page_excerpt}".strip()
+    combined_text = " ".join(
+        part for part in (
+            page_title,
+            meta_description,
+            page_excerpt,
+            " ".join(jsonld_names or []),
+            " ".join(jsonld_phones or []),
+            " ".join(jsonld_addresses or []),
+        )
+        if part
+    ).strip()
     if combined_text and _CLOSED_INDICATORS_RE.search(combined_text):
         return IdentityVerificationResult(
             status="REJECTED",
@@ -237,8 +259,10 @@ def verify_business_website_identity(
         )
 
     score = 0.0
+    tld_conflict = False
     if root and not _country_tld_compatible(root, country_code):
         tld = root.rsplit(".", 1)[-1]
+        tld_conflict = True
         conflicts.append(f"Country TLD mismatch: '.{tld}' conflicts with target country '{country_code}'.")
         score -= 0.45
 
@@ -250,56 +274,84 @@ def verify_business_website_identity(
     distinct_toks = _distinctive_tokens(business_name, city)
     dom_label = re.sub(r"[^a-z0-9]", "", root.split(".", 1)[0]) if root else ""
     compact_name = re.sub(r"[^a-z0-9]", "", norm_name)
-    title_norm = normalize_business_name(page_title)
-    text_norm = normalize_business_name(combined_text[:1500])
+    title_norm = normalize_business_name(page_title + " " + " ".join(jsonld_names or []))
+    text_norm = normalize_business_name(combined_text[:2500])
 
-    # 1. Exact/compact brand match in domain label
+    # 1. Exact/compact brand match in domain label (counts as at most 1 signal)
     if dom_label and len(compact_name) >= 5 and compact_name in dom_label:
-        score += 0.5
+        score += 0.36
+        independent_signals += 1
         evidence.append(f"Official domain '{root}' directly contains the business name.")
     elif dom_label and distinct_toks:
         matched_dom = [t for t in distinct_toks if len(t) >= 4 and t in dom_label]
         if matched_dom:
-            score += 0.32
+            score += 0.24
+            independent_signals += 1
             evidence.append(f"Domain '{root}' matches distinctive brand token(s): {', '.join(matched_dom)}.")
 
-    # 2. Brand match in page title / visible text
+    # 2. Brand match in page title / JSON-LD name / visible content
     if combined_text:
         if norm_name in title_norm:
-            score += 0.35
-            evidence.append("Page title contains exact business name.")
+            score += 0.36
+            independent_signals += 1
+            evidence.append("Page title or structured data contains exact business name.")
         elif distinct_toks:
             title_hits = [t for t in distinct_toks if t in title_norm.split()]
             text_hits = [t for t in distinct_toks if t in text_norm.split()]
             if title_hits:
-                score += 0.25
+                score += 0.26
+                independent_signals += 1
                 evidence.append(f"Page title matches brand token(s): {', '.join(title_hits)}.")
             elif text_hits:
                 score += 0.14
+                independent_signals += 1
                 evidence.append(f"Page content mentions brand token(s): {', '.join(text_hits)}.")
             else:
                 conflicts.append("Fetched website title and content do not mention this business name.")
                 score -= 0.35
 
-    # 3. Phone number confirmation (very strong proof!)
+    # 3. Phone number confirmation (very strong independent signal!)
+    phone_matched = False
     lead_tail = _phone_tail_digits(phone)
     if lead_tail and combined_text:
         page_tails = _extract_page_phones_tails(combined_text)
         if lead_tail in page_tails:
+            phone_matched = True
             score += 0.45
+            independent_signals += 1
             evidence.append("Website displays the exact matching business phone number.")
 
-    # 4. City / location confirmation
-    city_norm = normalize_business_name(city)
-    if city_norm and combined_text:
-        if city_norm in text_norm:
-            score += 0.18
-            evidence.append(f"Website text confirms location in {city}.")
-        elif country_code and len(text_norm) > 200:
-            # Soft note, not a hard conflict because websites often abbreviate suburbs
-            pass
+    # 4. Physical address confirmation (very strong independent signal!)
+    if address and combined_text:
+        addr_norm = normalize_business_name(address)
+        addr_tokens = [t for t in addr_norm.split() if len(t) >= 4 and t not in _STOP_TOKENS]
+        if addr_tokens:
+            hits = sum(1 for t in addr_tokens[:5] if t in text_norm)
+            if hits >= min(2, len(addr_tokens)):
+                score += 0.35
+                independent_signals += 1
+                evidence.append("Website confirms matching physical street/area address.")
 
-    # 5. Category / niche relevance
+    # 5. Matching social profile cross-link (very strong independent signal!)
+    if social_url:
+        lead_soc = re.sub(r"^https?://(?:www\.)?", "", social_url.strip().lower()).rstrip("/")
+        page_socs = [re.sub(r"^https?://(?:www\.)?", "", u.strip().lower()).rstrip("/") for u in (jsonld_same_as or [])]
+        if discovered_social_url:
+            page_socs.append(re.sub(r"^https?://(?:www\.)?", "", discovered_social_url.strip().lower()).rstrip("/"))
+        lead_handle = lead_soc.rsplit("/", 1)[-1] if "/" in lead_soc else ""
+        if lead_handle and len(lead_handle) >= 4 and any(lead_handle in ps for ps in page_socs):
+            score += 0.40
+            independent_signals += 1
+            evidence.append("Website links directly to the business's known social profile.")
+
+    # 6. City / location confirmation
+    city_norm = normalize_business_name(city)
+    if city_norm and combined_text and city_norm in text_norm:
+        score += 0.16
+        independent_signals += 1
+        evidence.append(f"Website text confirms location in {city}.")
+
+    # 7. Category / niche relevance
     if niche_key and (combined_text or dom_label):
         niche_kws = _NICHE_DOMAIN_KEYWORDS.get(niche_key, ())
         blob = f"{dom_label} {title_norm} {text_norm[:600]}"
@@ -307,23 +359,27 @@ def verify_business_website_identity(
             score += 0.12
             evidence.append(f"Domain/content aligns with business category '{niche_key}'.")
 
-    # 6. Email domain agreement
+    # 8. Email domain agreement
     if root and email_domain:
         em_root = extract_root_domain(email_domain) or email_domain.lower()
         if em_root == root:
-            score += 0.15
+            score += 0.16
+            independent_signals += 1
             evidence.append(f"Email domain matches website domain ({root}).")
+
+    # Strong independent phone match offsets soft ccTLD penalty (e.g., global .co/.uk clinic with verified UAE phone)
+    if tld_conflict and phone_matched:
+        score += 0.30
+        evidence.append("Verified phone match overrides soft country TLD difference.")
 
     clamped = max(0.0, min(1.0, round(score, 2)))
 
-    if conflicts and any("TLD mismatch" in c or "do not mention" in c for c in conflicts) and clamped < 0.45:
+    if conflicts and any("TLD mismatch" in c or "do not mention" in c for c in conflicts) and clamped < 0.45 and not phone_matched:
         status = "IDENTITY_MISMATCH"
-    elif clamped >= 0.7:
+    elif clamped >= 0.68 and independent_signals >= 2:
         status = "VERIFIED"
     elif clamped >= 0.42:
         status = "LIKELY_MATCH"
-    elif root and not combined_text and not conflicts:
-        status = "NEEDS_REVIEW"
     else:
         status = "NEEDS_REVIEW"
 

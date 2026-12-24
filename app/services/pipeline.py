@@ -131,25 +131,40 @@ async def run_resumable_pipeline(
         else:
             try:
                 if not lead.website_url and transport is None:
-                    from app.services.web_enricher import discover_verified_website
+                    from app.services.website_discovery import run_multi_stage_website_discovery
 
                     existing_emails = list(
                         db.execute(
                             select(Contact.email).where(Contact.lead_id == lead.id)
                         ).scalars().all()
                     )
-                    found_site, found_root, src = await discover_verified_website(
-                        lead.business_name,
-                        lead.city,
-                        lead.country_code,
+                    d_rep = await run_multi_stage_website_discovery(
+                        business_name=lead.business_name,
+                        city=lead.city,
+                        country_code=lead.country_code,
+                        niche_key=lead.niche_key,
+                        phone=lead.phone,
+                        address=lead.address,
+                        existing_website_url=lead.website_url,
+                        existing_social_url=lead.social_url,
                         existing_emails=existing_emails,
                     )
-                    if found_site and found_root:
-                        lead.website_url = found_site
-                        lead.root_domain = found_root
-                        _record_lead_stage(lead, "IDENTIFY_WEBSITE", "completed", f"found via {src}")
+                    meta = dict(lead.metadata_json or {})
+                    meta["discovery_report"] = d_rep.to_dict()
+                    lead.metadata_json = meta
+                    lead.discovery_status = d_rep.existence_status
+                    if d_rep.social_url_found and not lead.social_url:
+                        lead.social_url = d_rep.social_url_found
+                    if d_rep.accepted_url and d_rep.accepted_root:
+                        lead.website_url = d_rep.accepted_url
+                        lead.root_domain = d_rep.accepted_root
+                        _record_lead_stage(
+                            lead, "IDENTIFY_WEBSITE", "completed", f"found via {d_rep.discovery_source}"
+                        )
                     else:
-                        _record_lead_stage(lead, "IDENTIFY_WEBSITE", "completed", "no standalone website found")
+                        _record_lead_stage(
+                            lead, "IDENTIFY_WEBSITE", "completed", d_rep.existence_status
+                        )
                 else:
                     _record_lead_stage(lead, "IDENTIFY_WEBSITE", "completed", lead.website_url or "none")
 

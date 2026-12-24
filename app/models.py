@@ -132,6 +132,15 @@ class Lead(TimestampMixin, Base):
         String(24), nullable=True, index=True
     )  # HOT | WARM | COLD | REJECTED | NEEDS_REVIEW
     qualification_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    discovery_status: Mapped[str | None] = mapped_column(
+        String(40), default="UNKNOWN", nullable=True, index=True
+    )
+    opportunity_type: Mapped[str | None] = mapped_column(
+        String(40), nullable=True, index=True
+    )
+    preferred_language: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
+    )
     call_dm_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     brand_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
@@ -203,6 +212,26 @@ class WebsiteAudit(Base):
     website_status: Mapped[str | None] = mapped_column(
         String(40), default="UNKNOWN", nullable=True, index=True
     )
+    # Separated existence & availability classifications (Master Engine Repair Phase 5)
+    # existence: WEBSITE_VERIFIED | WEBSITE_LIKELY | DIRECTORY_ONLY | SOCIAL_ONLY
+    #            | NO_WEBSITE_FOUND | DISCOVERY_INCONCLUSIVE | NEEDS_MANUAL_REVIEW
+    existence_status: Mapped[str | None] = mapped_column(
+        String(40), default="UNKNOWN", nullable=True, index=True
+    )
+    # availability: ONLINE | REDIRECTING | TEMPORARILY_UNAVAILABLE | BLOCKED_BY_HOST
+    #               | DNS_ERROR | SSL_ERROR | HTTP_ERROR | UNKNOWN
+    availability_status: Mapped[str | None] = mapped_column(
+        String(40), default="UNKNOWN", nullable=True, index=True
+    )
+    # opportunity: NO_WEBSITE | BASIC_WEBSITE | WEBSITE_WITH_OPPORTUNITIES
+    #              | WELL_BUILT_WEBSITE | ENTERPRISE_OR_CHAIN | INSUFFICIENT_EVIDENCE
+    opportunity_type: Mapped[str | None] = mapped_column(
+        String(40), nullable=True, index=True
+    )
+    detected_language: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
+    )
+    pages_inspected_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     dns_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
     redirect_chain_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     identity_status: Mapped[str | None] = mapped_column(String(32), nullable=True)

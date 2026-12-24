@@ -374,6 +374,17 @@ _BLOCKED_AUTOSEND_EMAIL_STATUSES = {
     "CONFLICTING_EMAIL",
 }
 
+_BLOCKED_AUTOSEND_OPPORTUNITIES = {
+    "WELL_BUILT_WEBSITE",
+    "ENTERPRISE_OR_CHAIN",
+    "INSUFFICIENT_EVIDENCE",
+}
+
+_BLOCKED_AUTOSEND_EXISTENCE = {
+    "DISCOVERY_INCONCLUSIVE",
+    "NEEDS_MANUAL_REVIEW",
+}
+
 
 def _auto_approve_clean_drafts(db: Session) -> int:
     """Safely auto-approve verified, clean, high-intent CONTACT drafts so Autopilot sends on schedule.
@@ -381,7 +392,9 @@ def _auto_approve_clean_drafts(db: Session) -> int:
     Strict guardrails — ALL must pass before a draft is auto-approved:
       1. Lead need_bucket is 'hot' or 'warm' (never 'skip').
       2. outreach_brief.recommendation == 'CONTACT'.
-      3. If audited, website_status is NOT a transient/bot/mismatch status.
+      3. If audited, website_status is NOT a transient/bot/mismatch status, existence is NOT
+         DISCOVERY_INCONCLUSIVE/NEEDS_MANUAL_REVIEW, and opportunity is NOT WELL_BUILT_WEBSITE /
+         ENTERPRISE_OR_CHAIN / INSUFFICIENT_EVIDENCE.
       4. Primary contact email is MX-verified ('valid'), NOT a non-buyer inbox
          (checkin@/reservations@/frontdesk@/support@/billing@), and NOT an unconfirmed search snippet.
       5. Zero 'danger' quality flags (no generic OSM name, franchise, foreign TLD mismatch).
@@ -400,6 +413,15 @@ def _auto_approve_clean_drafts(db: Session) -> int:
         if lead.audit is not None:
             ws = (lead.audit.website_status or "").upper()
             if ws in _BLOCKED_AUTOSEND_WEBSITE_STATUSES:
+                continue
+            ex = (lead.audit.existence_status or "").upper()
+            if ex in _BLOCKED_AUTOSEND_EXISTENCE:
+                continue
+            opp = (lead.audit.opportunity_type or "").upper()
+            if opp in _BLOCKED_AUTOSEND_OPPORTUNITIES:
+                continue
+            id_st = (lead.audit.identity_status or "").upper()
+            if id_st in ("IDENTITY_MISMATCH", "REJECTED"):
                 continue
         brief = (lead.metadata_json or {}).get("outreach_brief") or {}
         if brief.get("recommendation") != "CONTACT":

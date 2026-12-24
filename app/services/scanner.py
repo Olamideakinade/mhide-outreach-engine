@@ -486,6 +486,14 @@ class AuditResult:
     is_corporate_chain: bool = False
     failure_type: str | None = None
     website_status: str = "UNKNOWN"
+    existence_status: str = "UNKNOWN"
+    availability_status: str = "UNKNOWN"
+    opportunity_type: str | None = None
+    opportunity_notes: list[str] = field(default_factory=list)
+    detected_language: str | None = None
+    detected_language_name: str | None = None
+    services_found: list[str] = field(default_factory=list)
+    pages_inspected: list[str] = field(default_factory=list)
     dns_status: str | None = None
     redirect_chain: list[str] = field(default_factory=list)
     identity_status: str = "UNVERIFIED"
@@ -980,7 +988,7 @@ async def audit_lead_website(
             reasons=[reason],
         )
 
-    # 2. No website at all (hot lead!)
+    # 2. No website at all (only mark SOCIAL_ONLY / NO_WEBSITE_FOUND — discovery layer handles DISCOVERY_INCONCLUSIVE)
     if not lead.website_url:
         if lead.social_url:
             return AuditResult(
@@ -988,6 +996,9 @@ async def audit_lead_website(
                 need_bucket="hot",
                 failure_type="none",
                 website_status="NO_WEBSITE_FOUND",
+                existence_status="SOCIAL_ONLY",
+                availability_status="UNKNOWN",
+                opportunity_type="NO_WEBSITE",
                 identity_status="LIKELY_MATCH",
                 identity_confidence=0.65,
                 qualification_label="HOT",
@@ -1001,6 +1012,9 @@ async def audit_lead_website(
             need_bucket="hot",
             failure_type="none",
             website_status="NO_WEBSITE_FOUND",
+            existence_status="NO_WEBSITE_FOUND",
+            availability_status="UNKNOWN",
+            opportunity_type="NO_WEBSITE",
             identity_status="NEEDS_REVIEW",
             identity_confidence=0.5,
             qualification_label="HOT",
@@ -1019,6 +1033,9 @@ async def audit_lead_website(
             is_parked_or_dead=True,
             failure_type="discontinued_platform",
             website_status="CONFIRMED_OFFLINE",
+            existence_status="WEBSITE_VERIFIED",
+            availability_status="HTTP_ERROR",
+            opportunity_type="WEBSITE_WITH_OPPORTUNITIES",
             identity_status="VERIFIED",
             identity_confidence=0.85,
             qualification_label="HOT",
@@ -1120,6 +1137,9 @@ async def audit_lead_website(
                 ssl_error=ssl_error,
                 failure_type="ssl_invalid",
                 website_status="SSL_OR_TLS_ERROR",
+                existence_status="WEBSITE_LIKELY",
+                availability_status="SSL_ERROR",
+                opportunity_type="WEBSITE_WITH_OPPORTUNITIES",
                 dns_status="resolved",
                 identity_status="NEEDS_REVIEW",
                 qualification_label="NEEDS_REVIEW",
@@ -1136,6 +1156,9 @@ async def audit_lead_website(
                 ssl_error=f"Timeout ({type(last_exc).__name__})",
                 failure_type="transient_timeout",
                 website_status="CONNECTION_TIMEOUT",
+                existence_status="WEBSITE_LIKELY",
+                availability_status="TEMPORARILY_UNAVAILABLE",
+                opportunity_type="INSUFFICIENT_EVIDENCE",
                 dns_status="unknown",
                 identity_status="NEEDS_REVIEW",
                 qualification_label="NEEDS_REVIEW",
@@ -1152,6 +1175,9 @@ async def audit_lead_website(
                 ssl_error=str(last_exc)[:120],
                 failure_type="dns_unregistered",
                 website_status="DNS_FAILURE",
+                existence_status="WEBSITE_LIKELY",
+                availability_status="DNS_ERROR",
+                opportunity_type="WEBSITE_WITH_OPPORTUNITIES",
                 dns_status="nxdomain",
                 identity_status="NEEDS_REVIEW",
                 qualification_label="NEEDS_REVIEW",
@@ -1169,6 +1195,9 @@ async def audit_lead_website(
             ssl_error=ssl_error or (str(last_exc)[:120] if last_exc else None),
             failure_type="transient_connection",
             website_status="TEMPORARILY_UNAVAILABLE",
+            existence_status="WEBSITE_LIKELY",
+            availability_status="TEMPORARILY_UNAVAILABLE",
+            opportunity_type="INSUFFICIENT_EVIDENCE",
             dns_status="unknown",
             identity_status="NEEDS_REVIEW",
             qualification_label="NEEDS_REVIEW",
@@ -1194,6 +1223,9 @@ async def audit_lead_website(
             has_https=final_url.lower().startswith("https://"),
             ssl_valid=ssl_valid,
             website_status="WORKING_WITH_REDIRECT",
+            existence_status="SOCIAL_ONLY",
+            availability_status="REDIRECTING",
+            opportunity_type="NO_WEBSITE",
             dns_status="resolved",
             redirect_chain=redirect_chain,
             identity_status="LIKELY_MATCH",
@@ -1233,23 +1265,169 @@ async def audit_lead_website(
     ):
         parsed.website_status = "WORKING_WITH_REDIRECT"
 
-    # Cross-check business identity against fetched website HTML (prevents attaching wrong/regulatory sites)
-    from app.services.identity_verifier import verify_business_website_identity
+    # Bot-challenge / 403 / 429 / 404 / 5xx pages cannot prove identity mismatch — preserve honest availability!
+    if parsed.website_status in ("BOT_PROTECTED", "ACCESS_RESTRICTED"):
+        parsed.existence_status = "WEBSITE_LIKELY"
+        parsed.availability_status = "BLOCKED_BY_HOST"
+        parsed.opportunity_type = "INSUFFICIENT_EVIDENCE"
+        parsed.identity_status = "NEEDS_REVIEW"
+        parsed.qualification_label = "NEEDS_REVIEW"
+        parsed.need_bucket = "needs_review"
+        parsed.need_score = 0
+        parsed.pages_inspected = [final_url]
+        return parsed
 
+    if parsed.website_status == "CONFIRMED_OFFLINE" and parsed.http_status in (404, 410, 451):
+        parsed.existence_status = "WEBSITE_LIKELY"
+        parsed.availability_status = "HTTP_ERROR"
+        parsed.opportunity_type = "WEBSITE_WITH_OPPORTUNITIES"
+        parsed.identity_status = "NEEDS_REVIEW"
+        parsed.pages_inspected = [final_url]
+        return parsed
+
+    if parsed.website_status == "TEMPORARILY_UNAVAILABLE" and (parsed.http_status or 0) >= 500:
+        parsed.existence_status = "WEBSITE_LIKELY"
+        parsed.availability_status = "TEMPORARILY_UNAVAILABLE"
+        parsed.opportunity_type = "INSUFFICIENT_EVIDENCE"
+        parsed.identity_status = "NEEDS_REVIEW"
+        parsed.qualification_label = "NEEDS_REVIEW"
+        parsed.pages_inspected = [final_url]
+        return parsed
+
+    # Cross-check business identity with multi-signal structured evidence (JSON-LD, internal pages, phone, address, social)
+    from app.services.identity_verifier import verify_business_website_identity
+    from app.services.research_intelligence import (
+        classify_website_opportunity,
+        detect_communication_language,
+        extract_structured_business_evidence,
+    )
+
+    ev = extract_structured_business_evidence(response.text, base_url=final_url)
+    supporting_text_parts: list[str] = []
+    pages_inspected: list[str] = [final_url]
+    # Bounded supporting crawl (max 2 high-value same-domain pages like /contact or /about) on live network
+    if transport is None and response.status_code < 400 and ev.internal_candidate_links:
+        seen_crawl = {final_url.rstrip("/").lower()}
+        async with httpx.AsyncClient(
+            timeout=min(timeout_seconds, 8.0),
+            follow_redirects=True,
+            headers=browser_headers,
+        ) as sub_client:
+            for sub_url in ev.internal_candidate_links:
+                if len(pages_inspected) >= 3:
+                    break
+                if sub_url.rstrip("/").lower() in seen_crawl:
+                    continue
+                seen_crawl.add(sub_url.rstrip("/").lower())
+                try:
+                    sub_resp = await sub_client.get(sub_url)
+                    if sub_resp.status_code >= 400 or "html" not in sub_resp.headers.get("content-type", "").lower():
+                        continue
+                    pages_inspected.append(str(sub_resp.url))
+                    sub_ev = extract_structured_business_evidence(sub_resp.text, base_url=str(sub_resp.url))
+                    ev.jsonld_phones.extend(p for p in sub_ev.jsonld_phones if p not in ev.jsonld_phones)
+                    ev.jsonld_addresses.extend(a for a in sub_ev.jsonld_addresses if a not in ev.jsonld_addresses)
+                    ev.jsonld_same_as.extend(u for u in sub_ev.jsonld_same_as if u not in ev.jsonld_same_as)
+                    ev.services_found.extend(s for s in sub_ev.services_found if s not in ev.services_found)
+                    ev.has_faq = ev.has_faq or sub_ev.has_faq
+                    ev.has_team_page = ev.has_team_page or sub_ev.has_team_page
+                    ev.has_pricing_page = ev.has_pricing_page or sub_ev.has_pricing_page
+                    ev.has_testimonials_or_trust = ev.has_testimonials_or_trust or sub_ev.has_testimonials_or_trust
+                    sub_soup = BeautifulSoup(sub_resp.text, "html.parser")
+                    if sub_soup.find("form") is not None:
+                        parsed.has_contact_form = True
+                    if re.search(r"\b(book now|schedule|appointment|reserve|calendly|acuity)\b", sub_resp.text, re.I):
+                        parsed.has_booking_cta = True
+                    if sub_soup.body:
+                        supporting_text_parts.append(sub_soup.body.get_text(" ", strip=True)[:800])
+                except httpx.HTTPError:
+                    continue
+
+    combined_excerpt = " ".join([parsed.raw_excerpt or ""] + supporting_text_parts).strip()
     id_res = verify_business_website_identity(
         business_name=lead.business_name,
         city=lead.city,
         country_code=lead.country_code,
         niche_key=lead.niche_key,
         phone=lead.phone,
+        address=lead.address,
+        social_url=lead.social_url,
         website_url=final_url,
-        page_title=(parsed.brand_summary or "").split(" — ", 1)[0],
-        page_excerpt=parsed.raw_excerpt or "",
+        page_title=ev.page_title or (parsed.brand_summary or "").split(" — ", 1)[0],
+        meta_description=ev.meta_description,
+        page_excerpt=combined_excerpt,
+        jsonld_names=ev.jsonld_names,
+        jsonld_phones=ev.jsonld_phones,
+        jsonld_addresses=ev.jsonld_addresses,
+        jsonld_same_as=ev.jsonld_same_as,
+        discovered_social_url=parsed.discovered_social_url,
     )
     parsed.identity_status = id_res.status
     parsed.identity_confidence = id_res.confidence
     parsed.identity_evidence = id_res.evidence
     parsed.identity_conflicts = id_res.conflicts
+    parsed.pages_inspected = pages_inspected
+    parsed.services_found = ev.services_found[:8]
+
+    # Map separated existence & availability statuses cleanly
+    ws_to_avail = {
+        "WORKING": "ONLINE",
+        "WORKING_WITH_REDIRECT": "REDIRECTING",
+        "TEMPORARILY_UNAVAILABLE": "TEMPORARILY_UNAVAILABLE",
+        "CONNECTION_TIMEOUT": "TEMPORARILY_UNAVAILABLE",
+        "BOT_PROTECTED": "BLOCKED_BY_HOST",
+        "ACCESS_RESTRICTED": "BLOCKED_BY_HOST",
+        "DNS_FAILURE": "DNS_ERROR",
+        "SSL_OR_TLS_ERROR": "SSL_ERROR",
+        "CONFIRMED_OFFLINE": "HTTP_ERROR",
+    }
+    parsed.availability_status = ws_to_avail.get(parsed.website_status, "UNKNOWN")
+    if id_res.is_directory_listing:
+        parsed.existence_status = "DIRECTORY_ONLY"
+    elif id_res.status == "VERIFIED":
+        parsed.existence_status = "WEBSITE_VERIFIED"
+    elif id_res.status == "LIKELY_MATCH":
+        parsed.existence_status = "WEBSITE_LIKELY"
+    elif id_res.status == "IDENTITY_MISMATCH":
+        parsed.existence_status = "NEEDS_MANUAL_REVIEW"
+    else:
+        parsed.existence_status = "WEBSITE_LIKELY" if parsed.reachable else "NEEDS_MANUAL_REVIEW"
+
+    # Detect appropriate outreach communication language from actual site text/lang/country
+    manual_lang = (lead.metadata_json or {}).get("manual_language_override")
+    lang_info = detect_communication_language(
+        country_code=lead.country_code,
+        html_lang=ev.html_lang,
+        page_text=combined_excerpt,
+        manual_override=str(manual_lang) if manual_lang else None,
+    )
+    parsed.detected_language = lang_info["code"]
+    parsed.detected_language_name = lang_info["name"]
+
+    opp_type, opp_notes, opp_rec = classify_website_opportunity(
+        existence_status=parsed.existence_status,
+        availability_status=parsed.availability_status,
+        is_corporate_chain=parsed.is_corporate_chain,
+        is_enterprise_signal=ev.is_enterprise_signal,
+        is_js_app_shell=ev.is_js_app_shell,
+        has_https=parsed.has_https,
+        ssl_valid=parsed.ssl_valid,
+        has_mobile_viewport=parsed.has_mobile_viewport,
+        mobile_pagespeed_score=parsed.mobile_pagespeed_score,
+        has_contact_form=parsed.has_contact_form,
+        has_booking_cta=parsed.has_booking_cta,
+        copyright_year=parsed.copyright_year,
+        has_title=parsed.has_title,
+        has_meta_description=parsed.has_meta_description,
+        has_h1=parsed.has_h1,
+        detected_tech=parsed.detected_tech,
+        services_count=len(ev.services_found),
+        has_testimonials=ev.has_testimonials_or_trust,
+        has_team_page=ev.has_team_page,
+        has_faq=ev.has_faq,
+    )
+    parsed.opportunity_type = opp_type
+    parsed.opportunity_notes = opp_notes
 
     if id_res.is_closed_business:
         parsed.qualification_label = "REJECTED"
@@ -1265,6 +1443,16 @@ async def audit_lead_website(
     elif id_res.is_directory_listing:
         parsed.qualification_label = "NEEDS_REVIEW"
         parsed.reasons = list(id_res.conflicts) + parsed.reasons
+    elif opp_type == "ENTERPRISE_OR_CHAIN":
+        parsed.qualification_label = "REJECTED"
+        parsed.need_bucket = "skip"
+        parsed.need_score = min(parsed.need_score, 10)
+        parsed.reasons = opp_notes
+    elif opp_type == "WELL_BUILT_WEBSITE" and parsed.need_score < 45:
+        parsed.qualification_label = "COLD"
+        parsed.need_bucket = "skip"
+    elif opp_rec == "REVIEW" and parsed.qualification_label == "HOT":
+        parsed.qualification_label = "NEEDS_REVIEW"
 
     return parsed
 
@@ -1363,6 +1551,13 @@ def persist_lead_audit(
     existing.detected_tech = result.detected_tech
     existing.need_score = result.need_score
     existing.website_status = result.website_status
+    existing.existence_status = result.existence_status or (
+        "NO_WEBSITE_FOUND" if result.website_status == "NO_WEBSITE_FOUND" else "UNKNOWN"
+    )
+    existing.availability_status = result.availability_status or "UNKNOWN"
+    existing.opportunity_type = result.opportunity_type
+    existing.detected_language = result.detected_language
+    existing.pages_inspected_json = result.pages_inspected or []
     existing.dns_status = result.dns_status
     existing.redirect_chain_json = result.redirect_chain or []
     existing.identity_status = result.identity_status
@@ -1376,6 +1571,11 @@ def persist_lead_audit(
     lead.identity_confidence = result.identity_confidence
     lead.qualification_label = result.qualification_label
     lead.qualification_reason = "; ".join(result.reasons[:3]) if result.reasons else None
+    lead.discovery_status = existing.existence_status
+    if result.opportunity_type:
+        lead.opportunity_type = result.opportunity_type
+    if result.detected_language and not (lead.metadata_json or {}).get("manual_language_override"):
+        lead.preferred_language = result.detected_language
     if result.brand_summary:
         lead.brand_summary = result.brand_summary
     if result.discovered_social_url and not lead.social_url:
@@ -1386,6 +1586,14 @@ def persist_lead_audit(
     meta["identity_evidence"] = result.identity_evidence
     meta["identity_conflicts"] = result.identity_conflicts
     meta["website_status"] = result.website_status
+    meta["existence_status"] = existing.existence_status
+    meta["availability_status"] = existing.availability_status
+    meta["opportunity_type"] = result.opportunity_type
+    meta["opportunity_notes"] = result.opportunity_notes
+    meta["services_found"] = result.services_found
+    meta["pages_inspected"] = result.pages_inspected
+    meta["detected_language"] = result.detected_language
+    meta["detected_language_name"] = result.detected_language_name
     meta["qualification"] = build_qualification_breakdown(lead, result)
     lead.metadata_json = meta
 

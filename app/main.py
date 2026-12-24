@@ -480,6 +480,15 @@ def _serialize_sequence_review(
         ),
         "qualification_reason": lead.qualification_reason,
         "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
+        "existence_status": (lead.audit.existence_status if lead.audit else meta.get("existence_status")) or (lead.discovery_status or "UNKNOWN"),
+        "availability_status": (lead.audit.availability_status if lead.audit else meta.get("availability_status")) or "UNKNOWN",
+        "opportunity_type": (lead.audit.opportunity_type if lead.audit else meta.get("opportunity_type")) or lead.opportunity_type,
+        "opportunity_notes": meta.get("opportunity_notes") or [],
+        "detected_language": (lead.audit.detected_language if lead.audit else meta.get("detected_language")) or lead.preferred_language,
+        "detected_language_name": meta.get("detected_language_name"),
+        "services_found": meta.get("services_found") or [],
+        "pages_inspected": (lead.audit.pages_inspected_json if lead.audit else meta.get("pages_inspected")) or [],
+        "discovery_report": meta.get("discovery_report"),
         "pipeline_stages": meta.get("pipeline_stages") or {},
         "situation_code": sit_code,
         "situation_label": sit_label,
@@ -658,6 +667,15 @@ def _serialize_lead(
         ),
         "qualification_reason": lead.qualification_reason,
         "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
+        "existence_status": (lead.audit.existence_status if lead.audit else meta.get("existence_status")) or (lead.discovery_status or "UNKNOWN"),
+        "availability_status": (lead.audit.availability_status if lead.audit else meta.get("availability_status")) or "UNKNOWN",
+        "opportunity_type": (lead.audit.opportunity_type if lead.audit else meta.get("opportunity_type")) or lead.opportunity_type,
+        "opportunity_notes": meta.get("opportunity_notes") or [],
+        "detected_language": (lead.audit.detected_language if lead.audit else meta.get("detected_language")) or lead.preferred_language,
+        "detected_language_name": meta.get("detected_language_name"),
+        "services_found": meta.get("services_found") or [],
+        "pages_inspected": (lead.audit.pages_inspected_json if lead.audit else meta.get("pages_inspected")) or [],
+        "discovery_report": meta.get("discovery_report"),
         "pipeline_stages": meta.get("pipeline_stages") or {},
         "situation_code": sit_code,
         "situation_label": sit_label,
@@ -2765,6 +2783,146 @@ def create_app() -> FastAPI:
         res = await probe_and_save_lead_whatsapp(lead)
         db.commit()
         return {"lead_id": lead.id, "business_name": lead.business_name, **res}
+
+    @app.post("/leads/{lead_id}/research-website", tags=["leads"])
+    async def research_lead_website_again(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Run a fresh multi-query website discovery, identity verification & multi-page audit cycle."""
+        from app.services.website_discovery import run_multi_stage_website_discovery
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+
+        existing_emails = list(
+            db.execute(select(Contact.email).where(Contact.lead_id == lead.id)).scalars().all()
+        )
+        d_rep = await run_multi_stage_website_discovery(
+            business_name=lead.business_name,
+            city=lead.city,
+            country_code=lead.country_code,
+            niche_key=lead.niche_key,
+            phone=lead.phone,
+            address=lead.address,
+            existing_website_url=lead.website_url,
+            existing_social_url=lead.social_url,
+            existing_emails=existing_emails,
+        )
+        meta = dict(lead.metadata_json or {})
+        meta["discovery_report"] = d_rep.to_dict()
+        lead.metadata_json = meta
+        lead.discovery_status = d_rep.existence_status
+        if d_rep.social_url_found and not lead.social_url:
+            lead.social_url = d_rep.social_url_found
+        # Only update website_url when discovery accepted a credible candidate (never overwrite with empty!)
+        if d_rep.accepted_url and d_rep.accepted_root:
+            if not lead.website_url or d_rep.existence_status == "WEBSITE_VERIFIED":
+                lead.website_url = d_rep.accepted_url
+                lead.root_domain = d_rep.accepted_root
+
+        audit_res = await audit_lead_website(lead, use_pagespeed=False)
+        # Never turn inconclusive search (quota exhausted / disabled) into a false NO_WEBSITE_FOUND HOT lead!
+        if not lead.website_url and d_rep.existence_status == "DISCOVERY_INCONCLUSIVE":
+            audit_res.existence_status = "DISCOVERY_INCONCLUSIVE"
+            audit_res.website_status = "UNKNOWN"
+            audit_res.opportunity_type = "INSUFFICIENT_EVIDENCE"
+            audit_res.qualification_label = "NEEDS_REVIEW"
+            audit_res.need_bucket = "needs_review"
+            audit_res.need_score = 30
+            audit_res.reasons = [d_rep.summary]
+        elif not lead.website_url and d_rep.existence_status in ("SOCIAL_ONLY", "DIRECTORY_ONLY"):
+            audit_res.existence_status = d_rep.existence_status
+
+        persist_lead_audit(db, lead, audit_res)
+        db.commit()
+        return {
+            "lead_id": lead.id,
+            "business_name": lead.business_name,
+            "discovery_report": d_rep.to_dict(),
+            "website_status": audit_res.website_status,
+            "existence_status": audit_res.existence_status,
+            "availability_status": audit_res.availability_status,
+            "opportunity_type": audit_res.opportunity_type,
+            "detected_language": audit_res.detected_language,
+            "identity_status": audit_res.identity_status,
+            "identity_confidence": audit_res.identity_confidence,
+            "qualification_label": audit_res.qualification_label,
+        }
+
+    @app.get("/leads/{lead_id}/discovery-evidence", tags=["leads"])
+    def get_lead_discovery_evidence(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Return complete explainable website discovery, audit & provider evidence for one lead."""
+        from app.adapters.search_api import get_search_provider_health
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        meta = dict(lead.metadata_json or {})
+        audit = lead.audit
+        contacts = db.execute(select(Contact).where(Contact.lead_id == lead.id)).scalars().all()
+        return {
+            "lead_id": lead.id,
+            "business_identity": {
+                "business_name": lead.business_name,
+                "city": lead.city,
+                "country_code": lead.country_code,
+                "niche_key": lead.niche_key,
+                "identity_status": lead.identity_status or "UNVERIFIED",
+                "identity_confidence": lead.identity_confidence,
+                "evidence": meta.get("identity_evidence") or [],
+                "conflicts": meta.get("identity_conflicts") or [],
+            },
+            "website_discovery": meta.get("discovery_report") or {
+                "existence_status": lead.discovery_status or "UNKNOWN",
+                "queries_performed": [],
+                "provider_statuses": {},
+                "candidates_examined": 0,
+                "accepted_evidence": [],
+                "rejected_candidates": [],
+                "summary": "No multi-stage discovery run recorded yet — click 'Research Website Again'.",
+            },
+            "website_audit": {
+                "website_url": lead.website_url,
+                "final_url": audit.final_url if audit else None,
+                "existence_status": (audit.existence_status if audit else None) or lead.discovery_status or "UNKNOWN",
+                "availability_status": (audit.availability_status if audit else None) or "UNKNOWN",
+                "website_status": (audit.website_status if audit else None) or "UNKNOWN",
+                "opportunity_type": (audit.opportunity_type if audit else None) or lead.opportunity_type,
+                "opportunity_notes": meta.get("opportunity_notes") or [],
+                "detected_language": (audit.detected_language if audit else None) or lead.preferred_language,
+                "pages_inspected": (audit.pages_inspected_json if audit else None) or [],
+                "services_found": meta.get("services_found") or [],
+                "detected_tech": audit.detected_tech if audit else None,
+                "has_booking_cta": audit.has_booking_cta if audit else None,
+                "has_contact_form": audit.has_contact_form if audit else None,
+            },
+            "contacts": [
+                {
+                    "email": c.email,
+                    "source": c.source,
+                    "verification_status": c.verification_status,
+                    "email_status": c.email_status,
+                    "ownership_confidence": c.ownership_confidence,
+                }
+                for c in contacts
+            ],
+            "search_provider_health": get_search_provider_health(),
+        }
+
+    @app.get("/search/provider-health", tags=["discovery"])
+    def search_provider_health() -> dict[str, Any]:
+        """Expose honest live search provider availability (never hiding quota exhaustion)."""
+        from app.adapters.search_api import get_search_provider_health
+
+        cfg = get_settings()
+        return {
+            "configured_provider": cfg.search_api_provider,
+            "is_configured": SearchAPIAdapter(settings=cfg).is_configured,
+            **get_search_provider_health(),
+        }
 
     @app.get("/assistant/hit-list", tags=["assistant"])
     def fast_close_hit_list(

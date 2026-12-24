@@ -23,6 +23,20 @@ from app.services.normalization import (
 logger = logging.getLogger(__name__)
 
 _SEARCH_QUOTA_COOL_UNTIL: float = 0.0
+_SEARCH_CACHE: dict[tuple[str, str, int], tuple[float, list[dict[str, str]]]] = {}
+_SEARCH_CACHE_TTL_SECONDS: float = 7200.0
+_LAST_PROVIDER_STATUS: dict[str, dict[str, Any]] = {}
+
+
+def get_search_provider_health() -> dict[str, Any]:
+    """Return honest live search-provider status (never hiding quota exhaustion)."""
+    now = time.time()
+    cool_remaining = max(0, int(_SEARCH_QUOTA_COOL_UNTIL - now))
+    return {
+        "quota_cooldown_seconds": cool_remaining,
+        "quota_exhausted": cool_remaining > 0,
+        "providers": dict(_LAST_PROVIDER_STATUS),
+    }
 
 _EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
 
@@ -245,15 +259,44 @@ class SearchAPIAdapter(LeadSourceAdapter):
             return bool(self.api_key and self.search_engine_id)
         return False
 
-    async def _search_raw(self, query: str, *, count: int = 10) -> list[dict[str, str]]:
-        global _SEARCH_QUOTA_COOL_UNTIL
-        if not self.is_configured:
-            return []
-        if self._transport is None and time.time() < _SEARCH_QUOTA_COOL_UNTIL:
-            return []
-        safe_count = max(1, min(count, 20))
-        results: list[dict[str, str]] = []
+    async def search_with_status(
+        self, query: str, *, count: int = 10
+    ) -> tuple[list[dict[str, str]], str, str | None]:
+        """Execute a search query returning (results, status, error_detail).
 
+        Statuses: 'ok' | 'empty' | 'disabled' | 'quota_exhausted' | 'auth_error'
+                  | 'rate_limited' | 'timeout' | 'error'
+        """
+        global _SEARCH_QUOTA_COOL_UNTIL
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return [], "empty", None
+        if not self.is_configured:
+            _LAST_PROVIDER_STATUS[self.provider or "none"] = {
+                "status": "disabled",
+                "detail": f"Search provider '{self.provider}' is not configured.",
+                "updated_at": time.time(),
+            }
+            return [], "disabled", f"Search provider '{self.provider}' is not configured."
+
+        safe_count = max(1, min(count, 20))
+        cache_key = (self.provider, clean_q.lower(), safe_count)
+        # Only use process cache on real network calls (never leak across mock transport tests)
+        if self._transport is None:
+            cached = _SEARCH_CACHE.get(cache_key)
+            if cached and (time.time() - cached[0]) < _SEARCH_CACHE_TTL_SECONDS:
+                res = cached[1]
+                return res, ("ok" if res else "empty"), "cached"
+            if time.time() < _SEARCH_QUOTA_COOL_UNTIL:
+                rem = int(_SEARCH_QUOTA_COOL_UNTIL - time.time())
+                _LAST_PROVIDER_STATUS[self.provider] = {
+                    "status": "quota_exhausted",
+                    "detail": f"Quota cooldown active ({rem}s remaining).",
+                    "updated_at": time.time(),
+                }
+                return [], "quota_exhausted", f"Quota cooldown active ({rem}s remaining)."
+
+        results: list[dict[str, str]] = []
         max_attempts = 1 if self._transport is not None else 2
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds, transport=self._transport
@@ -263,23 +306,52 @@ class SearchAPIAdapter(LeadSourceAdapter):
                     if self.provider == "brave":
                         resp = await client.get(
                             "https://api.search.brave.com/res/v1/web/search",
-                            params={"q": query, "count": safe_count},
+                            params={"q": clean_q, "count": safe_count},
                             headers={
                                 "X-Subscription-Token": self.api_key,
                                 "Accept": "application/json",
                             },
                         )
+                        if resp.status_code == 401:
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "auth_error",
+                                "detail": "HTTP 401 Unauthorized",
+                                "updated_at": time.time(),
+                            }
+                            return [], "auth_error", "HTTP 401 Unauthorized"
                         if resp.status_code in (402, 403):
                             if self._transport is None:
                                 _SEARCH_QUOTA_COOL_UNTIL = time.time() + 6 * 3600
                                 logger.warning(
-                                    "Brave Search API quota exhausted (HTTP %s); pausing Search API calls for 6h and using free OSM + crawler.",
+                                    "Brave Search API quota exhausted (HTTP %s); pausing Search API calls for 6h.",
                                     resp.status_code,
                                 )
-                            return []
-                        if resp.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
-                            await asyncio.sleep(0.5)
-                            continue
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "quota_exhausted",
+                                "detail": f"HTTP {resp.status_code}",
+                                "updated_at": time.time(),
+                            }
+                            return [], "quota_exhausted", f"HTTP {resp.status_code}"
+                        if resp.status_code == 429:
+                            if attempt + 1 < max_attempts:
+                                await asyncio.sleep(0.6 * (attempt + 1))
+                                continue
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "rate_limited",
+                                "detail": "HTTP 429",
+                                "updated_at": time.time(),
+                            }
+                            return [], "rate_limited", "HTTP 429"
+                        if resp.status_code in (500, 502, 503, 504):
+                            if attempt + 1 < max_attempts:
+                                await asyncio.sleep(0.5 * (attempt + 1))
+                                continue
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "error",
+                                "detail": f"HTTP {resp.status_code}",
+                                "updated_at": time.time(),
+                            }
+                            return [], "error", f"HTTP {resp.status_code}"
                         resp.raise_for_status()
                         data = resp.json()
                         for item in (data.get("web") or {}).get("results") or []:
@@ -296,17 +368,46 @@ class SearchAPIAdapter(LeadSourceAdapter):
                             params={
                                 "key": self.api_key,
                                 "cx": self.search_engine_id,
-                                "q": query,
+                                "q": clean_q,
                                 "num": min(safe_count, 10),
                             },
                         )
+                        if resp.status_code == 401:
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "auth_error",
+                                "detail": "HTTP 401 Unauthorized",
+                                "updated_at": time.time(),
+                            }
+                            return [], "auth_error", "HTTP 401 Unauthorized"
                         if resp.status_code in (402, 403):
                             if self._transport is None:
                                 _SEARCH_QUOTA_COOL_UNTIL = time.time() + 6 * 3600
-                            return []
-                        if resp.status_code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
-                            await asyncio.sleep(0.5)
-                            continue
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "quota_exhausted",
+                                "detail": f"HTTP {resp.status_code}",
+                                "updated_at": time.time(),
+                            }
+                            return [], "quota_exhausted", f"HTTP {resp.status_code}"
+                        if resp.status_code == 429:
+                            if attempt + 1 < max_attempts:
+                                await asyncio.sleep(0.6 * (attempt + 1))
+                                continue
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "rate_limited",
+                                "detail": "HTTP 429",
+                                "updated_at": time.time(),
+                            }
+                            return [], "rate_limited", "HTTP 429"
+                        if resp.status_code in (500, 502, 503, 504):
+                            if attempt + 1 < max_attempts:
+                                await asyncio.sleep(0.5 * (attempt + 1))
+                                continue
+                            _LAST_PROVIDER_STATUS[self.provider] = {
+                                "status": "error",
+                                "detail": f"HTTP {resp.status_code}",
+                                "updated_at": time.time(),
+                            }
+                            return [], "error", f"HTTP {resp.status_code}"
                         resp.raise_for_status()
                         data = resp.json()
                         for item in data.get("items") or []:
@@ -318,11 +419,39 @@ class SearchAPIAdapter(LeadSourceAdapter):
                                 }
                             )
                     break
-                except (httpx.TransportError, httpx.TimeoutException):
+                except (httpx.TimeoutException, TimeoutError) as exc:
                     if attempt + 1 < max_attempts:
-                        await asyncio.sleep(0.5)
+                        await asyncio.sleep(0.4)
                         continue
-                    raise
+                    _LAST_PROVIDER_STATUS[self.provider] = {
+                        "status": "timeout",
+                        "detail": str(exc)[:120],
+                        "updated_at": time.time(),
+                    }
+                    return [], "timeout", str(exc)[:120]
+                except httpx.HTTPError as exc:
+                    if attempt + 1 < max_attempts:
+                        await asyncio.sleep(0.4)
+                        continue
+                    _LAST_PROVIDER_STATUS[self.provider] = {
+                        "status": "error",
+                        "detail": str(exc)[:120],
+                        "updated_at": time.time(),
+                    }
+                    return [], "error", str(exc)[:120]
+
+        if self._transport is None:
+            _SEARCH_CACHE[cache_key] = (time.time(), results)
+        status = "ok" if results else "empty"
+        _LAST_PROVIDER_STATUS[self.provider] = {
+            "status": status,
+            "detail": f"{len(results)} result(s)",
+            "updated_at": time.time(),
+        }
+        return results, status, None
+
+    async def _search_raw(self, query: str, *, count: int = 10) -> list[dict[str, str]]:
+        results, _status, _err = await self.search_with_status(query, count=count)
         return results
 
     async def discover(
