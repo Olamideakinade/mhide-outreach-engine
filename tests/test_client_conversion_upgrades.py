@@ -274,3 +274,132 @@ def test_auto_approve_high_intent_and_non_buyer_guards(tmp_path: Path) -> None:
         for blocked in (s_frontdesk, s_mx_only, s_temp_down, s_bot, s_mismatch):
             db.refresh(blocked)
             assert blocked.state == "draft"
+
+
+def test_telegram_whatsapp_queue_push_and_callbacks(tmp_path: Path, monkeypatch) -> None:
+    from app.config import get_settings
+    from app.models import SendLog
+    from app.services.telegram_notifier import (
+        build_whatsapp_hud_card,
+        process_telegram_update,
+        push_pending_whatsapp_leads_to_telegram,
+    )
+
+    SessionCls = _make_session(tmp_path, "tg_wa.db")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:FAKE_TOKEN")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "999888")
+    get_settings.cache_clear()
+
+    sent_payloads: list[dict] = []
+
+    def fake_tg(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        sent_payloads.append({"url": str(request.url), "body": _json.loads(request.content.decode())})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
+
+    transport = httpx.MockTransport(fake_tg)
+
+    with SessionCls() as db:
+        camp = Campaign(
+            name="Dubai — Med-Spas",
+            country_code="AE",
+            city="Dubai",
+            city_preset_key="ae_dubai",
+            timezone="Asia/Dubai",
+            niche_key="med_spa",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+
+        l_ok = Lead(
+            campaign_id=camp.id,
+            business_name="Marina Glow Spa",
+            normalized_name="marina glow spa",
+            niche_key="med_spa",
+            city="Dubai",
+            country_code="AE",
+            timezone="Asia/Dubai",
+            source="overpass",
+            source_ref="node/wa-1",
+            status="qualified",
+            need_score=88,
+            metadata_json={
+                "whatsapp_status": "verified_link",
+                "whatsapp_capable": True,
+                "whatsapp_e164": "971501112222",
+            },
+        )
+        l_bad = Lead(
+            campaign_id=camp.id,
+            business_name="Old Landline Spa",
+            normalized_name="old landline spa",
+            niche_key="med_spa",
+            city="Dubai",
+            country_code="AE",
+            timezone="Asia/Dubai",
+            source="overpass",
+            source_ref="node/wa-2",
+            status="qualified",
+            need_score=80,
+            metadata_json={
+                "whatsapp_status": "landline_no_whatsapp",
+                "whatsapp_capable": False,
+                "whatsapp_e164": "97143334444",
+            },
+        )
+        db.add_all([l_ok, l_bad])
+        db.commit()
+
+        html_card, markup = build_whatsapp_hud_card(l_ok)
+        assert "Marina Glow Spa" in html_card
+        assert markup["inline_keyboard"][0][0]["url"].startswith("https://wa.me/971501112222?text=")
+        assert markup["inline_keyboard"][1][0]["callback_data"] == f"wa_sent:{l_ok.id}"
+        assert markup["inline_keyboard"][1][1]["callback_data"] == f"wa_bad:{l_ok.id}"
+
+        pushed = push_pending_whatsapp_leads_to_telegram(db, limit=5, transport=transport)
+        assert pushed == 1
+        # Duplicate push is prevented
+        assert push_pending_whatsapp_leads_to_telegram(db, limit=5, transport=transport) == 0
+
+        # Mark sent callback logs SendLog + whatsapp_sent_at
+        res_sent = asyncio.run(
+            process_telegram_update(
+                db,
+                {
+                    "callback_query": {
+                        "id": "cb-1",
+                        "data": f"wa_sent:{l_ok.id}",
+                        "message": {"chat": {"id": 999888}, "message_id": 42},
+                    }
+                },
+                transport=transport,
+            )
+        )
+        assert res_sent["ok"] is True
+        assert res_sent["action"] == "whatsapp_sent"
+        db.refresh(l_ok)
+        assert bool((l_ok.metadata_json or {}).get("whatsapp_sent_at")) is True
+        assert db.query(SendLog).filter(SendLog.event_type == "whatsapp_sent").count() == 1
+
+        # Mark bad callback removes from WA queue permanently
+        res_bad = asyncio.run(
+            process_telegram_update(
+                db,
+                {
+                    "callback_query": {
+                        "id": "cb-2",
+                        "data": f"wa_bad:{l_ok.id}",
+                        "message": {"chat": {"id": 999888}, "message_id": 42},
+                    }
+                },
+                transport=transport,
+            )
+        )
+        assert res_bad["action"] == "whatsapp_invalid"
+        db.refresh(l_ok)
+        assert l_ok.metadata_json["whatsapp_status"] == "whatsapp_link_invalid"
+        assert l_ok.metadata_json["whatsapp_capable"] is False
+

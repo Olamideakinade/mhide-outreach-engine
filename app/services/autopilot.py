@@ -46,6 +46,7 @@ from app.services.telegram_notifier import (
     detect_and_save_chat_id,
     poll_telegram_updates_once,
     push_pending_drafts_to_telegram,
+    push_pending_whatsapp_leads_to_telegram,
     register_telegram_webhook_if_production,
 )
 
@@ -67,6 +68,7 @@ class AutopilotCycleResult:
     drafts_created: int = 0
     drafts_auto_approved: int = 0
     telegram_drafts_pushed: int = 0
+    telegram_wa_pushed: int = 0
     scheduler_sent: int = 0
     scheduler_paused: bool = False
     scheduler_note: str | None = None
@@ -674,7 +676,7 @@ async def run_autopilot_cycle(
                 )
             )
 
-    # Push any waiting unapproved clean Drafts directly to Mhide's Telegram Approval HUD!
+    # Push waiting unapproved clean Drafts & verified 1-tap WhatsApp leads to Mhide's Telegram HUD!
     if cfg.app_env != "test" and cfg.telegram_bot_token.strip():
         try:
             result.telegram_drafts_pushed = push_pending_drafts_to_telegram(
@@ -682,6 +684,12 @@ async def run_autopilot_cycle(
             )
         except Exception as exc:
             logger.debug("Telegram Draft HUD push skipped: %s", exc)
+        try:
+            result.telegram_wa_pushed = push_pending_whatsapp_leads_to_telegram(
+                db, limit=5, settings=cfg
+            )
+        except Exception as exc:
+            logger.debug("Telegram WhatsApp HUD push skipped: %s", exc)
 
     set_runtime_setting(db, "autopilot_last_run_at", result.ran_at)
     set_runtime_setting(db, "autopilot_last_summary", result.to_dict())

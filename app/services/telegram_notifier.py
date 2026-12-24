@@ -525,6 +525,116 @@ def push_pending_drafts_to_telegram(
     return sent_cards
 
 
+def build_whatsapp_hud_card(
+    lead: Lead,
+    *,
+    status_banner: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Build a 1-tap Telegram WhatsApp Queue card for a verified WhatsApp lead."""
+    from app.services.assistant import build_dm_script
+    from app.services.whatsapp_verifier import build_whatsapp_send_url
+
+    meta = dict(lead.metadata_json or {})
+    e164 = str(meta.get("whatsapp_e164") or "").strip()
+    script = build_dm_script(lead)
+    wa_send_url = build_whatsapp_send_url(e164, script) if e164 else None
+    audit = lead.audit
+    ws = (audit.website_status if audit else None) or str(meta.get("website_status") or "UNKNOWN")
+
+    lines: list[str] = []
+    if status_banner:
+        lines.append(status_banner)
+        lines.append("")
+    lines.append(f"💬 <b>WHATSAPP READY · {html.escape(lead.business_name)}</b>")
+    lines.append(f"📍 {html.escape(lead.city)}, {html.escape(lead.country_code)} · <code>{html.escape(ws)}</code>")
+    if e164:
+        lines.append(f"📱 <code>+{html.escape(e164)}</code> (<code>{html.escape(str(meta.get('whatsapp_status') or 'verified_link'))}</code>)")
+    lines.append("")
+    lines.append("<b>Pre-filled Message (1-tap):</b>")
+    lines.append(f"<blockquote>{html.escape(script)}</blockquote>")
+
+    keyboard: list[list[dict[str, str]]] = []
+    if wa_send_url:
+        keyboard.append([{"text": "💬 Open & Send in WhatsApp", "url": wa_send_url}])
+    if not status_banner:
+        keyboard.append(
+            [
+                {"text": "✅ Mark Sent", "callback_data": f"wa_sent:{lead.id}"},
+                {"text": "❌ Not on WA", "callback_data": f"wa_bad:{lead.id}"},
+            ]
+        )
+    return "\n".join(lines)[:3950], {"inline_keyboard": keyboard}
+
+
+def push_pending_whatsapp_leads_to_telegram(
+    db: Session,
+    *,
+    limit: int = 5,
+    force_resend: bool = False,
+    settings: Settings | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> int:
+    """Push un-notified verified WhatsApp leads to Mhide's Telegram HUD with 1-tap wa.me buttons."""
+    cfg = settings or get_settings()
+    if cfg.app_env == "test" and transport is None:
+        return 0
+    token, chat_id = _resolve_bot_credentials(db, settings=cfg)
+    if not token:
+        return 0
+    if not chat_id:
+        det = detect_and_save_chat_id(
+            db, token_override=token, settings=cfg, transport=transport
+        )
+        chat_id = str(det.get("chat_id") or "")
+        if not chat_id:
+            return 0
+
+    leads = (
+        db.execute(
+            select(Lead)
+            .options(joinedload(Lead.audit))
+            .where(Lead.status.notin_(("suppressed", "won", "replied")))
+            .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+            .limit(80)
+        )
+        .unique()
+        .scalars()
+        .all()
+    )
+    pushed = 0
+    for lead in leads:
+        if pushed >= limit:
+            break
+        meta = dict(lead.metadata_json or {})
+        wa_status = str(meta.get("whatsapp_status") or "")
+        if wa_status not in ("verified_link", "whatsapp_link_confirmed"):
+            continue
+        if not meta.get("whatsapp_e164"):
+            continue
+        if meta.get("whatsapp_sent_at"):
+            continue
+        if not force_resend and meta.get("tg_wa_notified_at"):
+            continue
+
+        card_html, markup = build_whatsapp_hud_card(lead)
+        msg_id = send_telegram_message(
+            card_html,
+            db=db,
+            settings=cfg,
+            reply_markup=markup,
+            transport=transport,
+        )
+        if msg_id is not None:
+            meta["tg_wa_msg_id"] = msg_id
+            meta["tg_wa_notified_at"] = datetime.now(timezone.utc).isoformat()
+            lead.metadata_json = meta
+            pushed += 1
+
+    if pushed:
+        db.commit()
+    return pushed
+
+
 def dispatch_sequence_step_now(
     db: Session,
     sequence_id: int,
@@ -758,9 +868,82 @@ async def process_telegram_update(
         parts = data.split(":")
         action = parts[0] if parts else ""
         try:
-            seq_id = int(parts[1]) if len(parts) >= 2 else 0
+            target_id = int(parts[1]) if len(parts) >= 2 else 0
         except ValueError:
-            seq_id = 0
+            target_id = 0
+
+        # 1-Tap WhatsApp Queue callbacks (`wa_sent:<lead_id>` / `wa_bad:<lead_id>`)
+        if action in ("wa_sent", "wa_bad"):
+            wa_lead = db.get(Lead, target_id)
+            if wa_lead is None:
+                _tg_api_post(
+                    token,
+                    "answerCallbackQuery",
+                    {"callback_query_id": cb_id, "text": f"Lead #{target_id} not found."},
+                    transport=transport,
+                )
+                return {"ok": True, "action": "missing_lead"}
+            meta = dict(wa_lead.metadata_json or {})
+            now_dt = datetime.now(timezone.utc)
+            if action == "wa_sent":
+                meta["whatsapp_sent_at"] = now_dt.isoformat()
+                wa_lead.metadata_json = meta
+                db.add(
+                    SendLog(
+                        log_date=now_dt.strftime("%Y-%m-%d"),
+                        campaign_id=wa_lead.campaign_id,
+                        lead_id=wa_lead.id,
+                        event_type="whatsapp_sent",
+                        detail=f"Marked sent via Telegram HUD (+{meta.get('whatsapp_e164') or ''})",
+                    )
+                )
+                db.commit()
+                banner = "✅ <b>SENT ON WHATSAPP · LOGGED</b>"
+                toast_txt = f"✅ Marked {wa_lead.business_name} sent on WhatsApp!"
+                out_action = "whatsapp_sent"
+            else:
+                meta["whatsapp_status"] = "whatsapp_link_invalid"
+                meta["whatsapp_capable"] = False
+                meta["whatsapp_reason"] = "Marked not on WhatsApp via Telegram HUD"
+                wa_lead.metadata_json = meta
+                db.add(
+                    SendLog(
+                        log_date=now_dt.strftime("%Y-%m-%d"),
+                        campaign_id=wa_lead.campaign_id,
+                        lead_id=wa_lead.id,
+                        event_type="whatsapp_invalid",
+                        detail=f"Marked not on WhatsApp via Telegram HUD (+{meta.get('whatsapp_e164') or ''})",
+                    )
+                )
+                db.commit()
+                banner = "❌ <b>NOT ON WHATSAPP · REMOVED FROM QUEUE</b>"
+                toast_txt = f"❌ Removed {wa_lead.business_name} from WA queue."
+                out_action = "whatsapp_invalid"
+
+            _tg_api_post(
+                token,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": toast_txt[:180]},
+                transport=transport,
+            )
+            if cb_chat_id and cb_msg_id:
+                card_html, markup = build_whatsapp_hud_card(wa_lead, status_banner=banner)
+                _tg_api_post(
+                    token,
+                    "editMessageText",
+                    {
+                        "chat_id": cb_chat_id,
+                        "message_id": cb_msg_id,
+                        "text": card_html,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                        "reply_markup": markup,
+                    },
+                    transport=transport,
+                )
+            return {"ok": True, "action": out_action, "lead_id": wa_lead.id}
+
+        seq_id = target_id
 
         seq = (
             db.execute(
@@ -1025,6 +1208,7 @@ async def process_telegram_update(
             "• <b>🗑 Skip</b> — deletes &amp; blocks the lead\n\n"
             "<b>Quick Commands:</b>\n"
             "/drafts — Send waiting drafts to this chat now\n"
+            "/wa — Send verified 1-tap WhatsApp leads now\n"
             "/approveall — Approve all clean waiting drafts\n"
             "/status — Check today's sends, queue &amp; campaigns",
             db=db,
@@ -1035,6 +1219,19 @@ async def process_telegram_update(
             db, limit=5, force_resend=True, settings=cfg, transport=transport
         )
         return {"ok": True, "action": "help", "drafts_pushed": pushed}
+
+    if lower_cmd == "/wa":
+        pushed_wa = push_pending_whatsapp_leads_to_telegram(
+            db, limit=5, force_resend=True, settings=cfg, transport=transport
+        )
+        if pushed_wa == 0:
+            send_telegram_message(
+                "💬 No un-sent verified WhatsApp leads right now — Autopilot will push new ones here automatically!",
+                db=db,
+                settings=cfg,
+                transport=transport,
+            )
+        return {"ok": True, "action": "wa_pushed", "count": pushed_wa}
 
     if lower_cmd == "/drafts":
         pushed = push_pending_drafts_to_telegram(
