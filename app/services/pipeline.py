@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Campaign, Contact, Lead
@@ -155,12 +156,20 @@ async def run_resumable_pipeline(
                 audit_res = await audit_lead_website(
                     lead, use_pagespeed=use_pagespeed, transport=transport
                 )
-                persist_lead_audit(db, lead, audit_res)
+                try:
+                    with db.begin_nested():
+                        persist_lead_audit(db, lead, audit_res)
+                        db.flush()
+                except IntegrityError:
+                    # Another worker (e.g., Render cloud autopilot) wrote WebsiteAudit concurrently; update it cleanly
+                    persist_lead_audit(db, lead, audit_res)
                 ws = audit_res.website_status
                 _record_lead_stage(lead, "VERIFY_BUSINESS", "completed", audit_res.identity_status)
                 _record_lead_stage(lead, "AUDIT_WEBSITE", "completed", ws)
+                db.commit()
                 report.audited += 1
             except Exception as exc:
+                db.rollback()
                 msg = f"lead {lead.id} audit failed: {exc}"
                 logger.warning(msg)
                 report.stage_failures.append(msg)
@@ -201,7 +210,9 @@ async def run_resumable_pipeline(
                         "completed",
                         "valid_primary" if has_valid else "no_confirmed_email",
                     )
+                    db.commit()
                 except Exception as exc:
+                    db.rollback()
                     msg = f"lead {lead.id} email step failed: {exc}"
                     logger.warning(msg)
                     report.stage_failures.append(msg)
