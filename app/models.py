@@ -120,10 +120,18 @@ class Lead(TimestampMixin, Base):
         String(32), default="new", nullable=False, index=True
     )
     need_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # hot | warm | skip | unscored
+    # hot | warm | skip | unscored | needs_review
     need_bucket: Mapped[str] = mapped_column(
         String(16), default="unscored", nullable=False, index=True
     )
+    identity_status: Mapped[str | None] = mapped_column(
+        String(32), default="UNVERIFIED", nullable=True
+    )
+    identity_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    qualification_label: Mapped[str | None] = mapped_column(
+        String(24), nullable=True, index=True
+    )  # HOT | WARM | COLD | REJECTED | NEEDS_REVIEW
+    qualification_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     call_dm_only: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     brand_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
@@ -189,6 +197,16 @@ class WebsiteAudit(Base):
     detected_tech: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
     need_score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # WORKING | WORKING_WITH_REDIRECT | TEMPORARILY_UNAVAILABLE | BOT_PROTECTED | ACCESS_RESTRICTED
+    # DNS_FAILURE | SSL_OR_TLS_ERROR | CONNECTION_TIMEOUT | CONFIRMED_OFFLINE | NO_WEBSITE_FOUND
+    # IDENTITY_MISMATCH | UNKNOWN
+    website_status: Mapped[str | None] = mapped_column(
+        String(40), default="UNKNOWN", nullable=True, index=True
+    )
+    dns_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    redirect_chain_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    identity_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    identity_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     reasons_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     raw_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -224,6 +242,15 @@ class Contact(TimestampMixin, Base):
     verification_status: Mapped[str] = mapped_column(
         String(24), default="unverified", nullable=False, index=True
     )
+    # VERIFIED_PUBLIC_BUSINESS_EMAIL | VERIFIED_BUSINESS_DOMAIN | MX_AVAILABLE_UNCONFIRMED_MAILBOX
+    # UNVERIFIED | INVALID_SYNTAX | DOMAIN_NOT_FOUND | ROLE_BASED_EMAIL | PERSONAL_EMAIL
+    # CONFLICTING_EMAIL | NO_PUBLIC_EMAIL_FOUND
+    email_status: Mapped[str | None] = mapped_column(
+        String(48), default="UNVERIFIED", nullable=True, index=True
+    )
+    source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    ownership_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    evidence_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -390,4 +417,20 @@ class AppSetting(Base):
     value_json: Mapped[Any] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class ArchiveSnapshot(Base):
+    """Recoverable archive snapshots created before campaign resets/cleanups."""
+
+    __tablename__ = "archive_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    label: Mapped[str] = mapped_column(String(180), nullable=False)
+    reason: Mapped[str] = mapped_column(String(120), default="campaign_reset", nullable=False)
+    summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    backup_file: Mapped[str | None] = mapped_column(String(360), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
     )

@@ -482,9 +482,17 @@ class AuditResult:
     detected_tech: str | None = None
 
     need_score: int = 0
-    need_bucket: str = "unscored"  # hot | warm | skip
+    need_bucket: str = "unscored"  # hot | warm | skip | needs_review
     is_corporate_chain: bool = False
     failure_type: str | None = None
+    website_status: str = "UNKNOWN"
+    dns_status: str | None = None
+    redirect_chain: list[str] = field(default_factory=list)
+    identity_status: str = "UNVERIFIED"
+    identity_confidence: float | None = None
+    identity_evidence: list[str] = field(default_factory=list)
+    identity_conflicts: list[str] = field(default_factory=list)
+    qualification_label: str = "NEEDS_REVIEW"  # HOT | WARM | COLD | REJECTED | NEEDS_REVIEW
     has_clear_navigation: bool | None = None
     has_visible_contact_info: bool | None = None
     accessibility_notes: list[str] = field(default_factory=list)
@@ -731,26 +739,44 @@ def analyze_html(
     if ".business.site" in final_url.lower():
         result.is_parked_or_dead = True
         result.failure_type = "discontinued_platform"
+        result.website_status = "CONFIRMED_OFFLINE"
+        result.qualification_label = "HOT"
         score = 90
         reasons.append(
             "Listed website uses Google's discontinued .business.site address, which Google shut down"
         )
-    elif is_bot_challenge or http_status in (401, 403, 429) or (http_status == 503 and "cloudflare" in combined_challenge_blob):
+    elif is_bot_challenge or http_status == 429 or (http_status == 503 and "cloudflare" in combined_challenge_blob):
         # Cloudflare / WAF bot challenge — real visitors see the normal site, so never claim it's broken!
         result.is_parked_or_dead = False
         result.reachable = True
         result.failure_type = "bot_protected"
+        result.website_status = "BOT_PROTECTED"
+        result.qualification_label = "NEEDS_REVIEW"
         score = 0
         reasons.append(
             f"Website uses Cloudflare/bot verification (HTTP {http_status}) — automated check skipped"
         )
+    elif http_status in (401, 403):
+        result.is_parked_or_dead = False
+        result.reachable = True
+        result.failure_type = "access_restricted"
+        result.website_status = "ACCESS_RESTRICTED"
+        result.qualification_label = "NEEDS_REVIEW"
+        score = 0
+        reasons.append(
+            f"Website restricted automated access (HTTP {http_status}) — verify manually in browser"
+        )
     elif is_parked:
         result.failure_type = "parked"
+        result.website_status = "CONFIRMED_OFFLINE"
+        result.qualification_label = "HOT"
         score = 85
         reasons.append("Website appears to be parked, expired, or 'coming soon'")
     elif is_definitive_dead_http:
         result.is_parked_or_dead = True
         result.failure_type = "http_not_found"
+        result.website_status = "CONFIRMED_OFFLINE"
+        result.qualification_label = "HOT"
         score = 85
         reasons.append(f"Website homepage returned HTTP {http_status} (page not found)")
     elif http_status >= 500:
@@ -758,18 +784,24 @@ def analyze_html(
         result.is_parked_or_dead = False
         result.reachable = False
         result.failure_type = "transient_server_error"
+        result.website_status = "TEMPORARILY_UNAVAILABLE"
+        result.qualification_label = "NEEDS_REVIEW"
         score = 55
         reasons.append(f"Website returned temporary server error (HTTP {http_status}) — verify manually")
     elif http_status >= 400:
         result.is_parked_or_dead = False
         result.failure_type = "http_client_error"
+        result.website_status = "UNKNOWN"
+        result.qualification_label = "NEEDS_REVIEW"
         score = 55
         reasons.append(f"Website returned HTTP {http_status} during automated check — verify manually")
     else:
+        result.website_status = "WORKING"
         if not has_https or ssl_valid is False:
             score += 30
             if ssl_error:
                 result.failure_type = "ssl_invalid"
+                result.website_status = "SSL_OR_TLS_ERROR"
                 reasons.append(f"SSL certificate issue ({ssl_error[:80]})")
             else:
                 reasons.append("Site loads over HTTP — shows 'Not Secure' in Chrome")
@@ -821,6 +853,13 @@ def analyze_html(
 
     result.need_score = min(100, score)
     result.need_bucket = _score_bucket(result.need_score)
+    if result.qualification_label == "NEEDS_REVIEW" and result.website_status in ("WORKING", "WORKING_WITH_REDIRECT", "SSL_OR_TLS_ERROR"):
+        if result.need_score >= 75:
+            result.qualification_label = "HOT"
+        elif result.need_score >= 45:
+            result.qualification_label = "WARM"
+        else:
+            result.qualification_label = "COLD"
     result.reasons = reasons
     # Extract business's own Instagram/Facebook link and explicit WhatsApp link if present
     social_matches = _SOCIAL_LINK_RE.findall(html)
@@ -934,6 +973,10 @@ async def audit_lead_website(
             need_bucket="skip",
             is_corporate_chain=(kind == "corporate_chain"),
             failure_type=kind,
+            website_status="NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN",
+            identity_status="REJECTED",
+            identity_confidence=0.0,
+            qualification_label="REJECTED",
             reasons=[reason],
         )
 
@@ -944,6 +987,10 @@ async def audit_lead_website(
                 need_score=90,
                 need_bucket="hot",
                 failure_type="none",
+                website_status="NO_WEBSITE_FOUND",
+                identity_status="LIKELY_MATCH",
+                identity_confidence=0.65,
+                qualification_label="HOT",
                 reasons=[
                     "Only uses a social/link-in-bio page instead of a dedicated brand website"
                 ],
@@ -953,6 +1000,10 @@ async def audit_lead_website(
             need_score=85,
             need_bucket="hot",
             failure_type="none",
+            website_status="NO_WEBSITE_FOUND",
+            identity_status="NEEDS_REVIEW",
+            identity_confidence=0.5,
+            qualification_label="HOT",
             reasons=[
                 "No website listed — potential customers searching online can't find them"
             ],
@@ -967,6 +1018,10 @@ async def audit_lead_website(
             reachable=False,
             is_parked_or_dead=True,
             failure_type="discontinued_platform",
+            website_status="CONFIRMED_OFFLINE",
+            identity_status="VERIFIED",
+            identity_confidence=0.85,
+            qualification_label="HOT",
             has_https=lead.website_url.lower().startswith("https://"),
             need_score=90,
             need_bucket="hot",
@@ -1064,6 +1119,10 @@ async def audit_lead_website(
                 ssl_valid=False,
                 ssl_error=ssl_error,
                 failure_type="ssl_invalid",
+                website_status="SSL_OR_TLS_ERROR",
+                dns_status="resolved",
+                identity_status="NEEDS_REVIEW",
+                qualification_label="NEEDS_REVIEW",
                 need_score=75,
                 need_bucket="hot",
                 reasons=["Website has an invalid or expired SSL certificate"],
@@ -1076,6 +1135,10 @@ async def audit_lead_website(
                 ssl_valid=ssl_valid,
                 ssl_error=f"Timeout ({type(last_exc).__name__})",
                 failure_type="transient_timeout",
+                website_status="CONNECTION_TIMEOUT",
+                dns_status="unknown",
+                identity_status="NEEDS_REVIEW",
+                qualification_label="NEEDS_REVIEW",
                 need_score=50,
                 need_bucket="warm",
                 reasons=["Website was slow or timed out during check — verify speed manually"],
@@ -1088,6 +1151,10 @@ async def audit_lead_website(
                 ssl_valid=ssl_valid,
                 ssl_error=str(last_exc)[:120],
                 failure_type="dns_unregistered",
+                website_status="DNS_FAILURE",
+                dns_status="nxdomain",
+                identity_status="NEEDS_REVIEW",
+                qualification_label="NEEDS_REVIEW",
                 need_score=85,
                 need_bucket="hot",
                 reasons=["Listed website domain no longer resolves in DNS (expired or unregistered)"],
@@ -1101,6 +1168,10 @@ async def audit_lead_website(
             ssl_valid=ssl_valid,
             ssl_error=ssl_error or (str(last_exc)[:120] if last_exc else None),
             failure_type="transient_connection",
+            website_status="TEMPORARILY_UNAVAILABLE",
+            dns_status="unknown",
+            identity_status="NEEDS_REVIEW",
+            qualification_label="NEEDS_REVIEW",
             need_score=50,
             need_bucket="warm",
             reasons=[
@@ -1108,7 +1179,10 @@ async def audit_lead_website(
             ],
         )
 
+    redirect_chain = [str(r.url) for r in (response.history or [])]
     final_url = str(response.url)
+    if redirect_chain:
+        redirect_chain.append(final_url)
     final_host = (response.url.host or "").lower()
     final_root = extract_root_domain(final_host)
     if is_social_or_linkbio_domain(final_root, final_host):
@@ -1119,6 +1193,12 @@ async def audit_lead_website(
             redirects_to_social=True,
             has_https=final_url.lower().startswith("https://"),
             ssl_valid=ssl_valid,
+            website_status="WORKING_WITH_REDIRECT",
+            dns_status="resolved",
+            redirect_chain=redirect_chain,
+            identity_status="LIKELY_MATCH",
+            identity_confidence=0.6,
+            qualification_label="HOT",
             need_score=75,
             need_bucket="hot",
             reasons=["Website redirects straight to a social/link-in-bio page"],
@@ -1136,7 +1216,7 @@ async def audit_lead_website(
             transport=pagespeed_transport,
         )
 
-    return analyze_html(
+    parsed = analyze_html(
         response.text,
         final_url=final_url,
         http_status=response.status_code,
@@ -1145,6 +1225,48 @@ async def audit_lead_website(
         pagespeed_score=ps_score,
         pagespeed_lcp_ms=ps_lcp,
     )
+    parsed.dns_status = "resolved"
+    parsed.redirect_chain = redirect_chain
+    if parsed.website_status == "WORKING" and (
+        redirect_chain
+        or final_url.rstrip("/").lower() != target_url.rstrip("/").lower()
+    ):
+        parsed.website_status = "WORKING_WITH_REDIRECT"
+
+    # Cross-check business identity against fetched website HTML (prevents attaching wrong/regulatory sites)
+    from app.services.identity_verifier import verify_business_website_identity
+
+    id_res = verify_business_website_identity(
+        business_name=lead.business_name,
+        city=lead.city,
+        country_code=lead.country_code,
+        niche_key=lead.niche_key,
+        phone=lead.phone,
+        website_url=final_url,
+        page_title=(parsed.brand_summary or "").split(" — ", 1)[0],
+        page_excerpt=parsed.raw_excerpt or "",
+    )
+    parsed.identity_status = id_res.status
+    parsed.identity_confidence = id_res.confidence
+    parsed.identity_evidence = id_res.evidence
+    parsed.identity_conflicts = id_res.conflicts
+
+    if id_res.is_closed_business:
+        parsed.qualification_label = "REJECTED"
+        parsed.need_bucket = "skip"
+        parsed.need_score = 0
+        parsed.reasons = list(id_res.conflicts)
+    elif id_res.status == "IDENTITY_MISMATCH":
+        parsed.website_status = "IDENTITY_MISMATCH"
+        parsed.qualification_label = "NEEDS_REVIEW"
+        parsed.need_bucket = "skip"
+        parsed.need_score = min(parsed.need_score, 25)
+        parsed.reasons = list(id_res.conflicts) + parsed.reasons
+    elif id_res.is_directory_listing:
+        parsed.qualification_label = "NEEDS_REVIEW"
+        parsed.reasons = list(id_res.conflicts) + parsed.reasons
+
+    return parsed
 
 
 def build_qualification_breakdown(
@@ -1240,11 +1362,20 @@ def persist_lead_audit(
     existing.has_og_tags = result.has_og_tags
     existing.detected_tech = result.detected_tech
     existing.need_score = result.need_score
+    existing.website_status = result.website_status
+    existing.dns_status = result.dns_status
+    existing.redirect_chain_json = result.redirect_chain or []
+    existing.identity_status = result.identity_status
+    existing.identity_confidence = result.identity_confidence
     existing.reasons_json = result.reasons
     existing.raw_excerpt = result.raw_excerpt
 
     lead.need_score = result.need_score
     lead.need_bucket = result.need_bucket
+    lead.identity_status = result.identity_status
+    lead.identity_confidence = result.identity_confidence
+    lead.qualification_label = result.qualification_label
+    lead.qualification_reason = "; ".join(result.reasons[:3]) if result.reasons else None
     if result.brand_summary:
         lead.brand_summary = result.brand_summary
     if result.discovered_social_url and not lead.social_url:
@@ -1252,6 +1383,9 @@ def persist_lead_audit(
     meta = dict(lead.metadata_json or {})
     if result.discovered_whatsapp_digits:
         meta["whatsapp_explicit_digits"] = result.discovered_whatsapp_digits
+    meta["identity_evidence"] = result.identity_evidence
+    meta["identity_conflicts"] = result.identity_conflicts
+    meta["website_status"] = result.website_status
     meta["qualification"] = build_qualification_breakdown(lead, result)
     lead.metadata_json = meta
 

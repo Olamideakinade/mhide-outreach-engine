@@ -3,7 +3,7 @@ services:
     name: mhide-outreach-engine
     runtime: docker
     plan: free
-    healthCheckPath: /health
+    healthCheckPath: /healthz
     envVars:
       - key: APP_ENV
         value: production

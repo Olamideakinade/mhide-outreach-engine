@@ -744,6 +744,52 @@ class MXOnlyVerifier(EmailVerifierAdapter):
         )
 
 
+def classify_email_status_10(
+    *,
+    email: str,
+    syntax_valid: bool,
+    is_disposable: bool,
+    mx_valid: bool | None,
+    source: str,
+    ownership_ok: bool,
+    ownership_confidence: float,
+    lead_root_domain: str | None = None,
+    contact_type: str = "unknown",
+    detail: str | None = None,
+) -> str:
+    """Return the exact 10-value honest email verification status without ever overclaiming mailbox existence."""
+    if not syntax_valid or not email or "@" not in email:
+        return "INVALID_SYNTAX"
+    if not ownership_ok:
+        return "CONFLICTING_EMAIL"
+    if is_disposable or mx_valid is False:
+        return "DOMAIN_NOT_FOUND"
+    if mx_valid is None:
+        return "UNVERIFIED"
+
+    local, dom = email.strip().lower().split("@", 1)
+    c_root = extract_root_domain(dom) or dom.removeprefix("www.")
+    l_root = (lead_root_domain or "").lower().removeprefix("www.")
+    is_primary_source = source in ("website", "manual", "osm", "overpass", "nominatim")
+
+    if c_root in _FREE_WEBMAIL_DOMAINS:
+        if is_primary_source:
+            return "PERSONAL_EMAIL"
+        return "MX_AVAILABLE_UNCONFIRMED_MAILBOX"
+
+    if is_primary_source and l_root and c_root == l_root and ownership_confidence >= 0.85:
+        return "VERIFIED_PUBLIC_BUSINESS_EMAIL"
+    if is_primary_source and contact_type == "personal":
+        return "PERSONAL_EMAIL"
+    if is_primary_source and local in _GOOD_GENERIC_LOCAL_PARTS:
+        return "ROLE_BASED_EMAIL"
+    if l_root and c_root == l_root and source == "search":
+        return "MX_AVAILABLE_UNCONFIRMED_MAILBOX"
+    if mx_valid is True and ownership_confidence >= 0.7:
+        return "VERIFIED_BUSINESS_DOMAIN"
+    return "MX_AVAILABLE_UNCONFIRMED_MAILBOX"
+
+
 async def find_and_verify_for_lead(
     db: Session,
     lead: Lead,
@@ -844,31 +890,60 @@ async def find_and_verify_for_lead(
     valid_contacts: list[Contact] = []
     now = datetime.now(timezone.utc)
 
-    from app.services.scanner import is_email_plausibly_owned_by_lead
+    from app.services.identity_verifier import verify_email_ownership
 
     for email, source in candidates.items():
         if is_suppressed(db, email=email):
             continue
-        if not is_email_plausibly_owned_by_lead(lead, email, source=source):
-            invalid_count += 1
-            continue
+        source_url = (
+            lead.audit.final_url
+            if (source == "website" and lead.audit and lead.audit.final_url)
+            else (lead.website_url if source == "website" else None)
+        )
+        ownership_ok, ownership_conf, ownership_reason = verify_email_ownership(
+            email=email,
+            business_name=lead.business_name,
+            city=lead.city,
+            country_code=lead.country_code,
+            website_root_domain=lead.root_domain,
+            source=source,
+            source_url=source_url,
+        )
         ver = await active_verifier.verify(email)
         ctype, rank = classify_and_rank_email(email, lead.root_domain, source=source)
 
-        # Downgrade low-confidence third-party search webmail guesses to 'risky' unless domain matches brand
+        email_status_10 = classify_email_status_10(
+            email=email,
+            syntax_valid=ver.syntax_valid,
+            is_disposable=ver.is_disposable,
+            mx_valid=ver.mx_valid,
+            source=source,
+            ownership_ok=ownership_ok,
+            ownership_confidence=ownership_conf,
+            lead_root_domain=lead.root_domain,
+            contact_type=ctype,
+            detail=ver.detail,
+        )
+
+        # Downgrade conflicting or low-confidence third-party search webmail guesses
         effective_status = ver.status
         email_root = extract_root_domain(email.split("@", 1)[1]) or email.split("@", 1)[1]
-        if (
+        if not ownership_ok:
+            invalid_count += 1
+            effective_status = "invalid"
+        elif (
             ver.status == "valid"
             and source == "search"
             and email_root in _FREE_WEBMAIL_DOMAINS
             and lead.root_domain
         ):
-            # Business already has an official website domain, so an external search-scraped free webmail is questionable
             effective_status = "risky"
 
         contact = existing_map.get(email)
         if contact is None:
+            if not ownership_ok:
+                # Never persist unrelated/regulatory emails onto a lead as active contacts
+                continue
             local_part, dom = email.split("@", 1)
             contact = Contact(
                 lead_id=lead.id,
@@ -880,7 +955,6 @@ async def find_and_verify_for_lead(
             db.add(contact)
             saved_count += 1
         elif source == "website" and contact.source == "search":
-            # Upgrade provenance if subsequently confirmed directly on the business's own website
             contact.source = "website"
 
         contact.contact_type = ctype
@@ -890,10 +964,14 @@ async def find_and_verify_for_lead(
         contact.mx_valid = ver.mx_valid
         contact.mx_hosts_json = ver.mx_hosts
         contact.verification_status = effective_status
+        contact.email_status = email_status_10
+        contact.source_url = source_url or contact.source_url
+        contact.ownership_confidence = ownership_conf
+        contact.evidence_note = f"{ownership_reason} | {ver.detail or 'MX check completed'}"
         contact.verified_at = now
         contact.is_primary = False
 
-        if effective_status == "valid":
+        if effective_status == "valid" and ownership_ok:
             valid_contacts.append(contact)
         elif effective_status == "invalid":
             invalid_count += 1

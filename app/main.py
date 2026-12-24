@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import hmac
 import io
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -467,6 +470,16 @@ def _serialize_sequence_review(
         "social_url": lead.social_url,
         "need_score": lead.need_score,
         "need_bucket": lead.need_bucket,
+        "identity_status": lead.identity_status or "UNVERIFIED",
+        "identity_confidence": lead.identity_confidence,
+        "identity_evidence": meta.get("identity_evidence") or [],
+        "identity_conflicts": meta.get("identity_conflicts") or [],
+        "qualification_label": lead.qualification_label or (
+            "HOT" if lead.need_bucket == "hot" else ("WARM" if lead.need_bucket == "warm" else ("COLD" if lead.need_bucket == "skip" else "NEEDS_REVIEW"))
+        ),
+        "qualification_reason": lead.qualification_reason,
+        "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
+        "pipeline_stages": meta.get("pipeline_stages") or {},
         "situation_code": sit_code,
         "situation_label": sit_label,
         "quality_flags": quality_flags,
@@ -518,6 +531,11 @@ def _serialize_audit(audit: WebsiteAudit | None) -> dict[str, Any] | None:
         "has_og_tags": audit.has_og_tags,
         "detected_tech": audit.detected_tech,
         "need_score": audit.need_score,
+        "website_status": audit.website_status or "UNKNOWN",
+        "dns_status": audit.dns_status,
+        "redirect_chain": audit.redirect_chain_json or [],
+        "identity_status": audit.identity_status,
+        "identity_confidence": audit.identity_confidence,
         "reasons": audit.reasons_json or [],
     }
 
@@ -528,6 +546,7 @@ def _serialize_contact(c: Contact, lead_root_domain: str | None = None) -> dict[
         "id": c.id,
         "email": c.email,
         "source": c.source,
+        "source_url": c.source_url,
         "contact_type": c.contact_type,
         "rank_score": c.rank_score,
         "syntax_valid": c.syntax_valid,
@@ -535,6 +554,9 @@ def _serialize_contact(c: Contact, lead_root_domain: str | None = None) -> dict[
         "mx_valid": c.mx_valid,
         "mx_hosts": c.mx_hosts_json or [],
         "verification_status": c.verification_status,
+        "email_status": c.email_status or "UNVERIFIED",
+        "ownership_confidence": c.ownership_confidence,
+        "evidence_note": c.evidence_note,
         "verification_tier": tier["tier"],
         "verification_label": tier["label"],
         "verification_note": tier["note"],
@@ -626,6 +648,16 @@ def _serialize_lead(
         "status": lead.status,
         "need_score": lead.need_score,
         "need_bucket": lead.need_bucket,
+        "identity_status": lead.identity_status or "UNVERIFIED",
+        "identity_confidence": lead.identity_confidence,
+        "identity_evidence": meta.get("identity_evidence") or [],
+        "identity_conflicts": meta.get("identity_conflicts") or [],
+        "qualification_label": lead.qualification_label or (
+            "HOT" if lead.need_bucket == "hot" else ("WARM" if lead.need_bucket == "warm" else ("COLD" if lead.need_bucket == "skip" else "NEEDS_REVIEW"))
+        ),
+        "qualification_reason": lead.qualification_reason,
+        "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
+        "pipeline_stages": meta.get("pipeline_stages") or {},
         "situation_code": sit_code,
         "situation_label": sit_label,
         "quality_flags": quality_flags,
@@ -695,9 +727,9 @@ def create_app() -> FastAPI:
         pw = (cfg.dashboard_password or "").strip()
         path = request.url.path
 
-        # Public health check, signed open-pixel tracking & HMAC-verified Telegram HUD webhook remain reachable
+        # Public health checks, signed open-pixel tracking & HMAC-verified Telegram HUD webhook remain reachable
         if (
-            path == "/health"
+            path in ("/health", "/healthz")
             or path.startswith("/t/o/")
             or path.startswith("/telegram/webhook/")
         ):
@@ -938,7 +970,7 @@ def create_app() -> FastAPI:
             text(
                 """
                 SELECT
-                  (SELECT COUNT(*) FROM campaigns) AS campaigns_count,
+                  (SELECT COUNT(*) FROM campaigns WHERE status != 'archived') AS campaigns_count,
                   (SELECT COUNT(*) FROM leads) AS total_leads,
                   (SELECT COUNT(*) FROM leads WHERE need_bucket = 'hot') AS qualified_hot,
                   (SELECT COUNT(*) FROM leads WHERE need_bucket = 'warm') AS qualified_warm,
@@ -947,7 +979,19 @@ def create_app() -> FastAPI:
                   (SELECT COUNT(*) FROM leads WHERE status = 'replied') AS replied_leads,
                   (SELECT COUNT(*) FROM leads WHERE status = 'won') AS won_leads,
                   (SELECT COUNT(*) FROM leads WHERE status = 'bounced') AS bounced_leads,
+                  (SELECT COUNT(*) FROM leads WHERE identity_status IN ('VERIFIED', 'LIKELY_MATCH')) AS verified_businesses,
+                  (SELECT COUNT(*) FROM leads WHERE qualification_label = 'HOT') AS qual_hot,
+                  (SELECT COUNT(*) FROM leads WHERE qualification_label = 'WARM') AS qual_warm,
+                  (SELECT COUNT(*) FROM leads WHERE qualification_label = 'COLD') AS qual_cold,
+                  (SELECT COUNT(*) FROM leads WHERE qualification_label = 'REJECTED') AS qual_rejected,
+                  (SELECT COUNT(*) FROM leads WHERE qualification_label = 'NEEDS_REVIEW') AS qual_needs_review,
+                  (SELECT COUNT(*) FROM website_audits WHERE website_status IN ('WORKING', 'WORKING_WITH_REDIRECT')) AS sites_working,
+                  (SELECT COUNT(*) FROM website_audits WHERE website_status IN ('TEMPORARILY_UNAVAILABLE', 'CONNECTION_TIMEOUT')) AS sites_temp_unavailable,
+                  (SELECT COUNT(*) FROM website_audits WHERE website_status = 'CONFIRMED_OFFLINE') AS sites_confirmed_offline,
+                  (SELECT COUNT(*) FROM website_audits WHERE website_status = 'NO_WEBSITE_FOUND') AS sites_no_website,
                   (SELECT COUNT(*) FROM contacts WHERE is_primary = TRUE AND verification_status IN ('valid', 'unverified')) AS verified_contacts,
+                  (SELECT COUNT(*) FROM contacts WHERE is_primary = TRUE AND email_status = 'VERIFIED_PUBLIC_BUSINESS_EMAIL') AS verified_public_emails,
+                  (SELECT COUNT(*) FROM contacts WHERE is_primary = TRUE AND email_status IN ('UNVERIFIED', 'MX_AVAILABLE_UNCONFIRMED_MAILBOX')) AS unverified_emails,
                   (SELECT COUNT(*) FROM sequences WHERE state = 'draft') AS drafts_waiting,
                   (SELECT COUNT(*) FROM sequences WHERE state IN ('approved', 'active')) AS approved_ready,
                   (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status IN ('sent', 'bounced')) AS sent_total,
@@ -1051,6 +1095,20 @@ def create_app() -> FastAPI:
                 "won": won_leads,
                 "bounced": bounced_leads,
                 "suppressed": suppression_count,
+            },
+            "accuracy_metrics": {
+                "verified_businesses": int(counts_row["verified_businesses"] or 0),
+                "sites_working": int(counts_row["sites_working"] or 0),
+                "sites_temp_unavailable": int(counts_row["sites_temp_unavailable"] or 0),
+                "sites_confirmed_offline": int(counts_row["sites_confirmed_offline"] or 0),
+                "sites_no_website": int(counts_row["sites_no_website"] or 0),
+                "verified_public_emails": int(counts_row["verified_public_emails"] or 0),
+                "unverified_emails": int(counts_row["unverified_emails"] or 0),
+                "qual_hot": int(counts_row["qual_hot"] or 0),
+                "qual_warm": int(counts_row["qual_warm"] or 0),
+                "qual_cold": int(counts_row["qual_cold"] or 0),
+                "qual_rejected": int(counts_row["qual_rejected"] or 0),
+                "qual_needs_review": int(counts_row["qual_needs_review"] or 0),
             },
             "recent_logs": [
                 {
@@ -1563,12 +1621,40 @@ def create_app() -> FastAPI:
             headers={"Content-Disposition": 'attachment; filename="mhide_leads_backup.csv"'},
         )
 
+    _health_cache: dict[str, Any] = {"ts": 0.0, "db": None}
+    _autopilot_run_lock = threading.Lock()
+
+    @app.get("/healthz", tags=["system"])
+    def healthz() -> dict[str, Any]:
+        """Instant non-blocking liveness probe (<2ms) for Render health checks."""
+        return {"status": "ok", "version": __version__}
+
     @app.get("/health", tags=["system"])
-    def health() -> dict[str, Any]:
+    def health(deep: bool = Query(default=False)) -> dict[str, Any]:
         from app.adapters.search_api import SearchAPIAdapter
 
         cfg = get_settings()
-        db_info = get_db_diagnostics()
+        # In production, avoid running 10-table COUNT(*) on every 5-second Render health probe;
+        # use a 60s cached diagnostic snapshot (or force live query with ?deep=1).
+        now_m = time.monotonic()
+        if deep or cfg.app_env == "test":
+            db_info = get_db_diagnostics()
+            _health_cache["db"] = db_info
+            _health_cache["ts"] = now_m
+        elif _health_cache["db"] is not None and (now_m - float(_health_cache["ts"])) < 60.0:
+            db_info = _health_cache["db"]
+        else:
+            db_info = {"dialect": "postgresql" if not cfg.is_sqlite else "sqlite", "cached": True}
+            if _health_cache["db"] is None:
+                def _bg_refresh_diag() -> None:
+                    try:
+                        _health_cache["db"] = get_db_diagnostics()
+                        _health_cache["ts"] = time.monotonic()
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_bg_refresh_diag, daemon=True).start()
+
         return {
             "status": "ok",
             "version": __version__,
@@ -2324,13 +2410,66 @@ def create_app() -> FastAPI:
             set_runtime_setting(db, "autopilot_min_queue", payload.min_queue)
         return get_autopilot_status(db)
 
+    @app.post("/campaigns/archive-and-reset", tags=["campaigns"])
+    def archive_and_reset_route(
+        pause_sending: bool = Query(default=True),
+        reason: str = Query(default="rebuild_fresh_start"),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Backup everything to disk + DB archive, clear stale unapproved campaigns, and keep all sent history intact."""
+        from app.services.archive_reset import archive_and_reset_campaigns
+
+        return archive_and_reset_campaigns(
+            db, reason=reason, write_file=True, pause_sending=pause_sending
+        )
+
+    @app.get("/campaigns/archives", tags=["campaigns"])
+    def list_campaign_archives(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        from app.services.archive_reset import list_archives
+
+        return list_archives(db)
+
+    @app.post("/campaigns/{campaign_id}/run-resumable-pipeline", tags=["campaigns"])
+    async def run_resumable_campaign_pipeline_route(
+        campaign_id: int,
+        limit: int = Query(default=30, ge=1, le=100),
+        resume: bool = Query(default=True),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Run the 11-stage resumable discovery/verification/audit/scoring pipeline (no emails sent)."""
+        from app.services.pipeline import run_resumable_pipeline
+
+        try:
+            report = await run_resumable_pipeline(
+                db, campaign_id, limit=limit, resume=resume
+            )
+            return report.to_dict()
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.post("/outreach/autopilot/run-now", tags=["outreach"])
     async def run_autopilot_now(
         force_replenish: bool = Query(default=False),
-        db: Session = Depends(get_db),
     ) -> dict[str, Any]:
-        res = await run_autopilot_cycle(db, force_replenish=force_replenish)
-        return res.to_dict()
+        """Run one Autopilot cycle in a worker thread with a mutex so uvicorn's event loop & /health NEVER freeze."""
+        if not _autopilot_run_lock.acquire(blocking=False):
+            return {
+                "ok": True,
+                "busy": True,
+                "message": "An Autopilot cycle is already running; skipping overlapping trigger.",
+            }
+
+        def _worker() -> dict[str, Any]:
+            try:
+                sf = make_session_factory()
+                with sf() as worker_db:
+                    return asyncio.run(
+                        run_autopilot_cycle(worker_db, force_replenish=force_replenish)
+                    ).to_dict()
+            finally:
+                _autopilot_run_lock.release()
+
+        return await asyncio.to_thread(_worker)
 
     @app.get("/outreach/status", tags=["outreach"])
     def outreach_status(db: Session = Depends(get_db)) -> dict[str, Any]:

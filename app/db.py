@@ -50,6 +50,10 @@ def create_db_engine(database_url: str | None = None) -> Engine:
                     url = "postgresql+psycopg://" + url[len("postgresql://") :]
         engine_kwargs["pool_pre_ping"] = True
         engine_kwargs["pool_recycle"] = 300
+        engine_kwargs["pool_size"] = 5
+        engine_kwargs["max_overflow"] = 10
+        engine_kwargs["pool_timeout"] = 10
+        connect_args["connect_timeout"] = 5
 
     engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
 
@@ -117,33 +121,57 @@ def init_db(target_engine: Engine | None = None, settings: Settings | None = Non
     else:
         eng = engine
     Base.metadata.create_all(bind=eng)
-    _ensure_deleted_leads_columns(eng)
+    _ensure_additive_columns(eng)
     with sessionmaker(bind=eng, autoflush=False, autocommit=False, class_=Session)() as db:
         seed_default_settings(db, settings=cfg)
 
 
-def _ensure_deleted_leads_columns(eng: Engine) -> None:
-    """Safely add new tombstone columns to existing SQLite / Postgres deleted_leads tables."""
+def _ensure_additive_columns(eng: Engine) -> None:
+    """Safely add new additive columns to existing SQLite / Postgres tables without data loss."""
     from sqlalchemy import inspect
 
-    try:
-        inspector = inspect(eng)
-        if "deleted_leads" not in inspector.get_table_names():
-            return
-        existing = {col["name"] for col in inspector.get_columns("deleted_leads")}
-        migrations = (
+    migrations_by_table: dict[str, tuple[tuple[str, str], ...]] = {
+        "deleted_leads": (
             ("normalized_name", "VARCHAR(220)"),
             ("city", "VARCHAR(120)"),
             ("root_domain", "VARCHAR(255)"),
             ("normalized_phone", "VARCHAR(32)"),
             ("reason", "VARCHAR(32) DEFAULT 'deleted'"),
-        )
+        ),
+        "leads": (
+            ("identity_status", "VARCHAR(32) DEFAULT 'UNVERIFIED'"),
+            ("identity_confidence", "FLOAT"),
+            ("qualification_label", "VARCHAR(24)"),
+            ("qualification_reason", "TEXT"),
+        ),
+        "website_audits": (
+            ("website_status", "VARCHAR(40) DEFAULT 'UNKNOWN'"),
+            ("dns_status", "VARCHAR(40)"),
+            ("redirect_chain_json", "JSON"),
+            ("identity_status", "VARCHAR(32)"),
+            ("identity_confidence", "FLOAT"),
+        ),
+        "contacts": (
+            ("email_status", "VARCHAR(48) DEFAULT 'UNVERIFIED'"),
+            ("source_url", "VARCHAR(500)"),
+            ("ownership_confidence", "FLOAT"),
+            ("evidence_note", "TEXT"),
+        ),
+    }
+
+    try:
+        inspector = inspect(eng)
+        existing_tables = set(inspector.get_table_names())
         with eng.begin() as conn:
-            for col_name, col_type in migrations:
-                if col_name not in existing:
-                    conn.execute(
-                        text(f'ALTER TABLE deleted_leads ADD COLUMN {col_name} {col_type}')
-                    )
+            for tbl, migrations in migrations_by_table.items():
+                if tbl not in existing_tables:
+                    continue
+                existing = {col["name"] for col in inspector.get_columns(tbl)}
+                for col_name, col_type in migrations:
+                    if col_name not in existing:
+                        conn.execute(
+                            text(f'ALTER TABLE "{tbl}" ADD COLUMN {col_name} {col_type}')
+                        )
     except Exception:
         pass
 

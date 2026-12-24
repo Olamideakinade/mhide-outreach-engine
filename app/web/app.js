@@ -667,6 +667,34 @@ async function loadOverview() {
       )
       .join("");
 
+    const acc = data.accuracy_metrics || {};
+    const accGrid = document.getElementById("accuracy-telemetry-grid");
+    if (accGrid) {
+      const accItems = [
+        ["Verified Businesses", acc.verified_businesses ?? 0, "ok"],
+        ["Working Sites", acc.sites_working ?? 0, "ok"],
+        ["Temp Unavailable / Timeout", acc.sites_temp_unavailable ?? 0, "warn"],
+        ["Confirmed Offline", acc.sites_confirmed_offline ?? 0, "danger"],
+        ["No Website Found", acc.sites_no_website ?? 0, "info"],
+        ["Verified Public Emails", acc.verified_public_emails ?? 0, "ok"],
+        ["MX / Unverified Emails", acc.unverified_emails ?? 0, "warn"],
+        ["HOT Leads", acc.qual_hot ?? 0, "hot"],
+        ["WARM Leads", acc.qual_warm ?? 0, "warm"],
+        ["COLD Leads", acc.qual_cold ?? 0, "info"],
+        ["REJECTED", acc.qual_rejected ?? 0, "danger"],
+        ["NEEDS REVIEW", acc.qual_needs_review ?? 0, "warn"],
+      ];
+      accGrid.innerHTML = accItems
+        .map(
+          ([lbl, val, tone]) =>
+            `<div style="padding:10px 12px;border-radius:10px;background:rgba(20,29,49,0.72);border:1px solid var(--border);">
+              <div class="muted" style="font-size:11px;">${esc(lbl)}</div>
+              <div style="margin-top:4px;font-size:20px;font-weight:750;"><span class="badge ${esc(tone)}" style="font-size:13px;">${esc(val)}</span></div>
+            </div>`
+        )
+        .join("");
+    }
+
     const hitBody = document.getElementById("hit-list-body");
     if (hitBody) {
       state.hitListMap = {};
@@ -1066,9 +1094,10 @@ async function openLeadDrawer(leadId) {
             (c) => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div>
                 <div class="mono">${esc(c.email)} ${c.is_primary ? '<span class="badge ok">Primary</span>' : ""}</div>
-                <div class="muted" style="font-size:11.5px;">Source: ${esc(c.source)} · Type: ${esc(c.contact_type)} · Rank: ${c.rank_score} · Domain MX: ${esc(String(c.mx_valid))}</div>
-                ${c.verification_label ? `<div style="margin-top:3px;"><span class="badge ${c.safe_for_auto_send ? "ok" : "warn"}" style="font-size:10.5px;">${esc(c.verification_label)}</span></div>` : ""}
-                ${c.verification_note ? `<div class="muted" style="font-size:11px;margin-top:2px;">${esc(c.verification_note)}</div>` : ""}
+                <div class="muted" style="font-size:11.5px;">Source: ${esc(c.source)} · Type: ${esc(c.contact_type)} · Rank: ${c.rank_score} · Domain MX: ${esc(String(c.mx_valid))}${c.ownership_confidence != null ? ` · Ownership: ${Math.round(c.ownership_confidence * 100)}%` : ""}</div>
+                ${c.email_status ? `<div style="margin-top:3px;"><span class="badge ${c.email_status === "VERIFIED_PUBLIC_BUSINESS_EMAIL" ? "ok" : (c.email_status === "CONFLICTING_EMAIL" || c.email_status === "DOMAIN_NOT_FOUND" || c.email_status === "INVALID_SYNTAX" ? "danger" : "warn")}" style="font-size:10px;">${esc(c.email_status)}</span></div>` : ""}
+                ${c.source_url ? `<div class="muted mono" style="font-size:10.5px;margin-top:2px;word-break:break-all;">Evidence URL: ${esc(c.source_url)}</div>` : ""}
+                ${c.evidence_note ? `<div class="muted" style="font-size:11px;margin-top:2px;">${esc(c.evidence_note)}</div>` : ""}
               </div>
               <span class="badge ${esc(c.verification_status)}">${esc(c.verification_status)}</span>
             </div>`
@@ -1076,6 +1105,12 @@ async function openLeadDrawer(leadId) {
           .join("")
       : `<p class="muted">No email found yet — add one below or use the Call / IG DM script.</p>`;
     const qual = d.qualification || {};
+    const idEvidence = (d.identity_evidence || []).length
+      ? `<ul class="reasons-list" style="margin-top:4px;">${d.identity_evidence.map((ev) => `<li>✓ ${esc(ev)}</li>`).join("")}</ul>`
+      : "";
+    const idConflicts = (d.identity_conflicts || []).length
+      ? `<ul class="reasons-list" style="margin-top:4px;color:#fca5a5;">${d.identity_conflicts.map((cf) => `<li>⚠ ${esc(cf)}</li>`).join("")}</ul>`
+      : "";
 
     content.innerHTML = `
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
@@ -1101,11 +1136,18 @@ async function openLeadDrawer(leadId) {
       </div>
 
       <div class="card" style="padding:14px;">
-        <div class="muted" style="font-size:11px;">WEBSITE AUDIT &amp; QUALIFICATION BREAKDOWN</div>
+        <div class="muted" style="font-size:11px;">EVIDENCE, WEBSITE STATUS &amp; IDENTITY VERIFICATION</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;">
+          <span class="badge info">Site: ${esc(d.website_status || "UNKNOWN")}</span>
+          <span class="badge ${d.identity_status === "VERIFIED" ? "ok" : (d.identity_status === "IDENTITY_MISMATCH" || d.identity_status === "REJECTED" ? "danger" : "warn")}">Identity: ${esc(d.identity_status || "UNVERIFIED")}${d.identity_confidence != null ? ` (${Math.round(d.identity_confidence * 100)}%)` : ""}</span>
+          <span class="badge ${d.qualification_label === "HOT" ? "hot" : (d.qualification_label === "WARM" ? "warm" : (d.qualification_label === "REJECTED" ? "danger" : "info"))}">Class: ${esc(d.qualification_label || "NEEDS_REVIEW")}</span>
+        </div>
         ${reasons}
+        ${idEvidence}
+        ${idConflicts}
         <div class="muted" style="margin-top:8px;font-size:12px;">
-          Identity Confidence: <strong>${esc((qual.identity_confidence || "medium").toUpperCase())}</strong> ·
           Contact Tier: <strong>${esc((qual.contact_reliability || "—").replaceAll("_", " "))}</strong>
+          ${a && a.dns_status ? ` · DNS: <strong>${esc(a.dns_status)}</strong>` : ""}
           ${qual.failure_type && qual.failure_type !== "none" ? ` · Classification: <strong>${esc(qual.failure_type.replaceAll("_", " "))}</strong>` : ""}
         </div>
         ${a ? `<div class="muted" style="margin-top:6px;font-size:12px;">
@@ -2010,6 +2052,31 @@ if (btnCampDelSel) {
       loadOverview();
     } catch (e) {
       toast(`Bulk delete failed: ${e.message}`, "err");
+    }
+  });
+}
+const btnArchiveReset = document.getElementById("btn-archive-reset-campaigns");
+if (btnArchiveReset) {
+  btnArchiveReset.addEventListener("click", async () => {
+    if (
+      !confirm(
+        "Create a FULL recoverable backup (JSON file + database archive), clear all stale active/queued campaigns, and pause sending so you can start completely fresh?\n\nALL sent emails, replies, outreach history, suppression list, API keys, and settings are preserved safely."
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await api("/campaigns/archive-and-reset?pause_sending=true", {
+        method: "POST",
+      });
+      state.selectedCampaignIds.clear();
+      toast(
+        `Archive #${res.archive_id} saved! Cleared ${res.stale_leads_cleared} stale lead(s), preserved ${res.historical_leads_preserved} contacted lead(s) & paused sending.`,
+        "ok"
+      );
+      await Promise.all([loadCampaigns(), loadOverview()]);
+    } catch (e) {
+      toast(`Archive & reset failed: ${e.message}`, "err");
     }
   });
 }

@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#070b14" />
   <title>Mhide Client Acquisition Engine</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261223e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261224a" />
 </head>
 <body>
   <!-- SVG gradient definition for radial progress ring -->
@@ -150,6 +150,16 @@
 
           <div class="grid-4" id="funnel-cards"></div>
 
+          <div class="card" id="accuracy-panel" style="margin-bottom:18px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h2 style="margin:0;">Data Accuracy &amp; Verification Telemetry</h2>
+                <div class="muted" style="font-size:12px;margin-top:2px;">Evidence-backed statuses — never claims a website is offline or a mailbox exists without proof.</div>
+              </div>
+            </div>
+            <div id="accuracy-telemetry-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;"></div>
+          </div>
+
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
               <div>
@@ -233,6 +243,7 @@
               <div class="topbar-sub">Target high-ticket international cities &amp; niches — zero Apollo, zero CSV uploads.</div>
             </div>
             <div class="topbar-actions">
+              <button class="btn btn-sm" id="btn-archive-reset-campaigns" title="Save a full recoverable backup (file + DB archive), clear stale active/queued campaigns, and preserve ALL sent outreach &amp; settings">📦 Archive &amp; Reset All</button>
               <button class="btn btn-sm" id="btn-clear-all-unapproved-campaigns" title="Remove all unapproved searches/drafts across campaigns while keeping every approved &amp; sent sequence intact">🧹 Clear All Unapproved Searches</button>
               <button class="btn" id="btn-refresh-campaigns">Refresh</button>
             </div>
@@ -805,6 +816,6 @@
 
   <div class="toast-container" id="toasts"></div>
 
-  <script src="/static/app.js?v=20261223e"></script>
+  <script src="/static/app.js?v=20261224a"></script>
 </body>
 </html>
