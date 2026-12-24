@@ -12,6 +12,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models import (
+    AppSetting,
     ArchiveSnapshot,
     Campaign,
     Contact,
@@ -19,33 +20,157 @@ from app.models import (
     Message,
     SendLog,
     Sequence,
+    SuppressionEntry,
     WebsiteAudit,
 )
 from app.services.scheduler import set_runtime_setting
-from app.services.sync_store import export_full_snapshot
 
 logger = logging.getLogger(__name__)
 
 BACKUP_DIR = Path("data/backups")
 
 
-def _export_with_extra_audit_context(db: Session) -> dict[str, Any]:
-    """Export full recoverable non-secret snapshot including suppression list, messages, and send logs."""
-    base = export_full_snapshot(db)
-    base["archived_at"] = datetime.now(timezone.utc).isoformat()
-    base["send_logs"] = [
-        {
-            "log_date": sl.log_date,
-            "event_type": sl.event_type,
-            "campaign_id": sl.campaign_id,
-            "lead_id": sl.lead_id,
-            "message_id": sl.message_id,
-            "detail": sl.detail,
-            "created_at": sl.created_at.isoformat() if sl.created_at else None,
-        }
-        for sl in db.execute(select(SendLog).order_by(SendLog.id.asc())).scalars().all()
-    ]
-    return base
+def _iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def _export_fast_bulk(db: Session) -> dict[str, Any]:
+    """Export full recoverable non-secret snapshot in ~8 bulk SQL queries (no N+1 lazy loads)."""
+    campaigns = db.execute(select(Campaign).order_by(Campaign.id.asc())).scalars().all()
+    leads = db.execute(select(Lead).order_by(Lead.id.asc())).scalars().all()
+    audits = db.execute(select(WebsiteAudit).order_by(WebsiteAudit.id.asc())).scalars().all()
+    contacts = db.execute(select(Contact).order_by(Contact.id.asc())).scalars().all()
+    sequences = db.execute(select(Sequence).order_by(Sequence.id.asc())).scalars().all()
+    messages = db.execute(select(Message).order_by(Message.id.asc())).scalars().all()
+    suppressions = db.execute(select(SuppressionEntry).order_by(SuppressionEntry.id.asc())).scalars().all()
+    send_logs = db.execute(select(SendLog).order_by(SendLog.id.asc())).scalars().all()
+
+    return {
+        "schema_version": 2,
+        "archived_at": datetime.now(timezone.utc).isoformat(),
+        "campaigns": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "country_code": c.country_code,
+                "city": c.city,
+                "city_preset_key": c.city_preset_key,
+                "timezone": c.timezone,
+                "niche_key": c.niche_key,
+                "sources_json": c.sources_json,
+                "daily_cap": c.daily_cap,
+                "review_mode": c.review_mode,
+                "status": c.status,
+                "last_scan_at": _iso(c.last_scan_at),
+            }
+            for c in campaigns
+        ],
+        "leads": [
+            {
+                "id": l.id,
+                "campaign_id": l.campaign_id,
+                "business_name": l.business_name,
+                "normalized_name": l.normalized_name,
+                "niche_key": l.niche_key,
+                "city": l.city,
+                "country_code": l.country_code,
+                "timezone": l.timezone,
+                "phone": l.phone,
+                "website_url": l.website_url,
+                "root_domain": l.root_domain,
+                "social_url": l.social_url,
+                "source": l.source,
+                "source_ref": l.source_ref,
+                "status": l.status,
+                "need_score": l.need_score,
+                "need_bucket": l.need_bucket,
+                "identity_status": l.identity_status,
+                "qualification_label": l.qualification_label,
+                "metadata_json": l.metadata_json,
+            }
+            for l in leads
+        ],
+        "website_audits": [
+            {
+                "lead_id": a.lead_id,
+                "final_url": a.final_url,
+                "http_status": a.http_status,
+                "reachable": a.reachable,
+                "is_parked_or_dead": a.is_parked_or_dead,
+                "need_score": a.need_score,
+                "website_status": a.website_status,
+                "reasons_json": a.reasons_json,
+            }
+            for a in audits
+        ],
+        "contacts": [
+            {
+                "lead_id": c.lead_id,
+                "email": c.email,
+                "source": c.source,
+                "contact_type": c.contact_type,
+                "mx_valid": c.mx_valid,
+                "verification_status": c.verification_status,
+                "email_status": c.email_status,
+                "is_primary": c.is_primary,
+            }
+            for c in contacts
+        ],
+        "sequences": [
+            {
+                "id": s.id,
+                "lead_id": s.lead_id,
+                "campaign_id": s.campaign_id,
+                "contact_id": s.contact_id,
+                "current_step": s.current_step,
+                "state": s.state,
+                "stop_reason": s.stop_reason,
+            }
+            for s in sequences
+        ],
+        "messages": [
+            {
+                "id": m.id,
+                "sequence_id": m.sequence_id,
+                "lead_id": m.lead_id,
+                "direction": m.direction,
+                "step": m.step,
+                "subject": m.subject,
+                "body": m.body,
+                "status": m.status,
+                "sentiment": m.sentiment,
+                "dry_run": m.dry_run,
+                "sent_at": _iso(m.sent_at),
+                "received_at": _iso(m.received_at),
+            }
+            for m in messages
+        ],
+        "suppression_list": [
+            {
+                "value": s.value,
+                "entry_type": s.entry_type,
+                "reason": s.reason,
+                "notes": s.notes,
+            }
+            for s in suppressions
+        ],
+        "send_logs": [
+            {
+                "log_date": sl.log_date,
+                "event_type": sl.event_type,
+                "campaign_id": sl.campaign_id,
+                "lead_id": sl.lead_id,
+                "message_id": sl.message_id,
+                "detail": sl.detail,
+                "created_at": _iso(sl.created_at),
+            }
+            for sl in send_logs
+        ],
+    }
 
 
 def write_backup_file(payload: dict[str, Any], *, label: str = "pre_reset") -> Path:
@@ -80,7 +205,7 @@ def archive_and_reset_campaigns(
       - Stale website audits & unverified contacts on cleared operational leads
       - Campaigns with zero historical outreach records (archived campaigns with historical outreach are marked status='archived')
     """
-    payload = _export_with_extra_audit_context(db)
+    payload = _export_fast_bulk(db)
 
     backup_path_str: str | None = None
     if write_file:
@@ -147,16 +272,17 @@ def archive_and_reset_campaigns(
             db.delete(camp)
             campaigns_deleted += 1
 
-    # Also cancel any leftover non-sent draft/approved messages on archived historical sequences
+    # Also cancel any leftover non-sent draft/approved messages on archived historical sequences (bulk, no lazy loads)
+    remaining_msgs = db.execute(select(Message)).scalars().all()
+    sent_seq_ids = {m.sequence_id for m in remaining_msgs if m.sequence_id and m.status == "sent"}
     cancelled_pending_msgs = 0
+    for m in remaining_msgs:
+        if m.status in ("draft", "approved", "sending"):
+            m.status = "discarded"
+            cancelled_pending_msgs += 1
     for seq in db.execute(select(Sequence)).scalars().all():
         if seq.state in ("draft", "approved", "active"):
-            has_sent = any(m.status == "sent" for m in seq.messages)
-            for m in seq.messages:
-                if m.status in ("draft", "approved", "sending"):
-                    m.status = "discarded"
-                    cancelled_pending_msgs += 1
-            if not has_sent:
+            if seq.id not in sent_seq_ids:
                 seq.state = "stopped"
                 seq.stop_reason = "archived_during_rebuild"
             else:
