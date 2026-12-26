@@ -2,8 +2,9 @@ name: 24/7 Cloud Autopilot Keep-Alive & SMTP Sender
 
 on:
   schedule:
-    # Runs every 10 minutes 24/7 even when the local PC is completely turned off.
-    - cron: "*/10 * * * *"
+    # Offset from minute 0 to reduce GitHub's scheduled-run queue delays.
+    # Runs every 10 minutes even when the local PC is completely turned off.
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
 
 concurrency:
