@@ -868,6 +868,10 @@ def test_stale_claim_recovery_and_auto_approve_clean_drafts(tmp_path: Path) -> N
 
 
 def test_two_way_cloud_sync_snapshot_merge(tmp_path: Path) -> None:
+    import copy
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select
     from sqlalchemy.orm import Session, sessionmaker
     from app.services.sync_store import export_full_snapshot, import_full_snapshot
 
@@ -966,6 +970,127 @@ def test_two_way_cloud_sync_snapshot_merge(tmp_path: Path) -> None:
         assert r2["leads_added"] == 0
         assert r2["contacts_added"] == 0
         assert r2["messages_synced"] == 0
+        assert r2["messages_updated"] == 0
+
+        stale_seq = ddb.get(Sequence, seq.id)
+        stale_msg = ddb.execute(
+            select(Message).where(
+                Message.sequence_id == seq.id,
+                Message.step == 1,
+                Message.direction == "out",
+            )
+        ).scalar_one()
+        stale_seq.current_step = 2
+        stale_seq.next_send_at = None
+        stale_msg.status = "approved"
+        stale_msg.sent_at = None
+        ddb.add(
+            Message(
+                sequence_id=seq.id,
+                lead_id=lead.id,
+                contact_id=contact.id,
+                direction="out",
+                step=2,
+                subject="Follow-up",
+                body="Stale local follow-up.",
+                status="approved",
+            )
+        )
+        ddb.commit()
+
+        with SrcSession() as sdb:
+            cloud_seq = sdb.get(Sequence, seq.id)
+            cloud_seq.current_step = 3
+            cloud_seq.next_send_at = datetime.now(timezone.utc) + timedelta(days=4)
+            cloud_campaign = sdb.execute(select(Campaign)).scalar_one()
+            cloud_campaign.status = "archived"
+            cloud_campaign.last_scan_at = datetime.now(timezone.utc)
+            cloud_contact = sdb.execute(select(Contact)).scalar_one()
+            cloud_contact.verification_status = "bounced"
+            cloud_contact.email_status = "BOUNCED"
+            cloud_msg = sdb.execute(
+                select(Message).where(
+                    Message.sequence_id == seq.id,
+                    Message.step == 1,
+                    Message.direction == "out",
+                )
+            ).scalar_one()
+            cloud_msg.status = "sent"
+            cloud_msg.sent_at = datetime.now(timezone.utc)
+            sdb.add(
+                Message(
+                    sequence_id=seq.id,
+                    lead_id=lead.id,
+                    contact_id=contact.id,
+                    direction="out",
+                    step=2,
+                    subject="Follow-up",
+                    body="Cloud sent follow-up.",
+                    status="sent",
+                    rfc_message_id="<sent-002@gmail.com>",
+                    sent_at=datetime.now(timezone.utc),
+                )
+            )
+            sdb.add(
+                Message(
+                    sequence_id=seq.id,
+                    lead_id=lead.id,
+                    contact_id=contact.id,
+                    direction="out",
+                    step=3,
+                    subject="Final follow-up",
+                    body="Cloud approved final follow-up.",
+                    status="approved",
+                )
+            )
+            sdb.commit()
+            progressed_snapshot = export_full_snapshot(sdb)
+
+        progress = import_full_snapshot(ddb, progressed_snapshot)
+        assert progress["sequences_synced"] == 1
+        assert progress["messages_updated"] == 2
+        assert progress["messages_synced"] == 1
+        assert progress["campaigns_updated"] == 1
+        assert progress["contacts_updated"] == 1
+
+        synced_seq = ddb.get(Sequence, seq.id)
+        synced_campaign = ddb.execute(select(Campaign)).scalar_one()
+        synced_contact = ddb.execute(select(Contact)).scalar_one()
+        assert synced_seq.current_step == 3
+        assert synced_seq.next_send_at is not None
+        assert synced_campaign.status == "archived"
+        assert synced_campaign.last_scan_at is not None
+        assert synced_contact.verification_status == "bounced"
+        assert synced_contact.email_status == "BOUNCED"
+        synced_messages = {
+            message.step: message
+            for message in ddb.execute(
+                select(Message).where(Message.sequence_id == seq.id)
+            ).scalars()
+        }
+        assert synced_messages[1].status == "sent"
+        assert synced_messages[1].sent_at is not None
+        assert synced_messages[2].status == "sent"
+        assert synced_messages[2].body == "Cloud sent follow-up."
+        assert synced_messages[3].status == "approved"
+
+        stale_snapshot = copy.deepcopy(snap)
+        stale_snapshot["leads"][0]["sequence"]["current_step"] = 2
+        stale_snapshot["leads"][0]["sequence"]["messages"][0]["status"] = "approved"
+        import_full_snapshot(ddb, stale_snapshot)
+        ddb.refresh(synced_seq)
+        ddb.refresh(synced_campaign)
+        ddb.refresh(synced_contact)
+        ddb.refresh(synced_messages[1])
+        assert synced_seq.current_step == 3
+        assert synced_campaign.status == "archived"
+        assert synced_contact.verification_status == "bounced"
+        assert synced_messages[1].status == "sent"
+
+        replay = import_full_snapshot(ddb, progressed_snapshot)
+        assert replay["sequences_synced"] == 0
+        assert replay["messages_synced"] == 0
+        assert replay["messages_updated"] == 0
 
 
 def test_email_open_tracking_pixel_and_telegram_alerts(

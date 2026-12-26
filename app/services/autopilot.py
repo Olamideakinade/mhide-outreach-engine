@@ -491,7 +491,7 @@ async def run_autopilot_cycle(
                 sync_settings=False,
             )
         except Exception as exc:
-            logger.debug("Autopilot pre-cycle cloud pull skipped: %s", exc)
+            logger.warning("Autopilot pre-cycle cloud sync failed: %s", exc)
 
     # 1. Poll mailbox for replies / bounces / unsubscribes first (if credentials configured)
     mailer = GmailSMTPAdapter(settings=cfg)
@@ -738,7 +738,7 @@ async def run_autopilot_cycle(
                 sync_settings=False,
             )
         except Exception as exc:
-            logger.debug("Autopilot post-cycle cloud push skipped: %s", exc)
+            logger.warning("Autopilot post-cycle cloud sync failed: %s", exc)
 
     return result
 
@@ -802,27 +802,7 @@ class AutopilotLoop:
         assert self._stop_event is not None
         SessionFactory = make_session_factory()
 
-        def _boot_pull_sync() -> None:
-            cfg = get_settings()
-            if cfg.is_sqlite and cfg.app_env not in ("production", "test") and cfg.cloud_sync_url.strip():
-                with SessionFactory() as boot_db:
-                    if bool(get_runtime_setting(boot_db, "autopilot_auto_sync", True)):
-                        logger.info("Pulling latest cloud snapshot on startup…")
-                        asyncio.run(
-                            pull_snapshot_from_cloud(
-                                boot_db,
-                                cloud_url=cfg.cloud_sync_url.strip(),
-                                password=cfg.cloud_sync_password.strip(),
-                                sync_settings=False,
-                            )
-                        )
-
-        try:
-            await asyncio.to_thread(_boot_pull_sync)
-        except Exception as exc:
-            logger.debug("Startup cloud pull skipped: %s", exc)
-
-        last_sync_at: datetime | None = None
+        last_sync_at: datetime | None = datetime.now(timezone.utc)
         while not self._stop_event.is_set():
             sleep_seconds = 60.0
 
@@ -893,7 +873,7 @@ class AutopilotLoop:
                                 )
                                 updated_sync = now_utc
                             except Exception as sync_exc:
-                                logger.debug("Background auto-sync skipped: %s", sync_exc)
+                                logger.warning("Background cloud sync failed: %s", sync_exc)
                         return 60.0, updated_sync
                     return 30.0, updated_sync
 

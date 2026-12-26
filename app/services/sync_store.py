@@ -44,6 +44,28 @@ _SEQ_STATE_RANK = {
     "stopped": 5,
 }
 
+_CAMPAIGN_STATUS_RANK = {"active": 1, "archived": 2}
+
+_CONTACT_VERIFICATION_RANK = {
+    "unverified": 0,
+    "catch_all": 1,
+    "valid": 2,
+    "risky": 3,
+    "invalid": 4,
+    "bounced": 5,
+}
+
+_MESSAGE_STATUS_RANK = {
+    "draft": 0,
+    "approved": 1,
+    "sending": 2,
+    "failed": 3,
+    "sent": 4,
+    "received": 4,
+    "discarded": 4,
+    "bounced": 5,
+}
+
 _LEAD_STATUS_RANK = {
     "new": 0,
     "warm": 1,
@@ -77,6 +99,71 @@ def _parse_dt(raw: str | None) -> datetime | None:
         return dt
     except ValueError:
         return None
+
+
+def _merge_synced_message(existing: Message, incoming: dict[str, Any]) -> bool:
+    """Merge message progress without allowing an older snapshot to undo a send."""
+    changed = False
+    incoming_status = str(incoming.get("status") or "draft")
+    current_rank = _MESSAGE_STATUS_RANK.get(existing.status, -1)
+    incoming_rank = _MESSAGE_STATUS_RANK.get(incoming_status, -1)
+    status_advanced = incoming_rank > current_rank
+
+    incoming_updated_at = _parse_dt(incoming.get("updated_at"))
+    existing_updated_at = existing.updated_at
+    if existing_updated_at.tzinfo is None:
+        existing_updated_at = existing_updated_at.replace(tzinfo=timezone.utc)
+    content_is_newer = (
+        incoming_updated_at is not None and incoming_updated_at > existing_updated_at
+    )
+
+    if status_advanced:
+        existing.status = incoming_status
+        existing.dry_run = bool(incoming.get("dry_run", existing.dry_run))
+        existing.error_message = incoming.get("error_message")
+        changed = True
+
+    if status_advanced or content_is_newer:
+        for field in ("subject", "body"):
+            value = str(incoming.get(field) or "")
+            if value != getattr(existing, field):
+                setattr(existing, field, value)
+                changed = True
+        if incoming_updated_at is not None and content_is_newer:
+            existing.updated_at = incoming_updated_at
+            changed = True
+
+    for field in ("rfc_message_id", "in_reply_to", "thread_ref"):
+        value = incoming.get(field)
+        if value and value != getattr(existing, field):
+            setattr(existing, field, value)
+            changed = True
+
+    for field in ("scheduled_for", "sent_at", "received_at"):
+        value = _parse_dt(incoming.get(field))
+        current = getattr(existing, field)
+        if current is not None and current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        if value is not None and (current is None or value > current):
+            setattr(existing, field, value)
+            changed = True
+
+    sentiment = incoming.get("sentiment")
+    if sentiment and sentiment != existing.sentiment:
+        existing.sentiment = str(sentiment)
+        changed = True
+
+    if (
+        existing.status == "failed"
+        and incoming_status == "failed"
+        and incoming.get("error_message")
+    ):
+        error_message = str(incoming["error_message"])
+        if existing.error_message != error_message:
+            existing.error_message = error_message
+            changed = True
+
+    return changed
 
 
 def export_full_snapshot(db: Session) -> dict[str, Any]:
@@ -157,6 +244,10 @@ def export_full_snapshot(db: Session) -> dict[str, Any]:
                     "mx_valid": ct.mx_valid,
                     "mx_hosts_json": ct.mx_hosts_json or [],
                     "verification_status": ct.verification_status,
+                    "email_status": ct.email_status,
+                    "source_url": ct.source_url,
+                    "ownership_confidence": ct.ownership_confidence,
+                    "evidence_note": ct.evidence_note,
                     "verified_at": _iso(ct.verified_at),
                     "is_primary": ct.is_primary,
                 }
@@ -190,6 +281,7 @@ def export_full_snapshot(db: Session) -> dict[str, Any]:
                         "scheduled_for": _iso(m.scheduled_for),
                         "sent_at": _iso(m.sent_at),
                         "received_at": _iso(m.received_at),
+                        "updated_at": _iso(m.updated_at),
                     }
                     for m in seq_msgs
                 ],
@@ -262,11 +354,14 @@ def import_full_snapshot(
 
     stats = {
         "campaigns_added": 0,
+        "campaigns_updated": 0,
         "leads_added": 0,
         "leads_updated": 0,
         "contacts_added": 0,
+        "contacts_updated": 0,
         "sequences_synced": 0,
         "messages_synced": 0,
+        "messages_updated": 0,
         "suppression_added": 0,
     }
 
@@ -309,6 +404,26 @@ def import_full_snapshot(
             db.flush()
             camp_lookup[key] = camp
             stats["campaigns_added"] += 1
+        else:
+            changed = False
+            incoming_status = str(c_data.get("status") or camp.status)
+            if (
+                _CAMPAIGN_STATUS_RANK.get(incoming_status, 0)
+                > _CAMPAIGN_STATUS_RANK.get(camp.status, 0)
+            ):
+                camp.status = incoming_status
+                changed = True
+            incoming_scan_at = _parse_dt(c_data.get("last_scan_at"))
+            current_scan_at = camp.last_scan_at
+            if current_scan_at is not None and current_scan_at.tzinfo is None:
+                current_scan_at = current_scan_at.replace(tzinfo=timezone.utc)
+            if incoming_scan_at is not None and (
+                current_scan_at is None or incoming_scan_at > current_scan_at
+            ):
+                camp.last_scan_at = incoming_scan_at
+                changed = True
+            if changed:
+                stats["campaigns_updated"] += 1
         idx_to_campaign[idx] = camp
 
     # 2. Merge leads + audits + contacts + sequences + messages
@@ -316,12 +431,12 @@ def import_full_snapshot(
         (l.source, l.source_ref): l
         for l in db.execute(select(Lead)).scalars().all()
     }
-    existing_rfc_ids: set[str] = {
-        r
-        for r in db.execute(
-            select(Message.rfc_message_id).where(Message.rfc_message_id.is_not(None))
+    existing_rfc_messages = {
+        message.rfc_message_id: message
+        for message in db.execute(
+            select(Message).where(Message.rfc_message_id.is_not(None))
         ).scalars().all()
-        if r
+        if message.rfc_message_id
     }
 
     for l_data in snapshot.get("leads") or []:
@@ -444,6 +559,10 @@ def import_full_snapshot(
                     mx_valid=ct_data.get("mx_valid"),
                     mx_hosts_json=ct_data.get("mx_hosts_json") or [],
                     verification_status=str(ct_data.get("verification_status") or "unverified"),
+                    email_status=ct_data.get("email_status"),
+                    source_url=ct_data.get("source_url"),
+                    ownership_confidence=ct_data.get("ownership_confidence"),
+                    evidence_note=ct_data.get("evidence_note"),
                     verified_at=_parse_dt(ct_data.get("verified_at")),
                     is_primary=bool(ct_data.get("is_primary", False)),
                 )
@@ -451,6 +570,48 @@ def import_full_snapshot(
                 db.flush()
                 existing_contacts[em] = ct
                 stats["contacts_added"] += 1
+            else:
+                incoming_status = str(
+                    ct_data.get("verification_status") or "unverified"
+                ).lower()
+                current_status = (ct.verification_status or "unverified").lower()
+                incoming_rank = _CONTACT_VERIFICATION_RANK.get(incoming_status, -1)
+                current_rank = _CONTACT_VERIFICATION_RANK.get(current_status, -1)
+                status_advanced = incoming_rank > current_rank
+                incoming_verified_at = _parse_dt(ct_data.get("verified_at"))
+                current_verified_at = ct.verified_at
+                if current_verified_at is not None and current_verified_at.tzinfo is None:
+                    current_verified_at = current_verified_at.replace(tzinfo=timezone.utc)
+                verification_is_newer = incoming_verified_at is not None and (
+                    current_verified_at is None
+                    or incoming_verified_at > current_verified_at
+                )
+                changed = False
+                if status_advanced:
+                    ct.verification_status = incoming_status
+                    changed = True
+                if status_advanced or (
+                    verification_is_newer and incoming_rank >= current_rank
+                ):
+                    for field in (
+                        "syntax_valid",
+                        "is_disposable",
+                        "mx_valid",
+                        "mx_hosts_json",
+                        "email_status",
+                        "source_url",
+                        "ownership_confidence",
+                        "evidence_note",
+                        "is_primary",
+                    ):
+                        if field in ct_data and getattr(ct, field) != ct_data[field]:
+                            setattr(ct, field, ct_data[field])
+                            changed = True
+                    if verification_is_newer:
+                        ct.verified_at = incoming_verified_at
+                        changed = True
+                if changed:
+                    stats["contacts_updated"] += 1
 
         # Sequence + Messages
         s_data = l_data.get("sequence")
@@ -465,7 +626,6 @@ def import_full_snapshot(
                     select(Sequence).where(Sequence.lead_id == lead.id)
                 ).scalar_one_or_none()
                 inc_state = str(s_data.get("state") or "draft")
-                should_sync_msgs = False
 
                 if seq is None:
                     seq = Sequence(
@@ -481,60 +641,89 @@ def import_full_snapshot(
                     db.add(seq)
                     db.flush()
                     stats["sequences_synced"] += 1
-                    should_sync_msgs = True
-                elif _SEQ_STATE_RANK.get(inc_state, 0) > _SEQ_STATE_RANK.get(seq.state, 0):
-                    seq.state = inc_state
-                    seq.current_step = max(seq.current_step, int(s_data.get("current_step") or 1))
-                    seq.next_send_at = _parse_dt(s_data.get("next_send_at"))
-                    seq.stop_reason = s_data.get("stop_reason")
-                    stats["sequences_synced"] += 1
-                    should_sync_msgs = True
+                else:
+                    incoming_step = int(s_data.get("current_step") or 1)
+                    state_advanced = (
+                        _SEQ_STATE_RANK.get(inc_state, 0)
+                        > _SEQ_STATE_RANK.get(seq.state, 0)
+                    )
+                    step_advanced = incoming_step > seq.current_step
+                    if state_advanced or step_advanced:
+                        if state_advanced:
+                            seq.state = inc_state
+                            seq.stop_reason = s_data.get("stop_reason")
+                        seq.current_step = max(seq.current_step, incoming_step)
+                        seq.next_send_at = _parse_dt(s_data.get("next_send_at"))
+                        stats["sequences_synced"] += 1
 
-                if should_sync_msgs:
-                    existing_step_keys = {
-                        (m.direction, m.step, m.subject)
-                        for m in db.execute(
-                            select(Message).where(Message.sequence_id == seq.id)
-                        ).scalars().all()
-                    }
-                    for m_data in s_data.get("messages") or []:
-                        rfc_id = m_data.get("rfc_message_id")
-                        if rfc_id and rfc_id in existing_rfc_ids:
-                            continue
-                        step_key = (
-                            str(m_data.get("direction") or "out"),
-                            int(m_data.get("step") or 1),
-                            str(m_data.get("subject") or ""),
-                        )
-                        if step_key in existing_step_keys:
-                            continue
-                        m_contact_em = str(m_data.get("contact_email") or "").strip().lower()
-                        m_ct = existing_contacts.get(m_contact_em) or target_contact
-                        db.add(
-                            Message(
-                                sequence_id=seq.id,
-                                lead_id=lead.id,
-                                contact_id=m_ct.id if m_ct else None,
-                                direction=step_key[0],
-                                step=step_key[1],
-                                subject=step_key[2],
-                                body=str(m_data.get("body") or ""),
-                                rfc_message_id=rfc_id,
-                                in_reply_to=m_data.get("in_reply_to"),
-                                thread_ref=m_data.get("thread_ref"),
-                                status=str(m_data.get("status") or "draft"),
-                                sentiment=m_data.get("sentiment"),
-                                error_message=m_data.get("error_message"),
-                                dry_run=bool(m_data.get("dry_run", False)),
-                                scheduled_for=_parse_dt(m_data.get("scheduled_for")),
-                                sent_at=_parse_dt(m_data.get("sent_at")),
-                                received_at=_parse_dt(m_data.get("received_at")),
-                            )
-                        )
-                        if rfc_id:
-                            existing_rfc_ids.add(rfc_id)
-                        existing_step_keys.add(step_key)
-                        stats["messages_synced"] += 1
+                sequence_messages = (
+                    db.execute(select(Message).where(Message.sequence_id == seq.id))
+                    .scalars()
+                    .all()
+                )
+                existing_message_keys = {
+                    (m.direction, m.step, m.subject): m for m in sequence_messages
+                }
+                existing_step_messages: dict[tuple[str, int], list[Message]] = {}
+                for message in sequence_messages:
+                    existing_step_messages.setdefault(
+                        (message.direction, message.step), []
+                    ).append(message)
+
+                for m_data in s_data.get("messages") or []:
+                    direction = str(m_data.get("direction") or "out")
+                    step = int(m_data.get("step") or 1)
+                    subject = str(m_data.get("subject") or "")
+                    step_key = (direction, step, subject)
+                    rfc_id = m_data.get("rfc_message_id")
+
+                    existing_message = (
+                        existing_rfc_messages.get(str(rfc_id)) if rfc_id else None
+                    )
+                    if existing_message is None:
+                        existing_message = existing_message_keys.get(step_key)
+                    if existing_message is None:
+                        same_step = existing_step_messages.get((direction, step), [])
+                        if len(same_step) == 1:
+                            existing_message = same_step[0]
+
+                    if existing_message is not None:
+                        if _merge_synced_message(existing_message, m_data):
+                            stats["messages_updated"] += 1
+                        continue
+
+                    m_contact_em = str(m_data.get("contact_email") or "").strip().lower()
+                    m_ct = existing_contacts.get(m_contact_em) or target_contact
+                    message = Message(
+                        sequence_id=seq.id,
+                        lead_id=lead.id,
+                        contact_id=m_ct.id if m_ct else None,
+                        direction=direction,
+                        step=step,
+                        subject=subject,
+                        body=str(m_data.get("body") or ""),
+                        rfc_message_id=rfc_id,
+                        in_reply_to=m_data.get("in_reply_to"),
+                        thread_ref=m_data.get("thread_ref"),
+                        status=str(m_data.get("status") or "draft"),
+                        sentiment=m_data.get("sentiment"),
+                        error_message=m_data.get("error_message"),
+                        dry_run=bool(m_data.get("dry_run", False)),
+                        scheduled_for=_parse_dt(m_data.get("scheduled_for")),
+                        sent_at=_parse_dt(m_data.get("sent_at")),
+                        received_at=_parse_dt(m_data.get("received_at")),
+                        updated_at=(
+                            _parse_dt(m_data.get("updated_at"))
+                            or datetime.now(timezone.utc)
+                        ),
+                    )
+                    db.add(message)
+                    sequence_messages.append(message)
+                    existing_message_keys[step_key] = message
+                    existing_step_messages.setdefault((direction, step), []).append(message)
+                    if rfc_id:
+                        existing_rfc_messages[str(rfc_id)] = message
+                    stats["messages_synced"] += 1
 
     # 3. Suppression list
     existing_sup = {

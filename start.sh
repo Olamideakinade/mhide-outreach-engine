@@ -4,11 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p data
 
+# Keep a durable local mirror; cloud snapshots sync into this SQLite database.
+export DATABASE_URL="${DATABASE_URL:-sqlite:///./data/outreach.db}"
+
 PORT="${PORT:-8000}"
 URL="http://127.0.0.1:${PORT}"
 LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
 
-if curl -sf "${URL}/health" >/dev/null 2>&1; then
+if curl -sf "${URL}/healthz" >/dev/null 2>&1; then
   echo "Mhide Outreach is already running:"
   echo "  Mac:   ${URL}"
   if [ -n "${LAN_IP}" ]; then
@@ -28,8 +31,8 @@ nohup .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port "${PORT}" > data/serv
 PID=$!
 echo "${PID}" > data/server.pid
 
-for _ in $(seq 1 30); do
-  if curl -sf "${URL}/health" >/dev/null 2>&1; then
+for _ in $(seq 1 120); do
+  if curl -sf "${URL}/healthz" >/dev/null 2>&1; then
     echo "Started cleanly (PID ${PID})."
     echo "  Mac:   ${URL}"
     if [ -n "${LAN_IP}" ]; then
@@ -38,8 +41,15 @@ for _ in $(seq 1 30); do
     open "${URL}" 2>/dev/null || true
     exit 0
   fi
+  if ! kill -0 "${PID}" 2>/dev/null; then
+    echo "Error: server exited before becoming ready. Recent log:" >&2
+    tail -n 40 data/server.log >&2
+    rm -f data/server.pid
+    exit 1
+  fi
   sleep 0.5
 done
 
-echo "Server started (PID ${PID}), check data/server.log if the page doesn't load."
-open "${URL}" 2>/dev/null || true
+echo "Error: server did not become ready within 60 seconds. Recent log:" >&2
+tail -n 40 data/server.log >&2
+exit 1

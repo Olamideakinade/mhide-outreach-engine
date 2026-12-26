@@ -47,6 +47,20 @@ API docs are also available at `http://127.0.0.1:8000/docs`.
 4. In **Settings & Safety**, click **Test SMTP & IMAP**, then **Send Test Email to Self**.
 5. Start safely at **10–15 emails/day** (default cap is `15/day`, clamped at `30/day` for `@gmail.com`). When you land Client #1, switch to a custom domain simply by updating `SENDER_EMAIL`, `SMTP_HOST`, `IMAP_HOST`, and `SMTP_PASSWORD` in `.env`.
 
+## Cloud Operation and PC Sync
+
+The Render PostgreSQL database is the source of truth while the PC is offline. The desktop app uses `data/outreach.db`, pulls the latest cloud snapshot before reporting ready, then pulls and pushes changes approximately once per minute while running. `start.sh` selects this local SQLite mirror by default; an explicitly exported `DATABASE_URL` still takes precedence.
+
+The cloud Autopilot is separate from the desktop copy. Keep the PC Autopilot disabled while cloud sending is enabled to avoid two schedulers sending from separate database copies. The GitHub Actions workflow wakes Render every 10 minutes and runs the Gmail SMTP/IMAP tick, which is required because Render Free blocks outbound SMTP. GitHub scheduled workflows are best-effort and are not a strict uptime guarantee.
+
+For cloud email sending, configure these repository Actions secrets directly in GitHub (never commit them or paste them into chat):
+
+- `DASHBOARD_PASSWORD` — the Render dashboard password, used to trigger cloud Autopilot.
+- `DATABASE_URL` — the same shared PostgreSQL URL used by Render.
+- `SMTP_PASSWORD` — the Gmail App Password used by the GitHub SMTP runner.
+
+The workflow reports warnings when the email-runner secrets are missing. A successful Render health ping alone does not mean email sending is enabled.
+
 ## Run Tests
 
 ```bash

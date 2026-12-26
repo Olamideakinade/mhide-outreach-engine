@@ -24,50 +24,72 @@ jobs:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           set -euo pipefail
-          echo "Pinging ${CLOUD_URL}/healthz to keep Render awake 24/7..."
+          awake=0
+          echo "Pinging ${CLOUD_URL}/healthz to wake Render..."
           for attempt in 1 2 3; do
             if curl -fsS --max-time 30 "${CLOUD_URL}/healthz"; then
               echo ""
               echo "Render is awake (attempt ${attempt})."
+              awake=1
               break
             fi
             echo "Render waking from cold start (attempt ${attempt}); waiting 10s..."
             sleep 10
           done
 
+          if [ "${awake}" -ne 1 ]; then
+            echo "::error::Render did not become healthy after three attempts."
+            exit 1
+          fi
+
           if [ -n "${DASHBOARD_PASSWORD}" ]; then
             echo "Triggering autonomous Render Autopilot cycle (discovery, audit, drafts, Telegram)..."
             curl -fsS --max-time 180 -X POST \
               -H "X-Dashboard-Password: ${DASHBOARD_PASSWORD}" \
-              "${CLOUD_URL}/outreach/autopilot/run-now" || true
+              "${CLOUD_URL}/outreach/autopilot/run-now"
             echo ""
+          else
+            echo "::warning::DASHBOARD_PASSWORD is not configured; only the Render wake-up ran."
           fi
 
       - name: Check out repository for cloud SMTP tick
-        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
         uses: actions/checkout@v4
 
       - name: Set up Python 3.12
-        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install dependencies
-        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
         run: pip install --no-cache-dir -r requirements.txt
 
       - name: Run 24/7 Gmail SMTP Send & IMAP Reply Tick (bypasses Render SMTP firewall)
-        if: ${{ secrets.DATABASE_URL != '' && secrets.SMTP_PASSWORD != '' }}
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
         env:
           APP_ENV: production
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SENDER_EMAIL: ${{ secrets.SENDER_EMAIL || 'mhide.dev@gmail.com' }}
-          SENDER_NAME: ${{ secrets.SENDER_NAME || 'Mhide' }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+          SENDER_EMAIL: ${{ env.SENDER_EMAIL }}
+          SENDER_NAME: ${{ env.SENDER_NAME }}
+          SMTP_PASSWORD: ${{ env.SMTP_PASSWORD }}
           DRY_RUN: "false"
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ env.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ env.TELEGRAM_CHAT_ID }}
+          DASHBOARD_PASSWORD: ${{ env.DASHBOARD_PASSWORD }}
         run: python -m scripts.run_cloud_send_tick
+
+      - name: Report skipped cloud sender
+        if: ${{ env.DATABASE_URL == '' || env.SMTP_PASSWORD == '' }}
+        run: echo "::warning::DATABASE_URL and SMTP_PASSWORD must both be configured for cloud email sending."
+    env:
+      CLOUD_URL: https://mhide-outreach-engine.onrender.com
+      DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      SENDER_EMAIL: ${{ secrets.SENDER_EMAIL || 'mhide.dev@gmail.com' }}
+      SENDER_NAME: ${{ secrets.SENDER_NAME || 'Mhide' }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

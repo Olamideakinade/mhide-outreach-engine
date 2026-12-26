@@ -6,6 +6,7 @@ import asyncio
 import csv
 import hmac
 import io
+import logging
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -121,6 +122,9 @@ from app.services.scheduler import (
     run_scheduler_tick,
     set_runtime_setting,
 )
+from app.services.sync_store import pull_snapshot_from_cloud
+
+logger = logging.getLogger(__name__)
 
 
 class CampaignCreateRequest(BaseModel):
@@ -709,6 +713,32 @@ async def lifespan(_app: FastAPI):
     cfg = get_settings()
     start_loop = cfg.app_env != "test"
     if start_loop:
+        if (
+            cfg.is_sqlite
+            and cfg.app_env not in ("production", "test")
+            and cfg.cloud_sync_url.strip()
+        ):
+            session_factory = make_session_factory()
+            with session_factory() as sync_db:
+                if bool(get_runtime_setting(sync_db, "autopilot_auto_sync", True)):
+                    try:
+                        sync_result = await pull_snapshot_from_cloud(
+                            sync_db,
+                            cloud_url=cfg.cloud_sync_url.strip(),
+                            password=cfg.cloud_sync_password.strip(),
+                            sync_settings=False,
+                            timeout_seconds=45.0,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Startup cloud sync failed; retaining the local snapshot."
+                        )
+                    else:
+                        logger.info(
+                            "Startup cloud sync completed: campaigns=%s leads=%s",
+                            sync_result["pulled_campaigns"],
+                            sync_result["pulled_leads"],
+                        )
         autopilot_loop.start()
     try:
         yield
