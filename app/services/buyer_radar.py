@@ -148,6 +148,25 @@ def update_radar_opportunity_status(db: Session, opp_id: str, status: str) -> bo
     return updated
 
 
+def _search_via_ddgs_sync(query: str, max_results: int = 8) -> list[dict[str, Any]]:
+    """Zero-cost fallback search using deedy5/ddgs (no API key or credit card needed)."""
+    try:
+        from ddgs import DDGS
+
+        raw = DDGS().text(query, max_results=max_results) or []
+        out: list[dict[str, Any]] = []
+        for r in raw:
+            href = str(r.get("href") or r.get("url") or "").strip()
+            title = str(r.get("title") or "").strip()
+            desc = str(r.get("body") or r.get("description") or "").strip()
+            if href and title:
+                out.append({"url": href, "title": title, "description": desc})
+        return out
+    except Exception as exc:
+        logger.debug("DDGS fallback failed: %s", exc)
+        return []
+
+
 async def run_buyer_radar_scan(
     db: Session,
     *,
@@ -155,11 +174,12 @@ async def run_buyer_radar_scan(
     notify_telegram: bool = True,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
-    """Scan Brave Search for fresh posts from buyers actively hiring a web developer."""
+    """Scan Brave Search (with automatic free DDGS fallback) for live web & mobile app buyers."""
+    import asyncio
+
     cfg = settings or get_settings()
     api_key = (cfg.search_api_key or "").strip()
-    if not api_key or cfg.search_api_provider != "brave":
-        return {"scanned": 0, "new_found": 0, "total_stored": len(list_radar_opportunities(db)), "note": "Brave key not configured"}
+    use_brave = bool(api_key and cfg.search_api_provider == "brave")
 
     existing = get_runtime_setting(db, RADAR_SETTING_KEY, [])
     if not isinstance(existing, list):
@@ -173,28 +193,37 @@ async def run_buyer_radar_scan(
     now_iso = datetime.now(timezone.utc).isoformat()
     new_items: list[dict[str, Any]] = []
     scanned = 0
+    brave_blocked = False
 
     async with httpx.AsyncClient(timeout=12.0, transport=transport) as client:
         for source_label, query in _RADAR_QUERIES:
             combined_results: list[dict[str, Any]] = []
-            # Scan past 24 hours ("pd") first for first-to-reply speed; supplement with past week ("pw") if sparse
-            for freshness in ("pd", "pw"):
-                try:
-                    resp = await client.get(
-                        "https://api.search.brave.com/res/v1/web/search",
-                        headers=headers,
-                        params={"q": query, "count": 8, "freshness": freshness},
-                    )
-                    if resp.status_code != 200:
+            if use_brave and not brave_blocked:
+                # Scan past 24 hours ("pd") first for first-to-reply speed; supplement with past week ("pw") if sparse
+                for freshness in ("pd", "pw"):
+                    try:
+                        resp = await client.get(
+                            "https://api.search.brave.com/res/v1/web/search",
+                            headers=headers,
+                            params={"q": query, "count": 8, "freshness": freshness},
+                        )
+                        if resp.status_code in (401, 402, 403, 429):
+                            brave_blocked = True
+                            break
+                        if resp.status_code != 200:
+                            continue
+                        data = resp.json()
+                        batch = ((data.get("web") or {}).get("results")) or []
+                        combined_results.extend(batch)
+                        if freshness == "pd" and len(batch) >= 3:
+                            break
+                    except Exception as exc:
+                        logger.debug("Buyer radar query failed (%s / %s): %s", source_label, freshness, exc)
                         continue
-                    data = resp.json()
-                    batch = ((data.get("web") or {}).get("results")) or []
-                    combined_results.extend(batch)
-                    if freshness == "pd" and len(batch) >= 3:
-                        break
-                except Exception as exc:
-                    logger.debug("Buyer radar query failed (%s / %s): %s", source_label, freshness, exc)
-                    continue
+
+            # Free zero-cost fallback via DDGS whenever Brave has no credits/key (skipped in mock transport tests)
+            if not combined_results and transport is None and cfg.app_env != "test":
+                combined_results = await asyncio.to_thread(_search_via_ddgs_sync, query, 8)
 
             for item in combined_results:
                 scanned += 1
