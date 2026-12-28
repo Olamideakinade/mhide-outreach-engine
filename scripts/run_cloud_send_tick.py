@@ -64,6 +64,81 @@ def main() -> int:
         # 2. Recover messages that failed ONLY due to Render's outbound SMTP block (Errno 101)
         result["recovered_transient"] = _recover_transient_failed_sends(db)
 
+        # 2b. Flush any standalone direct emails queued from Prospectra iOS Quick Send!
+        direct_sent = 0
+        direct_failed = 0
+        try:
+            from sqlalchemy import select
+            from app.adapters.base import OutgoingEmail
+            from app.models import Contact, Lead, Message, SendLog
+
+            dry_run_direct = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+            queued_direct = (
+                db.execute(
+                    select(Message)
+                    .where(
+                        Message.sequence_id.is_(None),
+                        Message.direction == "out",
+                        Message.status == "approved",
+                    )
+                    .order_by(Message.id.asc())
+                    .limit(10)
+                )
+                .scalars()
+                .all()
+            )
+            for qmsg in queued_direct:
+                contact = db.get(Contact, qmsg.contact_id) if qmsg.contact_id else None
+                to_addr = (contact.email if contact else "") or ""
+                if not to_addr and qmsg.error_message and qmsg.error_message.startswith("to:"):
+                    to_addr = qmsg.error_message[3:].strip()
+                if not to_addr or "@" not in to_addr:
+                    qmsg.status = "failed"
+                    qmsg.error_message = "Missing recipient email"
+                    direct_failed += 1
+                    continue
+                res = mailer.send(
+                    OutgoingEmail(
+                        to_email=to_addr,
+                        subject=qmsg.subject,
+                        body=qmsg.body,
+                        from_email=cfg.sender_email,
+                        from_name=cfg.sender_name,
+                    ),
+                    dry_run=dry_run_direct,
+                    socket_timeout=15.0,
+                )
+                if res.success:
+                    qmsg.status = "sent"
+                    qmsg.dry_run = bool(res.dry_run)
+                    qmsg.rfc_message_id = res.rfc_message_id
+                    qmsg.error_message = None
+                    qmsg.sent_at = now
+                    lead = db.get(Lead, qmsg.lead_id) if qmsg.lead_id else None
+                    if lead is not None and lead.status not in ("replied", "won"):
+                        lead.status = "sent"
+                    db.add(
+                        SendLog(
+                            campaign_id=lead.campaign_id if lead else None,
+                            lead_id=qmsg.lead_id,
+                            message_id=qmsg.id,
+                            log_date=now.strftime("%Y-%m-%d"),
+                            event_type="quick_email_sent",
+                            detail=f"Cloud-dispatched Prospectra email to {to_addr}",
+                        )
+                    )
+                    direct_sent += 1
+                else:
+                    qmsg.status = "failed"
+                    qmsg.error_message = res.error
+                    direct_failed += 1
+            if queued_direct:
+                db.commit()
+        except Exception as exc:
+            logger.warning("Direct quick-send flush failed: %s", exc)
+        result["direct_sent"] = direct_sent
+        result["direct_failed"] = direct_failed
+
         # 3. Respect dashboard global_pause / dry_run / daily_cap / local send windows
         dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
         tick = run_scheduler_tick(

@@ -521,8 +521,8 @@ struct OverviewView: View {
                     .foregroundStyle(Color.black)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11.5)
-                    .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
-                    .shadow(color: ProspectraPalette.modernGreen.opacity(0.28), radius: 10, x: 0, y: 4)
+                    .background(Capsule().fill(Color.white))
+                    .shadow(color: Color.white.opacity(0.18), radius: 10, x: 0, y: 4)
                     .metallicShimmer()
                 }
                 .buttonStyle(TactileButtonStyle())
@@ -595,8 +595,8 @@ struct OverviewView: View {
                     .foregroundStyle(Color.black)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11.5)
-                    .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
-                    .shadow(color: ProspectraPalette.modernGreen.opacity(0.28), radius: 10, x: 0, y: 4)
+                    .background(Capsule().fill(Color.white))
+                    .shadow(color: Color.white.opacity(0.18), radius: 10, x: 0, y: 4)
                     .metallicShimmer()
                 }
                 .buttonStyle(TactileButtonStyle())

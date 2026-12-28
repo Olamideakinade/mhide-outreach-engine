@@ -447,15 +447,18 @@ struct InstantHuntResponse: Codable {
 
 struct QuickSendEmailResponse: Codable {
     let ok: Bool
+    let queued: Bool?
     let sentTo: String
     let dryRun: Bool?
     let sentAt: String?
+    let statusNote: String?
 
     enum CodingKeys: String, CodingKey {
-        case ok
+        case ok, queued
         case sentTo = "sent_to"
         case dryRun = "dry_run"
         case sentAt = "sent_at"
+        case statusNote = "status_note"
     }
 }
 

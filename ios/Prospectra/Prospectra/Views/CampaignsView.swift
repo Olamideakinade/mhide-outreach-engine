@@ -182,7 +182,7 @@ struct CampaignsView: View {
                 .foregroundStyle(Color.black)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8.5)
-                .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                .background(Capsule().fill(Color.white))
                 .metallicShimmer()
             }
             .buttonStyle(TactileButtonStyle())

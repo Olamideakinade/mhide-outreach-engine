@@ -4166,7 +4166,12 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Email body cannot be empty.")
 
         is_dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+        now_utc = datetime.now(timezone.utc)
+
+        # Avoid hanging for 40s on Render Free Tier (which blocks outbound SMTP 465/587):
+        # In production, queue directly for our 24/7 cloud sender unless SMTP responds fast (<=5s).
         adapter = GmailSMTPAdapter(settings=cfg)
+        fast_timeout = 5.0 if cfg.app_env == "production" else 10.0
         result = adapter.send(
             OutgoingEmail(
                 to_email=to_email,
@@ -4176,14 +4181,41 @@ def create_app() -> FastAPI:
                 from_name=cfg.sender_name,
             ),
             dry_run=is_dry_run,
+            socket_timeout=fast_timeout,
         )
-        if not result.success:
-            raise HTTPException(
-                status_code=502,
-                detail=result.error or "Email send failed.",
-            )
 
-        now_utc = datetime.now(timezone.utc)
+        # Save contact if user manually typed an email not yet attached to this lead
+        if lead is not None and contact is None:
+            local_p, dom_p = to_email.split("@", 1)
+            contact = Contact(
+                lead_id=lead.id,
+                email=to_email,
+                local_part=local_p[:120],
+                domain=dom_p[:255],
+                source="manual",
+                is_primary=True,
+                syntax_valid=True,
+                verification_status="unverified",
+            )
+            db.add(contact)
+            db.flush()
+
+        # If direct SMTP was blocked/timed out by cloud firewall, queue cleanly instead of hanging/failing!
+        queued_for_cloud = False
+        if not result.success:
+            err_low = (result.error or "").lower()
+            is_network_block = any(
+                m in err_low
+                for m in ("timed out", "timeout", "network is unreachable", "connection refused", "errno 101", "errno 110", "oserror")
+            )
+            if is_network_block and not is_dry_run:
+                queued_for_cloud = True
+            else:
+                raise HTTPException(
+                    status_code=502,
+                    detail=result.error or "Email send failed.",
+                )
+
         if lead is not None:
             db.add(
                 Message(
@@ -4194,40 +4226,52 @@ def create_app() -> FastAPI:
                     step=1,
                     subject=subj,
                     body=body_text,
-                    status="sent",
-                    dry_run=bool(result.dry_run),
-                    rfc_message_id=result.rfc_message_id,
-                    sent_at=now_utc,
+                    status="approved" if queued_for_cloud else "sent",
+                    dry_run=bool(result.dry_run) if not queued_for_cloud else False,
+                    rfc_message_id=None if queued_for_cloud else result.rfc_message_id,
+                    error_message=f"to:{to_email}" if queued_for_cloud else None,
+                    sent_at=None if queued_for_cloud else now_utc,
                 )
             )
-            if lead.status not in ("replied", "won"):
+            if not queued_for_cloud and lead.status not in ("replied", "won"):
                 lead.status = "sent"
             db.add(
                 SendLog(
                     campaign_id=lead.campaign_id,
                     lead_id=lead.id,
                     log_date=now_utc.strftime("%Y-%m-%d"),
-                    event_type="quick_email_sent",
-                    detail=f"Sent directly from Prospectra to {to_email} ({subj[:60]})",
+                    event_type="quick_email_queued" if queued_for_cloud else "quick_email_sent",
+                    detail=(
+                        f"Queued for 24/7 cloud mailer → {to_email} ({subj[:50]})"
+                        if queued_for_cloud
+                        else f"Sent directly from Prospectra to {to_email} ({subj[:60]})"
+                    ),
                 )
             )
         else:
-            # Record in activity log even for standalone Radar direct emails
-            first_lead = db.execute(select(Lead.id).limit(1)).scalar()
-            if first_lead is not None:
-                db.add(
-                    SendLog(
-                        log_date=now_utc.strftime("%Y-%m-%d"),
-                        event_type="quick_email_sent",
-                        detail=f"Direct Radar email sent to {to_email} ({subj[:60]})",
-                    )
+            db.add(
+                SendLog(
+                    log_date=now_utc.strftime("%Y-%m-%d"),
+                    event_type="quick_email_queued" if queued_for_cloud else "quick_email_sent",
+                    detail=(
+                        f"Queued direct Radar email → {to_email} ({subj[:50]})"
+                        if queued_for_cloud
+                        else f"Direct Radar email sent to {to_email} ({subj[:60]})"
+                    ),
                 )
+            )
         db.commit()
         return {
             "ok": True,
+            "queued": queued_for_cloud,
             "sent_to": to_email,
-            "dry_run": bool(result.dry_run),
+            "dry_run": bool(result.dry_run) if not queued_for_cloud else False,
             "sent_at": now_utc.isoformat(),
+            "status_note": (
+                "Queued — cloud mailer will deliver via Gmail within ~10 min!"
+                if queued_for_cloud
+                else f"Sent live to {to_email}!"
+            ),
         }
 
     @app.post("/radar/{opp_id}/status", tags=["growth"])

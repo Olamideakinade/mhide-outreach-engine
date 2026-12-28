@@ -214,86 +214,83 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
 
         if is_social:
             if style == 0:
-                # Structure: Transparent role -> concrete gap -> low-friction written offer
-                subject_1 = f"{brand} — standalone website"
+                # Pattern-interrupt: direct curiosity observation -> 1-tap reply
+                subject_1 = f"{brand} — own site vs social?"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"I build websites for local businesses. Your listing for {brand} in {city} currently links out to social media rather than a site of your own.\n\n"
-                    f"A simple site could give clients one place to {customer_action}. Would a brief written homepage outline for {brand} be useful?\n\n"
+                    f"Looked up {brand} in {city} and the link goes straight to social rather than your own page.\n\n"
+                    f"I build clean, fast sites and mobile apps so new clients can {customer_action} in seconds — want me to reply with a 3-bullet homepage sketch idea?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 1:
-                # Structure: Ultra-short direct note
-                subject_1 = f"Website for {brand}"
+                subject_1 = f"Quick idea for {brand}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"{brand}'s online link goes straight to social right now. I'm a web developer and build clean, dedicated sites for businesses like yours. A site gives potential clients in {city} one clear place to {customer_action}.\n\n"
-                    f"Would a short written homepage outline for {brand} be helpful?\n\n"
+                    f"Quick thought: {brand}'s online link lands on social media, where people scrolling past often miss how to {customer_action}.\n\n"
+                    f"I'm Mhide — I build custom business websites directly. Worth sending a short written layout idea for {brand}?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 2:
-                # Structure: Customer journey angle first
                 subject_1 = f"Booking & services page for {brand}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Someone looking up a {noun} in {city} and clicking {brand} ends up on a social profile, which makes it harder to quickly {customer_action}.\n\n"
-                    f"I build dedicated websites for businesses like yours. Would a brief written homepage outline for {brand} help you see what that could look like?\n\n"
+                    f"When someone searches for a {noun} in {city}, clicking {brand} opens a social profile instead of one focused page to {customer_action}.\n\n"
+                    f"Happy to send a quick written homepage outline showing how simple that could look — just reply 'yes' if you'd like it.\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
-                # Structure: Practical question + transparent reason
-                subject_1 = f"{brand} online presence"
+                subject_1 = f"{brand} outside social media"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Have you thought about moving {brand} beyond social media with a dedicated website? I'm a freelance web developer and work on clean, focused sites that make it easier for local clients to {customer_action}.\n\n"
-                    f"Would a brief written homepage outline tailored to {brand} be useful?\n\n"
+                    f"Have you thought about giving {brand} its own standalone site alongside social? I build modern web and mobile app experiences so local clients can {customer_action} without digging through posts.\n\n"
+                    f"Would a quick 3-bullet homepage concept in plain text be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
             body_2 = (
                 f"{greeting}\n\n"
-                f"Following up on my note about setting up a standalone page for {brand} so visitors can {customer_action} in one place.{proof_note} "
-                f"Let me know if you'd like a quick 1-page outline.\n\n"
+                f"Quick bump on a standalone page for {brand} so visitors can {customer_action} in one tap.{proof_note} "
+                f"Just reply 'send it' if you'd like the 3-bullet layout note.\n\n"
                 f"Best,\n{sig}"
             )
         else:
             if style == 0:
-                subject_1 = f"Building a site for {brand}"
+                subject_1 = f"Quick idea for {brand} in {city}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"I'm a freelance web developer working with independent businesses. Your {city} listing for {brand} doesn't include a website, so a dedicated page could give potential clients one place to {customer_action}.\n\n"
-                    f"Would a brief written homepage outline tailored to {brand} be useful?\n\n"
+                    f"Noticed {brand}'s {city} listing doesn't have a website attached yet. Having even one crisp, mobile-first page lets new visitors {customer_action} right from Google.\n\n"
+                    f"I build those directly for independent businesses — reply 'yes' if a 3-bullet written outline would be helpful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 1:
-                subject_1 = f"{brand} website"
+                subject_1 = f"{brand} — simple site idea"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Reaching out because {brand} in {city} doesn't have a website listed online. I build clean, easy-to-manage websites that help a {noun} let new visitors {customer_action}.\n\n"
-                    f"Would a brief written homepage outline for {brand} be useful?\n\n"
+                    f"Couldn't find a standalone website for {brand} in {city}. I'm Mhide, a web & mobile app developer, and I put together clean 1-week sites so a {noun} can let clients {customer_action} effortlessly.\n\n"
+                    f"Would a short written starting outline for {brand} be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 2:
-                subject_1 = f"Simple site idea for {brand}"
+                subject_1 = f"Google search page for {brand}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"When people in {city} search for a {noun}, having your own page gives them an instant way to {customer_action}. I build those sites directly for small teams without agency overhead.\n\n"
-                    f"Would a short written homepage outline for {brand} be helpful?\n\n"
+                    f"When people in {city} search for a {noun}, having your own page gives them an immediate way to {customer_action}. Right now {brand} has no website listed.\n\n"
+                    f"Want me to send a quick 3-bullet outline of what I'd put on page one?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
-                subject_1 = f"{brand} — web presence in {city}"
+                subject_1 = f"{brand} website in {city}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"I develop clean websites for independent businesses, giving clients in {city} a straightforward place to {customer_action}.\n\n"
-                    f"Would a short written homepage outline for {brand} be useful?\n\n"
+                    f"Reaching out directly — {brand} in {city} doesn't list a website yet. I build fast, custom sites and booking apps with zero agency overhead so visitors can {customer_action}.\n\n"
+                    f"Just reply 'yes' if you'd like a brief written outline tailored to {brand}?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
             body_2 = (
                 f"{greeting}\n\n"
-                f"Checking back briefly on my earlier email about a website for {brand}.{proof_note} "
-                f"If building a site is something you'd like to look at this quarter, reply here and I'll send a clear starting outline.\n\n"
+                f"Checking back briefly on a simple website for {brand}.{proof_note} "
+                f"If launching one is on your radar, reply 'yes' and I'll send a clear 3-bullet starting plan.\n\n"
                 f"Best,\n{sig}"
             )
 

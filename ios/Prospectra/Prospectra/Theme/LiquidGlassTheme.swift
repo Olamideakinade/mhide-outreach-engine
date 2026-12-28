@@ -1168,7 +1168,8 @@ struct QuickSendEmailSheet: View {
                 sendFlight += 1
                 Haptics.success()
                 try? await Task.sleep(nanoseconds: 450_000_000)
-                onSent(res.sentTo)
+                let note = res.statusNote ?? (res.queued == true ? "Queued for 24/7 Gmail delivery!" : "Sent live to \(res.sentTo)!")
+                onSent(note)
                 dismiss()
             } catch {
                 Haptics.error()

@@ -200,7 +200,13 @@ class GmailSMTPAdapter(MailerAdapter):
             msg.add_alternative(payload.html_body, subtype="html", charset="utf-8")
         return msg, rfc_id
 
-    def send(self, email_payload: OutgoingEmail, *, dry_run: bool = True) -> SendResult:
+    def send(
+        self,
+        email_payload: OutgoingEmail,
+        *,
+        dry_run: bool = True,
+        socket_timeout: float = 8.0,
+    ) -> SendResult:
         msg, rfc_id = self._build_message(email_payload)
         thread_ref = email_payload.references or email_payload.in_reply_to or rfc_id
 
@@ -232,19 +238,22 @@ class GmailSMTPAdapter(MailerAdapter):
             if self.smtp_port == 465:
                 try:
                     with _IPv4SMTP_SSL(
-                        self.smtp_host, self.smtp_port, timeout=20, context=context
+                        self.smtp_host,
+                        self.smtp_port,
+                        timeout=socket_timeout,
+                        context=context,
                     ) as server:
                         server.login(self.username, self.password)
                         server.send_message(msg)
                 except OSError as exc_465:
-                    # Automatic STARTTLS port 587 fallback if cloud host blocks port 465
+                    # Automatic STARTTLS port 587 fallback if host blocks port 465
                     logger.warning("SMTP port 465 failed (%s); retrying STARTTLS on 587", exc_465)
-                    with _IPv4SMTP(self.smtp_host, 587, timeout=20) as server:
+                    with _IPv4SMTP(self.smtp_host, 587, timeout=socket_timeout) as server:
                         server.starttls(context=context)
                         server.login(self.username, self.password)
                         server.send_message(msg)
             else:
-                with _IPv4SMTP(self.smtp_host, self.smtp_port, timeout=20) as server:
+                with _IPv4SMTP(self.smtp_host, self.smtp_port, timeout=socket_timeout) as server:
                     server.starttls(context=context)
                     server.login(self.username, self.password)
                     server.send_message(msg)
