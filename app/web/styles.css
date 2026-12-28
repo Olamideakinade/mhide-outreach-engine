@@ -1483,13 +1483,166 @@ tr.row-selected:hover td {
   .toast-container {
     left: 12px;
     right: 12px;
-    bottom: 76px;
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
   }
   .toast {
     max-width: 100%;
   }
   .job-pill {
-    bottom: 76px;
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
     max-width: 94vw;
+  }
+
+  /* Fix horizontal overflow & hidden bottom controls (Suppress button, Settings toggles, Draft cards, Drawer) */
+  .main {
+    padding: 14px 12px calc(124px + env(safe-area-inset-bottom, 0px));
+  }
+  .draft-card {
+    grid-template-columns: 1fr !important;
+    gap: 14px;
+  }
+  .toggle-line {
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 8px;
+  }
+  .toggle-line select,
+  .toggle-line input[type="number"] {
+    width: 100% !important;
+  }
+  #suppression-form {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+  }
+  #suppression-form input,
+  #suppression-form select,
+  #suppression-form button {
+    width: 100% !important;
+    min-width: 0 !important;
+    flex: none !important;
+  }
+  #accuracy-telemetry-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .autopilot-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .drawer {
+    width: 100vw;
+    padding: 18px 14px calc(108px + env(safe-area-inset-bottom, 0px));
+    border-left: none;
+  }
+  .topbar-actions .btn {
+    flex: 1 1 calc(50% - 6px);
+    justify-content: center;
+  }
+  th, td {
+    padding: 9px 8px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+}
+
+/* ---------- POLISHED MICRO-INTERACTIONS & SMOOTH ANIMATIONS ---------- */
+@keyframes viewFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cardPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0.4;
+    transform: translateX(36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes shimmerSweep {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.view.active {
+  animation: viewFadeSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.card,
+.stat-card {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 0.2s ease,
+              box-shadow 0.22s ease,
+              background-color 0.2s ease;
+}
+
+.stat-card.clickable {
+  animation: cardPopIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stat-card.clickable:hover {
+  transform: translateY(-3px);
+  border-color: rgba(91, 140, 255, 0.55);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.45), 0 0 0 1px rgba(91, 140, 255, 0.18);
+}
+
+.stat-card.clickable:active {
+  transform: translateY(-1px) scale(0.98);
+}
+
+.btn {
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+              background-color 0.18s ease,
+              border-color 0.18s ease,
+              box-shadow 0.18s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.nav button {
+  transition: transform 0.15s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.nav button:active {
+  transform: scale(0.95);
+}
+
+.drawer-backdrop.open .drawer {
+  animation: drawerSlideIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.progress-fill {
+  background-size: 200% 100%;
+  animation: shimmerSweep 3.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
