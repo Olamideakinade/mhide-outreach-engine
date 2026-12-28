@@ -230,9 +230,9 @@ struct OverviewView: View {
         return VStack(alignment: .leading, spacing: 15) {
                 HStack(spacing: 10) {
                     HStack(spacing: 6.5) {
-                        LivePulseDot(
-                            color: ov.autopilot.enabled ? ProspectraPalette.emerald : ProspectraPalette.amber,
-                            size: 6
+                        LiveSignalWave(
+                            color: ov.autopilot.enabled ? ProspectraPalette.modernGreen : ProspectraPalette.amber,
+                            active: ov.autopilot.enabled
                         )
                         Text(ov.autopilot.enabled ? "AUTOPILOT ACTIVE" : "STANDBY")
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -410,6 +410,9 @@ struct OverviewView: View {
                     )
                     .allowsHitTesting(false)
             }
+            .overlay {
+                AnimatedBorderBeam(cornerRadius: 26, color: ProspectraPalette.modernGreen)
+            }
             .liquidGlassCard(radius: 26)
             .scaleEffect(heroDrag == .zero ? 1.0 : 0.985)
             .rotation3DEffect(
@@ -461,7 +464,7 @@ struct OverviewView: View {
                         Image(systemName: capReached ? "bolt.shield.fill" : "globe")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
-                            .symbolEffect(.pulse, value: api.syncPulseCount)
+                            .floatingIcon(amplitude: 1.8, duration: 2.6)
                     }
                 }
 
@@ -590,7 +593,7 @@ struct OverviewView: View {
                     Image(systemName: "target")
                         .font(.system(size: 16.5, weight: .semibold))
                         .foregroundStyle(ProspectraPalette.modernGreen)
-                        .symbolEffect(.bounce, value: ov.funnel.campaigns)
+                        .floatingIcon(amplitude: 1.8, duration: 2.2)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {

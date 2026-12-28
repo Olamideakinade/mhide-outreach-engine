@@ -976,6 +976,100 @@ struct RadarRippleRings: View {
     }
 }
 
+// MARK: - Subtle Animated Emerald Perimeter Light Beam (Visible, Restrained Motion)
+
+struct AnimatedBorderBeam: View {
+    var cornerRadius: CGFloat = 26
+    var color: Color = ProspectraPalette.modernGreen
+    @State private var angle: Double = 0
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .strokeBorder(
+                AngularGradient(
+                    gradient: Gradient(colors: [
+                        .clear,
+                        .clear,
+                        color.opacity(0.05),
+                        color.opacity(0.55),
+                        Color.white.opacity(0.75),
+                        color.opacity(0.25),
+                        .clear,
+                        .clear,
+                    ]),
+                    center: .center,
+                    angle: .degrees(angle)
+                ),
+                lineWidth: 1.25
+            )
+            .allowsHitTesting(false)
+            .onAppear {
+                withAnimation(.linear(duration: 6.5).repeatForever(autoreverses: false)) {
+                    angle = 360
+                }
+            }
+    }
+}
+
+// MARK: - Minimal 4-Bar Live Signal Equalizer (Raycast / Linear Motion)
+
+struct LiveSignalWave: View {
+    var color: Color = ProspectraPalette.modernGreen
+    var active: Bool = true
+    @State private var phase = false
+
+    private let heights: [CGFloat] = [4, 10, 6, 11]
+    private let altHeights: [CGFloat] = [9, 5, 11, 4]
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 2) {
+            ForEach(0..<4, id: \.self) { i in
+                Capsule()
+                    .fill(color)
+                    .frame(
+                        width: 2.2,
+                        height: active ? (phase ? altHeights[i] : heights[i]) : 3.5
+                    )
+                    .animation(
+                        active
+                            ? .easeInOut(duration: 0.55 + Double(i) * 0.14).repeatForever(autoreverses: true)
+                            : .easeOut(duration: 0.25),
+                        value: phase
+                    )
+            }
+        }
+        .frame(height: 12)
+        .onAppear {
+            phase = true
+        }
+    }
+}
+
+// MARK: - Gentle Floating / Breathing Motion for Feature Icons
+
+struct FloatingIconModifier: ViewModifier {
+    var amplitude: CGFloat = 2.5
+    var duration: Double = 2.4
+    @State private var lift = false
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: lift ? -amplitude : amplitude)
+            .scaleEffect(lift ? 1.05 : 0.98)
+            .onAppear {
+                withAnimation(.easeInOut(duration: duration).repeatForever(autoreverses: true)) {
+                    lift = true
+                }
+            }
+    }
+}
+
+extension View {
+    func floatingIcon(amplitude: CGFloat = 2.5, duration: Double = 2.4) -> some View {
+        modifier(FloatingIconModifier(amplitude: amplitude, duration: duration))
+    }
+}
+
 // MARK: - Flying Paperplane Dispatch Animation (Triggered on Send Email)
 
 struct PaperplaneFlightOverlay: View {
