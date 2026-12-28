@@ -101,7 +101,7 @@ struct LeadsView: View {
                                     } label: {
                                         Text(title)
                                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                            .foregroundStyle(active ? .white : ProspectraPalette.textSecondary)
                                             .padding(.horizontal, 15)
                                             .padding(.vertical, 7)
                                             .background {
@@ -163,6 +163,7 @@ struct LeadsView: View {
                                     }
                                     .buttonStyle(TactileButtonStyle(scale: 0.98))
                                     .staggerEntrance(index: min(idx, 6))
+                                    .creativeScrollMotion()
                                 }
                             }
                             .padding(.horizontal, 18)

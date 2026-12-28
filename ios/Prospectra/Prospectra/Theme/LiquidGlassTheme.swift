@@ -1,35 +1,52 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Pure Apple Monochrome + Real iOS 26 Liquid Glass Design System
-// Clean, timeless, zero AI gradients, zero gimmicky moving borders, 60fps.
+// MARK: - Creative Color Gradients + Pure iOS 26 Liquid Glass Design System
+// Clean obsidian canvas (zero background seams), pure clear Liquid Glass menu dock,
+// tasteful jewel gradients in cards/charts/badges, and fluid 60fps Apple choreography.
 
 enum ProspectraPalette {
-    // Pure Apple System Dark Surfaces (Zero background artifacts)
-    static let canvas       = Color.black                                  // #000000
-    static let surface      = Color(red: 0.086, green: 0.086, blue: 0.094) // #161618
-    static let surfaceHigh  = Color(red: 0.133, green: 0.133, blue: 0.145) // #222225
-    static let hairlineTop  = Color.white.opacity(0.11)
+    // Clean Solid Obsidian Canvas & Elevated Surfaces (Zero background artifacts)
+    static let canvas       = Color(red: 0.020, green: 0.024, blue: 0.035) // #050609
+    static let surface      = Color(red: 0.071, green: 0.082, blue: 0.110) // #12151C
+    static let surfaceHigh  = Color(red: 0.114, green: 0.129, blue: 0.173) // #1D212C
+    static let hairlineTop  = Color.white.opacity(0.13)
     static let hairlineBot  = Color.white.opacity(0.03)
 
-    // Restrained, Classy Accents (Semantic Only — Never AI-ish)
-    static let cobalt       = Color.white                                  // Primary crisp white CTA/tint
-    static let ice          = Color(red: 0.78, green: 0.80, blue: 0.84)    // Brushed silver
-    static let emerald      = Color(red: 0.188, green: 0.820, blue: 0.345) // Apple System Green
-    static let amber        = Color(red: 1.000, green: 0.624, blue: 0.039) // Apple System Orange
-    static let coral        = Color(red: 1.000, green: 0.271, blue: 0.227) // Apple System Red
+    // Jewel & Ocean Accents (Zero cheap AI purple, zero harsh neon lime)
+    static let sky          = Color(red: 0.055, green: 0.647, blue: 0.914) // #0EA5E9
+    static let aqua         = Color(red: 0.176, green: 0.831, blue: 0.749) // #2DD4BF
+    static let cobalt       = Color(red: 0.231, green: 0.510, blue: 0.965) // #3B82F6
+    static let ice          = Color(red: 0.220, green: 0.741, blue: 0.973) // #38BDF8
+    static let emerald      = Color(red: 0.063, green: 0.780, blue: 0.545) // #10C78B
+    static let amber        = Color(red: 0.961, green: 0.620, blue: 0.043) // #F59E0B
+    static let coral        = Color(red: 0.957, green: 0.247, blue: 0.369) // #F43F5E
 
     // Typography
     static let textPrimary   = Color.white
-    static let textSecondary = Color(red: 0.557, green: 0.557, blue: 0.576) // #8E8E93
-    static let textMuted     = Color(red: 0.388, green: 0.388, blue: 0.400) // #636366
+    static let textSecondary = Color(red: 0.576, green: 0.616, blue: 0.694) // #939DB1
+    static let textMuted     = Color(red: 0.365, green: 0.400, blue: 0.478) // #5D667A
 
-    // Clean Monochrome Silver Gradient
-    static let brandGradient = LinearGradient(
-        colors: [Color.white, Color(white: 0.86)],
-        startPoint: .top,
-        endPoint: .bottom
+    // Curated Multi-Stop Gradients
+    static let oceanGradient = LinearGradient(
+        colors: [cobalt, sky, aqua],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
     )
+
+    static let emeraldGradient = LinearGradient(
+        colors: [emerald, aqua],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let sunsetGradient = LinearGradient(
+        colors: [coral, amber],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    static let brandGradient = oceanGradient
 
     static let borderGradient = LinearGradient(
         colors: [hairlineTop, hairlineBot],
@@ -38,7 +55,7 @@ enum ProspectraPalette {
     )
 }
 
-// MARK: - Clean Solid Apple Black Backdrop (Zero Artifacts, Zero Lag)
+// MARK: - Clean Solid Backdrop (Zero Glitchy Blobs or Seams)
 
 struct ProspectraBackdrop: View {
     var body: some View {
@@ -47,7 +64,7 @@ struct ProspectraBackdrop: View {
     }
 }
 
-// MARK: - Real iOS 26 Liquid Glass Helper (with UltraThinMaterial fallback)
+// MARK: - Real iOS 26 Liquid Glass Modifiers (Pure Clear Refractive Glass)
 
 struct LiquidGlassCapsuleModifier: ViewModifier {
     var interactive: Bool = true
@@ -71,7 +88,7 @@ struct LiquidGlassCapsuleModifier: ViewModifier {
 }
 
 struct LiquidGlassCardModifier: ViewModifier {
-    var radius: CGFloat = 22
+    var radius: CGFloat = 24
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
@@ -91,7 +108,7 @@ struct LiquidGlassCardModifier: ViewModifier {
     }
 }
 
-// MARK: - Clean Apple Elevated Card Modifier
+// MARK: - Elevated Card Modifier with Subtle Optional Corner Gradient Tint
 
 struct DesignerCardModifier: ViewModifier {
     var radius: CGFloat = 22
@@ -102,13 +119,49 @@ struct DesignerCardModifier: ViewModifier {
         content
             .padding(padding)
             .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(ProspectraPalette.surface)
-                    .overlay(
+                ZStack {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(ProspectraPalette.surface)
+
+                    if let accent {
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(ProspectraPalette.borderGradient, lineWidth: 0.9)
-                    )
+                            .fill(
+                                LinearGradient(
+                                    colors: [accent.opacity(0.13), accent.opacity(0.02), .clear],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    }
+
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            accent != nil
+                                ? LinearGradient(
+                                    colors: [accent!.opacity(0.32), Color.white.opacity(0.04)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                  )
+                                : ProspectraPalette.borderGradient,
+                            lineWidth: 0.9
+                        )
+                }
+                .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 7)
             )
+    }
+}
+
+// MARK: - Creative Scroll-Driven Card Choreography (Apple Music / Fitness+ Bloom)
+
+struct CreativeScrollMotionModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .scrollTransition(.animated(.spring(response: 0.42, dampingFraction: 0.82))) { view, phase in
+                view
+                    .opacity(phase.isIdentity ? 1.0 : 0.72)
+                    .scaleEffect(phase.isIdentity ? 1.0 : 0.95)
+                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 12 : -8))
+            }
     }
 }
 
@@ -121,8 +174,12 @@ extension View {
         modifier(LiquidGlassCapsuleModifier(interactive: interactive))
     }
 
-    func liquidGlassCard(radius: CGFloat = 22) -> some View {
+    func liquidGlassCard(radius: CGFloat = 24) -> some View {
         modifier(LiquidGlassCardModifier(radius: radius))
+    }
+
+    func creativeScrollMotion() -> some View {
+        modifier(CreativeScrollMotionModifier())
     }
 
     func staggerEntrance(index: Int) -> some View {
@@ -139,27 +196,59 @@ struct StaggerEntranceModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 18)
-            .scaleEffect(shown ? 1 : 0.97)
+            .offset(y: shown ? 0 : 20)
+            .scaleEffect(shown ? 1 : 0.95)
             .onAppear {
                 guard !shown else { return }
-                let delay = min(Double(index) * 0.05, 0.28)
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.82).delay(delay)) {
+                let delay = min(Double(index) * 0.055, 0.30)
+                withAnimation(.spring(response: 0.52, dampingFraction: 0.76).delay(delay)) {
                     shown = true
                 }
             }
     }
 }
 
-// MARK: - Tactile Press Button Style
+// MARK: - Animated Counting Number View (Smooth Roll-Up from 0 on Appear)
+
+struct AnimatedCountText: View {
+    let value: Int
+    var font: Font = .system(size: 28, weight: .bold, design: .rounded)
+    var color: Color = .white
+    @State private var displayed: Int = 0
+    @State private var appeared = false
+
+    var body: some View {
+        Text("\(displayed)")
+            .font(font)
+            .foregroundStyle(color)
+            .contentTransition(.numericText(value: Double(displayed)))
+            .onAppear {
+                guard !appeared else {
+                    displayed = value
+                    return
+                }
+                appeared = true
+                withAnimation(.spring(response: 0.68, dampingFraction: 0.82).delay(0.08)) {
+                    displayed = value
+                }
+            }
+            .onChange(of: value) { _, newVal in
+                withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
+                    displayed = newVal
+                }
+            }
+    }
+}
+
+// MARK: - Bouncy Tactile Button Style with 3D Spring Feel
 
 struct TactileButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.96
+    var scale: CGFloat = 0.95
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.68), value: configuration.isPressed)
+            .brightness(configuration.isPressed ? 0.04 : 0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }
 
@@ -173,9 +262,9 @@ struct LivePulseDot: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(color.opacity(pulsing ? 0 : 0.55), lineWidth: 1.2)
+                .stroke(color.opacity(pulsing ? 0 : 0.6), lineWidth: 1.3)
                 .frame(width: size, height: size)
-                .scaleEffect(pulsing ? 2.2 : 1.0)
+                .scaleEffect(pulsing ? 2.3 : 1.0)
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)
@@ -188,40 +277,51 @@ struct LivePulseDot: View {
     }
 }
 
-// MARK: - Minimalist Brand Emblem
+// MARK: - Sculpted Ocean-Gradient Brand Emblem
 
 struct BrandLogoView: View {
     var size: CGFloat = 44
     var animated: Bool = false
+    @State private var floatUp = false
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(ProspectraPalette.surfaceHigh)
+                .fill(ProspectraPalette.oceanGradient)
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
                 )
+                .shadow(color: ProspectraPalette.sky.opacity(0.32), radius: 12, x: 0, y: 5)
+
             Image(systemName: "paperplane.fill")
-                .font(.system(size: size * 0.42, weight: .semibold))
+                .font(.system(size: size * 0.42, weight: .bold))
                 .foregroundStyle(.white)
-                .rotationEffect(.degrees(-8))
+                .rotationEffect(.degrees(floatUp ? -4 : -10))
         }
         .frame(width: size, height: size)
+        .offset(y: (animated && floatUp) ? -4 : 0)
+        .onAppear {
+            guard animated else { return }
+            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) {
+                floatUp = true
+            }
+        }
     }
 }
 
-// MARK: - Clean Monochrome / Neutral Business Avatar
+// MARK: - Curated Jewel-Gradient Business Avatar
 
 struct BrandAvatarView: View {
     let name: String
     var size: CGFloat = 42
 
-    private static let tones: [[Color]] = [
-        [Color(white: 0.24), Color(white: 0.14)],
-        [Color(red: 0.18, green: 0.22, blue: 0.28), Color(red: 0.11, green: 0.13, blue: 0.17)],
-        [Color(red: 0.22, green: 0.20, blue: 0.18), Color(red: 0.13, green: 0.12, blue: 0.11)],
-        [Color(red: 0.16, green: 0.22, blue: 0.20), Color(red: 0.10, green: 0.14, blue: 0.13)],
+    private static let gradients: [[Color]] = [
+        [Color(red: 0.15, green: 0.52, blue: 0.96), Color(red: 0.06, green: 0.72, blue: 0.78)], // Ocean -> Aqua
+        [Color(red: 0.06, green: 0.74, blue: 0.52), Color(red: 0.04, green: 0.48, blue: 0.46)], // Emerald -> Teal
+        [Color(red: 0.95, green: 0.32, blue: 0.42), Color(red: 0.96, green: 0.58, blue: 0.16)], // Coral -> Sunset
+        [Color(red: 0.94, green: 0.62, blue: 0.08), Color(red: 0.72, green: 0.38, blue: 0.08)], // Gold -> Amber
+        [Color(red: 0.22, green: 0.38, blue: 0.68), Color(red: 0.12, green: 0.22, blue: 0.42)], // Sapphire -> Slate
     ]
 
     private var initials: String {
@@ -234,16 +334,16 @@ struct BrandAvatarView: View {
 
     private var palette: [Color] {
         let hash = abs(name.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) })
-        return Self.tones[hash % Self.tones.count]
+        return Self.gradients[hash % Self.gradients.count]
     }
 
     var body: some View {
         ZStack {
             Circle()
                 .fill(LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.9))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
             Text(initials.isEmpty ? "PR" : initials)
-                .font(.system(size: size * 0.35, weight: .semibold, design: .rounded))
+                .font(.system(size: size * 0.35, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
         }
         .frame(width: size, height: size)
@@ -261,21 +361,21 @@ struct PillTag: View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
             .tracking(0.2)
-            .foregroundStyle(filled ? Color.black : color)
+            .foregroundStyle(filled ? Color.white : color)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(
                 Capsule()
-                    .fill(filled ? color : color.opacity(0.14))
+                    .fill(filled ? color : color.opacity(0.15))
                     .overlay(
                         Capsule()
-                            .strokeBorder(color.opacity(filled ? 0 : 0.24), lineWidth: 0.7)
+                            .strokeBorder(color.opacity(filled ? 0 : 0.28), lineWidth: 0.8)
                     )
             )
     }
 }
 
-// MARK: - Pure iOS 26 Liquid Glass Floating Dock (Zero Color, Pure Translucent Glass)
+// MARK: - Pure iOS 26 Liquid Glass Floating Menu Dock (ZERO Color, Pure Clear Refractive Glass)
 
 struct FloatingCapsuleDock: View {
     @Binding var selectedTab: Int
@@ -306,7 +406,7 @@ struct FloatingCapsuleDock: View {
                 Button {
                     guard selectedTab != tab.index else { return }
                     Haptics.tap()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.74)) {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.70)) {
                         selectedTab = tab.index
                     }
                 } label: {
@@ -314,9 +414,10 @@ struct FloatingCapsuleDock: View {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.5))
+                                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.52))
                                 .symbolEffect(.bounce, value: isSelected)
-                                .scaleEffect(isSelected ? 1.06 : 1.0)
+                                .scaleEffect(isSelected ? 1.1 : 1.0)
+                                .offset(y: isSelected ? -1 : 0)
 
                             if badge > 0 {
                                 Circle()
@@ -328,17 +429,17 @@ struct FloatingCapsuleDock: View {
 
                         Text(tab.title)
                             .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.45))
+                            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.46))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(Color.white.opacity(0.15))
+                                .fill(Color.white.opacity(0.14))
                                 .overlay(
                                     Capsule()
-                                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
+                                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8)
                                 )
                                 .matchedGeometryEffect(id: "dock_glass_pill", in: dockNS)
                         }
@@ -350,19 +451,19 @@ struct FloatingCapsuleDock: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .liquidGlassCapsule(interactive: true)
-        .shadow(color: Color.black.opacity(0.45), radius: 20, x: 0, y: 10)
+        .shadow(color: Color.black.opacity(0.48), radius: 22, x: 0, y: 10)
         .padding(.horizontal, 18)
         .padding(.bottom, 6)
     }
 }
 
-// MARK: - Animated Circular Quota Ring Gauge (Clean Silver-White / Emerald)
+// MARK: - Animated Multi-Stop Gradient Ring Gauge
 
 struct AnimatedRingGauge: View {
     let progress: Double
-    var size: CGFloat = 54
-    var lineWidth: CGFloat = 5
-    var accent: Color = Color.white
+    var size: CGFloat = 56
+    var lineWidth: CGFloat = 5.5
+    var accent: Color = ProspectraPalette.aqua
     @State private var animatedProgress: Double = 0
 
     var body: some View {
@@ -370,8 +471,15 @@ struct AnimatedRingGauge: View {
             Circle()
                 .stroke(Color.white.opacity(0.12), lineWidth: lineWidth)
             Circle()
-                .trim(from: 0, to: max(0.03, min(animatedProgress, 1.0)))
-                .stroke(accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .trim(from: 0, to: max(0.04, min(animatedProgress, 1.0)))
+                .stroke(
+                    LinearGradient(
+                        colors: [ProspectraPalette.sky, accent, ProspectraPalette.emerald],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
                 .rotationEffect(.degrees(-90))
             Text("\(Int(round(min(progress, 1.0) * 100)))%")
                 .font(.system(size: size * 0.24, weight: .bold, design: .rounded))
@@ -380,12 +488,12 @@ struct AnimatedRingGauge: View {
         }
         .frame(width: size, height: size)
         .onAppear {
-            withAnimation(.spring(response: 0.85, dampingFraction: 0.8).delay(0.1)) {
+            withAnimation(.spring(response: 0.88, dampingFraction: 0.78).delay(0.1)) {
                 animatedProgress = progress
             }
         }
         .onChange(of: progress) { _, newValue in
-            withAnimation(.spring(response: 0.65, dampingFraction: 0.82)) {
+            withAnimation(.spring(response: 0.68, dampingFraction: 0.8)) {
                 animatedProgress = newValue
             }
         }
@@ -398,56 +506,67 @@ struct MiniScoreRing: View {
     let score: Int
     @State private var drawn = false
 
-    private var color: Color {
-        if score >= 75 { return ProspectraPalette.emerald }
-        if score >= 55 { return ProspectraPalette.amber }
-        return Color.white.opacity(0.6)
+    private var gradientColors: [Color] {
+        if score >= 75 { return [ProspectraPalette.coral, ProspectraPalette.amber] }
+        if score >= 55 { return [ProspectraPalette.amber, ProspectraPalette.aqua] }
+        return [ProspectraPalette.sky, ProspectraPalette.aqua]
     }
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(color.opacity(0.16), lineWidth: 2.8)
+                .stroke(Color.white.opacity(0.10), lineWidth: 3)
             Circle()
                 .trim(from: 0, to: drawn ? min(max(Double(score) / 100.0, 0.08), 1.0) : 0)
-                .stroke(color, style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                .stroke(
+                    LinearGradient(colors: gradientColors, startPoint: .topLeading, endPoint: .bottomTrailing),
+                    style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                )
                 .rotationEffect(.degrees(-90))
             Text("\(score)")
                 .font(.system(size: 11, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
         }
-        .frame(width: 34, height: 34)
+        .frame(width: 35, height: 35)
         .onAppear {
-            withAnimation(.spring(response: 0.65, dampingFraction: 0.82)) {
+            withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
                 drawn = true
             }
         }
     }
 }
 
-// MARK: - Subtle Sparkle Burst (on Approve)
+// MARK: - Celebration Particle Sparkle Burst
 
 struct SparkleBurstOverlay: View {
     let trigger: Int
     @State private var animating = false
 
+    private let colors: [Color] = [
+        ProspectraPalette.sky,
+        ProspectraPalette.aqua,
+        ProspectraPalette.emerald,
+        ProspectraPalette.amber,
+        .white
+    ]
+
     var body: some View {
         ZStack {
-            ForEach(0..<12, id: \.self) { i in
-                let angle = Double(i) * (360.0 / 12.0) * .pi / 180.0
-                let radius: CGFloat = animating ? CGFloat(64 + (i % 3) * 22) : 4
+            ForEach(0..<16, id: \.self) { i in
+                let angle = Double(i) * (360.0 / 16.0) * .pi / 180.0
+                let radius: CGFloat = animating ? CGFloat(72 + (i % 3) * 26) : 4
                 Circle()
-                    .fill(i % 2 == 0 ? Color.white : ProspectraPalette.emerald)
-                    .frame(width: CGFloat(4 + (i % 2) * 2), height: CGFloat(4 + (i % 2) * 2))
+                    .fill(colors[i % colors.count])
+                    .frame(width: CGFloat(5 + (i % 3) * 2), height: CGFloat(5 + (i % 3) * 2))
                     .offset(x: cos(angle) * radius, y: sin(angle) * radius)
-                    .scaleEffect(animating ? 0.15 : 1.0)
-                    .opacity(animating ? 0 : 0.9)
+                    .scaleEffect(animating ? 0.1 : 1.15)
+                    .opacity(animating ? 0 : 0.95)
             }
         }
         .allowsHitTesting(false)
         .onChange(of: trigger) { _, _ in
             animating = false
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.74)) {
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.7)) {
                 animating = true
             }
         }
@@ -455,41 +574,51 @@ struct SparkleBurstOverlay: View {
     }
 }
 
-// MARK: - Clean Splash Reveal
+// MARK: - Creative Launch Splash Reveal
 
 struct ProspectraSplashOverlay: View {
     @Binding var isShowing: Bool
     @State private var logoReady = false
+    @State private var ringWave = false
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            ProspectraPalette.canvas.ignoresSafeArea()
 
-            VStack(spacing: 14) {
-                BrandLogoView(size: 76)
-                    .scaleEffect(logoReady ? 1.0 : 0.78)
+            Circle()
+                .strokeBorder(ProspectraPalette.oceanGradient, lineWidth: 1.8)
+                .frame(width: 96, height: 96)
+                .scaleEffect(ringWave ? 2.8 : 0.7)
+                .opacity(ringWave ? 0 : 0.75)
+
+            VStack(spacing: 15) {
+                BrandLogoView(size: 78)
+                    .scaleEffect(logoReady ? 1.0 : 0.68)
                     .opacity(logoReady ? 1 : 0)
 
-                VStack(spacing: 4) {
+                VStack(spacing: 5) {
                     Text("PROSPECTRA")
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                        .tracking(3.6)
+                        .font(.system(size: 25, weight: .bold, design: .rounded))
+                        .tracking(3.8)
                         .foregroundStyle(.white)
                     Text("BY MHIDE")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .tracking(2.8)
-                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(3.0)
+                        .foregroundStyle(ProspectraPalette.aqua)
                 }
-                .offset(y: logoReady ? 0 : 10)
+                .offset(y: logoReady ? 0 : 12)
                 .opacity(logoReady ? 1 : 0)
             }
         }
         .onAppear {
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.78)) {
+            withAnimation(.spring(response: 0.52, dampingFraction: 0.74)) {
                 logoReady = true
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                withAnimation(.easeInOut(duration: 0.34)) {
+            withAnimation(.easeOut(duration: 0.9).delay(0.08)) {
+                ringWave = true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.98) {
+                withAnimation(.easeInOut(duration: 0.36)) {
                     isShowing = false
                 }
             }
@@ -516,26 +645,14 @@ struct ShimmerCard: View {
     }
 }
 
-// MARK: - Compatibility Stubs (clean monochrome)
+// MARK: - Clean Helpers
 
 struct OrbitalRadarRing: View {
     var size: CGFloat = 24
-    var color: Color = .white
+    var color: Color = ProspectraPalette.aqua
     var body: some View {
         ProgressView().scaleEffect(size / 26).tint(color)
     }
-}
-
-struct LiveWaveformBars: View {
-    var color: Color = .white
-    var height: CGFloat = 12
-    var body: some View {
-        LivePulseDot(color: color, size: 6)
-    }
-}
-
-struct MetallicSheenOverlay: View {
-    var body: some View { EmptyView() }
 }
 
 // MARK: - Haptics
@@ -543,6 +660,9 @@ struct MetallicSheenOverlay: View {
 enum Haptics {
     static func tap() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+    static func tick() {
+        UISelectionFeedbackGenerator().selectionChanged()
     }
     static func impact() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()

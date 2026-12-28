@@ -20,6 +20,7 @@ struct OverviewView: View {
     @State private var isRunningAction = false
     @State private var isSyncingInbox = false
     @State private var chartMode: Int = 0 // 0 = Curve, 1 = Bars
+    @State private var selectedStage: String? = nil
     @State private var chartRevealed = false
     @State private var progressAnimated: Double = 0
     @State private var heroTilt = false
@@ -43,32 +44,38 @@ struct OverviewView: View {
                         topBrandHeader
 
                         if let ov = overview {
-                            // 1. Revolut Metal / Apple Card Hero Pass with Sheen, Ring Gauge & 3D Lift
+                            // 1. Liquid Glass + Ocean Gradient Hero Card (Zero moving borders/boxes)
                             heroWalletCard(ov)
                                 .staggerEntrance(index: 0)
+                                .creativeScrollMotion()
 
                             // 2. 24/7 Active Client-Hunting & After-Cap Hustle Card
                             afterCapHustleCard(ov)
                                 .staggerEntrance(index: 1)
+                                .creativeScrollMotion()
 
-                            // 3. Interactive Apple Stocks / Revolut Analytics Chart
+                            // 3. Interactive Drag-Scrubbable Analytics Chart
                             analyticsChartCard(ov)
                                 .staggerEntrance(index: 2)
+                                .creativeScrollMotion()
 
-                            // 4. Clean 2x2 Bento KPI Grid
+                            // 4. Jewel-Gradient 2x2 Bento KPI Grid
                             bentoKPIGrid(ov)
                                 .staggerEntrance(index: 3)
+                                .creativeScrollMotion()
 
                             // 5. Clickable Verification Telemetry
                             if let acc = ov.accuracyMetrics {
                                 telemetrySection(acc)
                                     .staggerEntrance(index: 4)
+                                    .creativeScrollMotion()
                             }
 
                             // 6. Recent Activity Feed
                             if let logs = ov.recentLogs, !logs.isEmpty {
                                 activityFeedSection(Array(logs.prefix(6)))
                                     .staggerEntrance(index: 5)
+                                    .creativeScrollMotion()
                             }
                         } else if isLoading {
                             ShimmerCard(height: 196)
@@ -196,17 +203,18 @@ struct OverviewView: View {
                         .lineLimit(1)
                 }
 
-                // Clean Apple Wallet / Revolut Metal Balance Readout
+                // Clean Apple Wallet / Revolut Metal Balance Readout with Counting Roll-Up
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text("\(sent)")
-                                .font(.system(size: 50, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .contentTransition(.numericText())
+                            AnimatedCountText(
+                                value: sent,
+                                font: .system(size: 50, weight: .bold, design: .rounded),
+                                color: .white
+                            )
                             Text("/ \(cap)")
                                 .font(.system(size: 19, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.white.opacity(0.48))
+                                .foregroundStyle(Color.white.opacity(0.5))
                         }
                         Text("\(ov.funnel.sentTotal) TOTAL SENT ALL-TIME")
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
@@ -216,36 +224,36 @@ struct OverviewView: View {
                     Spacer()
                     AnimatedRingGauge(
                         progress: targetProgress,
-                        size: 56,
-                        lineWidth: 5,
-                        accent: sent >= cap ? ProspectraPalette.emerald : Color.white
+                        size: 58,
+                        lineWidth: 5.5,
+                        accent: sent >= cap ? ProspectraPalette.emerald : ProspectraPalette.aqua
                     )
                 }
 
-                // Clean Animated Progress Track
+                // Multi-Stop Ocean-to-Emerald Animated Gradient Progress Bar
                 GeometryReader { geo in
                     let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(Color.white.opacity(0.12))
                         Capsule()
-                            .fill(Color.white)
+                            .fill(ProspectraPalette.oceanGradient)
                             .frame(width: fillW)
                     }
                 }
-                .frame(height: 5)
+                .frame(height: 6)
                 .onAppear {
-                    withAnimation(.spring(response: 0.85, dampingFraction: 0.82).delay(0.12)) {
+                    withAnimation(.spring(response: 0.85, dampingFraction: 0.80).delay(0.12)) {
                         progressAnimated = targetProgress
                     }
                 }
                 .onChange(of: targetProgress) { _, newVal in
-                    withAnimation(.spring(response: 0.65, dampingFraction: 0.82)) {
+                    withAnimation(.spring(response: 0.65, dampingFraction: 0.80)) {
                         progressAnimated = newVal
                     }
                 }
 
-                // Crisp Monochrome + Liquid Glass Action Buttons
+                // Gradient Primary CTA + Pure Liquid Glass Secondary CTA
                 HStack(spacing: 10) {
                     Button {
                         runQuickAction("Autopilot cycle triggered", celebrate: true) {
@@ -259,10 +267,14 @@ struct OverviewView: View {
                             Text(isRunningAction ? "Running…" : "Run Cycle")
                                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         }
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11.5)
-                        .background(Capsule().fill(Color.white))
+                        .background(
+                            Capsule()
+                                .fill(ProspectraPalette.oceanGradient)
+                                .shadow(color: ProspectraPalette.sky.opacity(0.35), radius: 10, x: 0, y: 5)
+                        )
                     }
                     .buttonStyle(TactileButtonStyle())
                     .disabled(isRunningAction)
@@ -293,13 +305,28 @@ struct OverviewView: View {
                 }
             }
             .padding(20)
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                ProspectraPalette.cobalt.opacity(0.20),
+                                ProspectraPalette.aqua.opacity(0.08),
+                                Color.clear
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            )
             .liquidGlassCard(radius: 26)
-            .rotation3DEffect(.degrees(heroTilt ? 2.0 : 0), axis: (x: 1, y: -0.5, z: 0))
+            .scaleEffect(heroTilt ? 0.985 : 1.0)
+            .rotation3DEffect(.degrees(heroTilt ? 2.5 : 0), axis: (x: 1, y: -0.6, z: 0))
             .onTapGesture {
                 Haptics.tap()
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) { heroTilt = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) { heroTilt = false }
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.58)) { heroTilt = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                    withAnimation(.spring(response: 0.48, dampingFraction: 0.68)) { heroTilt = false }
                 }
             }
     }
@@ -313,16 +340,16 @@ struct OverviewView: View {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill(Color.white.opacity(0.08))
-                        .frame(width: 38, height: 38)
+                        .fill(ProspectraPalette.emeraldGradient.opacity(0.22))
+                        .frame(width: 40, height: 40)
                     Image(systemName: capReached ? "bolt.shield.fill" : "globe")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
+                        .foregroundStyle(ProspectraPalette.aqua)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(capReached ? "After-Cap Hunting Mode" : "Global Client Engine")
-                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                     Text(
                         capReached
@@ -341,34 +368,39 @@ struct OverviewView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "scope")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .bold))
                     Text("Open Live Hiring Radar & Zero-Cap Mission")
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                     Spacer()
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11.5, weight: .bold))
                 }
-                .foregroundStyle(Color.black)
+                .foregroundStyle(.white)
                 .padding(.horizontal, 15)
-                .padding(.vertical, 11)
-                .background(Capsule().fill(Color.white))
+                .padding(.vertical, 11.5)
+                .background(
+                    Capsule()
+                        .fill(ProspectraPalette.emeraldGradient)
+                        .shadow(color: ProspectraPalette.emerald.opacity(0.32), radius: 10, x: 0, y: 5)
+                )
             }
             .buttonStyle(TactileButtonStyle())
         }
-        .designerCard(radius: 22, padding: 16)
+        .designerCard(radius: 22, padding: 16, accent: ProspectraPalette.aqua)
     }
 
     // MARK: - Interactive Swift Charts Analytics Card with Animated Reveal
 
     private func analyticsChartCard(_ ov: OverviewResponse) -> some View {
         let points: [FunnelChartPoint] = [
-            .init(stage: "Found",   value: chartRevealed ? ov.funnel.found : 0,          color: ProspectraPalette.ice),
+            .init(stage: "Found",   value: chartRevealed ? ov.funnel.found : 0,          color: ProspectraPalette.sky),
             .init(stage: "Hot",     value: chartRevealed ? ov.funnel.hot : 0,            color: ProspectraPalette.coral),
-            .init(stage: "Emails",  value: chartRevealed ? ov.funnel.verifiedEmails : 0, color: ProspectraPalette.cobalt),
+            .init(stage: "Emails",  value: chartRevealed ? ov.funnel.verifiedEmails : 0, color: ProspectraPalette.aqua),
             .init(stage: "Queue",   value: chartRevealed ? ov.funnel.draftsWaiting : 0,  color: ProspectraPalette.amber),
             .init(stage: "Sent",    value: chartRevealed ? ov.funnel.sentTotal : 0,      color: ProspectraPalette.emerald),
-            .init(stage: "Replies", value: chartRevealed ? ov.funnel.replied : 0,        color: Color.white),
+            .init(stage: "Replies", value: chartRevealed ? ov.funnel.replied : 0,        color: ProspectraPalette.ice),
         ]
+        let selectedPoint = points.first { $0.stage == selectedStage }
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -376,9 +408,16 @@ struct OverviewView: View {
                     Text("Pipeline Analytics")
                         .font(.system(size: 15.5, weight: .bold, design: .rounded))
                         .foregroundStyle(ProspectraPalette.textPrimary)
-                    Text("\(ov.funnel.campaigns) active campaign(s)")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ProspectraPalette.textSecondary)
+                    if let sp = selectedPoint {
+                        Text("\(sp.stage): \(sp.value)")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(sp.color)
+                            .transition(.opacity.combined(with: .scale))
+                    } else {
+                        Text("\(ov.funnel.campaigns) active campaign(s) · drag chart to inspect")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(ProspectraPalette.textSecondary)
+                    }
                 }
 
                 Spacer()
@@ -399,6 +438,12 @@ struct OverviewView: View {
             }
 
             Chart(points) { pt in
+                if let selectedStage, selectedStage == pt.stage {
+                    RuleMark(x: .value("Selected", selectedStage))
+                        .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                        .foregroundStyle(pt.color.opacity(0.75))
+                }
+
                 if chartMode == 0 {
                     AreaMark(
                         x: .value("Stage", pt.stage),
@@ -407,7 +452,7 @@ struct OverviewView: View {
                     .interpolationMethod(.catmullRom)
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [ProspectraPalette.cobalt.opacity(0.44), ProspectraPalette.cobalt.opacity(0.01)],
+                            colors: [ProspectraPalette.sky.opacity(0.38), ProspectraPalette.aqua.opacity(0.10), .clear],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -418,15 +463,15 @@ struct OverviewView: View {
                         y: .value("Count", pt.value)
                     )
                     .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 2.6, lineCap: .round))
-                    .foregroundStyle(ProspectraPalette.brandGradient)
+                    .lineStyle(StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                    .foregroundStyle(ProspectraPalette.oceanGradient)
 
                     PointMark(
                         x: .value("Stage", pt.stage),
                         y: .value("Count", pt.value)
                     )
-                    .symbolSize(42)
-                    .foregroundStyle(.white)
+                    .symbolSize(selectedStage == pt.stage ? 95 : 42)
+                    .foregroundStyle(selectedStage == pt.stage ? pt.color : .white)
                 } else {
                     BarMark(
                         x: .value("Stage", pt.stage),
@@ -435,12 +480,17 @@ struct OverviewView: View {
                     .cornerRadius(7)
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [pt.color, pt.color.opacity(0.45)],
+                            colors: [pt.color, pt.color.opacity(0.38)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
+                    .opacity(selectedStage == nil || selectedStage == pt.stage ? 1.0 : 0.45)
                 }
+            }
+            .chartXSelection(value: $selectedStage)
+            .onChange(of: selectedStage) { _, newVal in
+                if newVal != nil { Haptics.tick() }
             }
             .animation(.spring(response: 0.65, dampingFraction: 0.78), value: chartRevealed)
             .animation(.spring(response: 0.42, dampingFraction: 0.8), value: chartMode)
@@ -512,7 +562,7 @@ struct OverviewView: View {
                 value: ov.funnel.verifiedEmails,
                 subtitle: "\(ov.funnel.found) discovered",
                 icon: "checkmark.seal.fill",
-                color: ProspectraPalette.cobalt
+                color: ProspectraPalette.sky
             ) {
                 Haptics.tap()
                 telemetryRoute = TelemetryRoute(key: "verified_public_emails", title: "Verified Emails")
@@ -556,10 +606,16 @@ struct OverviewView: View {
                 HStack {
                     ZStack {
                         Circle()
-                            .fill(color.opacity(0.16))
-                            .frame(width: 32, height: 32)
+                            .fill(
+                                LinearGradient(
+                                    colors: [color.opacity(0.28), color.opacity(0.08)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 34, height: 34)
                         Image(systemName: icon)
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(color)
                     }
                     Spacer()
@@ -569,10 +625,11 @@ struct OverviewView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(value)")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(ProspectraPalette.textPrimary)
-                        .contentTransition(.numericText())
+                    AnimatedCountText(
+                        value: value,
+                        font: .system(size: 28, weight: .bold, design: .rounded),
+                        color: ProspectraPalette.textPrimary
+                    )
                     Text(title)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(ProspectraPalette.textSecondary)
@@ -583,9 +640,9 @@ struct OverviewView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .designerCard(radius: 20, padding: 15)
+            .designerCard(radius: 20, padding: 15, accent: color)
         }
-        .buttonStyle(TactileButtonStyle())
+        .buttonStyle(TactileButtonStyle(scale: 0.96))
     }
 
     // MARK: - Verification Telemetry Strip

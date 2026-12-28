@@ -9,6 +9,7 @@ struct QueueView: View {
     @State private var statusBanner: String?
     @State private var approveBurst = 0
     @State private var pulseApprove = false
+    @State private var topDragRatio: CGFloat = 0
     @Namespace private var queueNS
 
     private let queueSyncTimer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
@@ -130,18 +131,25 @@ struct QueueView: View {
         VStack(spacing: 18) {
             ZStack {
                 ForEach(Array(drafts.prefix(3).enumerated()).reversed(), id: \.element.id) { idx, draft in
+                    let lift = idx == 1 ? min(topDragRatio, 1.0) : (idx == 2 ? min(topDragRatio * 0.6, 1.0) : 0)
+                    let baseScale: CGFloat = idx == 0 ? 1.0 : (idx == 1 ? 0.94 : 0.88)
+                    let liveScale: CGFloat = baseScale + (idx > 0 ? 0.06 * lift : 0)
+                    let baseOffset: CGFloat = CGFloat(idx) * 16
+                    let liveOffset: CGFloat = baseOffset - (idx > 0 ? 16 * lift : 0)
+
                     SwipeableDraftCard(
                         draft: draft,
                         isTop: idx == 0,
+                        dragRatio: $topDragRatio,
                         onApprove: { approve(draft) },
                         onDiscard: { discard(draft) },
                         onEdit: { editingDraft = draft }
                     )
-                    .scaleEffect(idx == 0 ? 1.0 : (idx == 1 ? 0.95 : 0.90))
-                    .offset(y: CGFloat(idx) * 14)
-                    .opacity(idx == 0 ? 1.0 : (idx == 1 ? 0.72 : 0.42))
+                    .scaleEffect(liveScale)
+                    .offset(y: liveOffset)
+                    .opacity(idx == 0 ? 1.0 : (idx == 1 ? (0.76 + 0.24 * Double(lift)) : 0.46))
                     .allowsHitTesting(idx == 0)
-                    .animation(.spring(response: 0.38, dampingFraction: 0.8), value: drafts.map(\.id))
+                    .animation(.spring(response: 0.38, dampingFraction: 0.78), value: drafts.map(\.id))
                 }
             }
             .padding(.horizontal, 18)
@@ -296,6 +304,7 @@ struct QueueView: View {
                     }
                     .designerCard(radius: 22, padding: 16)
                     .staggerEntrance(index: idx)
+                    .creativeScrollMotion()
                 }
             }
             .padding(.horizontal, 18)
@@ -405,6 +414,7 @@ struct QueueView: View {
 private struct SwipeableDraftCard: View {
     let draft: DraftSequenceItem
     let isTop: Bool
+    @Binding var dragRatio: CGFloat
     let onApprove: () -> Void
     let onDiscard: () -> Void
     let onEdit: () -> Void
@@ -547,28 +557,34 @@ private struct SwipeableDraftCard: View {
                 .onChanged { value in
                     guard isTop else { return }
                     offset = value.translation
+                    dragRatio = min(abs(value.translation.width) / 120.0, 1.0)
                 }
                 .onEnded { value in
                     guard isTop else { return }
                     if value.translation.width > 115 {
                         withAnimation(.easeOut(duration: 0.22)) {
                             offset = CGSize(width: 520, height: 40)
+                            dragRatio = 1.0
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
                             onApprove()
                             offset = .zero
+                            dragRatio = 0
                         }
                     } else if value.translation.width < -115 {
                         withAnimation(.easeOut(duration: 0.22)) {
                             offset = CGSize(width: -520, height: 40)
+                            dragRatio = 1.0
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
                             onDiscard()
                             offset = .zero
+                            dragRatio = 0
                         }
                     } else {
                         withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
                             offset = .zero
+                            dragRatio = 0
                         }
                     }
                 }

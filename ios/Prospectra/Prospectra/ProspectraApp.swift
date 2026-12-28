@@ -5,6 +5,7 @@ import BackgroundTasks
 struct ProspectraApp: App {
     @StateObject private var api = APIClient()
     @State private var selectedTab = 0
+    @State private var previousTab = 0
     @State private var telemetryRoute: TelemetryRoute?
     @State private var queueBadge = 0
     @State private var inboxBadge = 0
@@ -21,6 +22,13 @@ struct ProspectraApp: App {
             Group {
                 if api.isAuthenticated {
                     ZStack(alignment: .bottom) {
+                        let tabTransition: AnyTransition = .asymmetric(
+                            insertion: .move(edge: selectedTab >= previousTab ? .trailing : .leading)
+                                .combined(with: .opacity)
+                                .combined(with: .scale(scale: 0.97)),
+                            removal: .opacity.combined(with: .scale(scale: 0.97))
+                        )
+
                         ZStack {
                             switch selectedTab {
                             case 0:
@@ -30,23 +38,26 @@ struct ProspectraApp: App {
                                     queueBadge: $queueBadge,
                                     inboxBadge: $inboxBadge
                                 )
-                                .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                                .transition(tabTransition)
                             case 1:
                                 QueueView()
-                                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                                    .transition(tabTransition)
                             case 2:
                                 LeadsView(telemetryRoute: $telemetryRoute)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                                    .transition(tabTransition)
                             case 3:
                                 InboxView()
-                                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                                    .transition(tabTransition)
                             default:
                                 SettingsView()
-                                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                                    .transition(tabTransition)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedTab)
+                        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: selectedTab)
+                        .onChange(of: selectedTab) { oldVal, _ in
+                            previousTab = oldVal
+                        }
 
                         FloatingCapsuleDock(
                             selectedTab: $selectedTab,

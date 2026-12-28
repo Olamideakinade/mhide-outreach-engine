@@ -90,6 +90,7 @@ struct InboxView: View {
                                     }
                                     .buttonStyle(TactileButtonStyle(scale: 0.98))
                                     .staggerEntrance(index: min(idx, 6))
+                                    .creativeScrollMotion()
                                 }
                             }
                             .padding(.horizontal, 18)
