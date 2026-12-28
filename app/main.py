@@ -2588,6 +2588,8 @@ def create_app() -> FastAPI:
         if payload.offer_summary is not None:
             set_runtime_setting(db, "offer_summary", payload.offer_summary.strip())
         if payload.reset_circuit_breaker:
+            from datetime import datetime, timezone
+
             set_runtime_setting(db, "circuit_breaker_tripped", False)
             set_runtime_setting(db, "circuit_breaker_reason", "")
             set_runtime_setting(db, "circuit_breaker_reset_at", datetime.now(timezone.utc).isoformat())
