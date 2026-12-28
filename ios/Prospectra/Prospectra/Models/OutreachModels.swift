@@ -370,6 +370,22 @@ struct SuppressionItem: Codable, Identifiable {
     }
 }
 
+struct SearchProviderStatusResponse: Codable {
+    let provider: String
+    let hasBraveKey: Bool
+    let hasYepKey: Bool
+    let ddgsAvailable: Bool
+    let quotaExhausted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case provider
+        case hasBraveKey = "has_brave_key"
+        case hasYepKey = "has_yep_key"
+        case ddgsAvailable = "ddgs_available"
+        case quotaExhausted = "quota_exhausted"
+    }
+}
+
 // MARK: - Navigation Filter Bridge
 
 struct TelemetryRoute: Equatable {

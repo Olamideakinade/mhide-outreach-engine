@@ -178,8 +178,11 @@ async def run_buyer_radar_scan(
     import asyncio
 
     cfg = settings or get_settings()
-    api_key = (cfg.search_api_key or "").strip()
-    use_brave = bool(api_key and cfg.search_api_provider == "brave")
+    rt_provider = str(get_runtime_setting(db, "search_api_provider", "") or cfg.search_api_provider or "ddgs").strip().lower()
+    brave_key = str(get_runtime_setting(db, "brave_api_key", "") or cfg.search_api_key or "").strip()
+    yep_key = str(get_runtime_setting(db, "yep_api_key", "") or cfg.yep_api_key or "").strip()
+    use_brave = bool(brave_key and (rt_provider in ("brave", "auto") or cfg.search_api_provider == "brave"))
+    use_yep = bool(yep_key and rt_provider == "yep")
 
     existing = get_runtime_setting(db, RADAR_SETTING_KEY, [])
     if not isinstance(existing, list):
@@ -188,7 +191,7 @@ async def run_buyer_radar_scan(
 
     headers = {
         "Accept": "application/json",
-        "X-Subscription-Token": api_key,
+        "X-Subscription-Token": brave_key,
     }
     now_iso = datetime.now(timezone.utc).isoformat()
     new_items: list[dict[str, Any]] = []
@@ -198,7 +201,31 @@ async def run_buyer_radar_scan(
     async with httpx.AsyncClient(timeout=12.0, transport=transport) as client:
         for source_label, query in _RADAR_QUERIES:
             combined_results: list[dict[str, Any]] = []
-            if use_brave and not brave_blocked:
+            # 1. Yep Search API (Ahrefs) if selected
+            if use_yep and transport is None:
+                try:
+                    y_resp = await client.post(
+                        "https://platform.yep.com/api/search",
+                        headers={"Authorization": f"Bearer {yep_key}", "Content-Type": "application/json"},
+                        json={"query": query, "limit": 8},
+                    )
+                    if y_resp.status_code == 200:
+                        y_data = y_resp.json()
+                        for r in (y_data.get("results") or y_data.get("data") or []):
+                            u = str(r.get("url") or r.get("href") or "").strip()
+                            t = str(r.get("title") or "").strip()
+                            d = str(r.get("snippet") or r.get("description") or "").strip()
+                            if u and t:
+                                combined_results.append({"url": u, "title": t, "description": d})
+                    elif y_resp.status_code in (401, 402, 403, 429) and cfg.app_env != "test" and cfg.telegram_bot_token.strip():
+                        try:
+                            send_telegram_message(db, f"⚠️ Yep Search API returned HTTP {y_resp.status_code} — auto-switching to free DDGS fallback.", settings=cfg)
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    logger.debug("Yep radar query failed: %s", exc)
+            # 2. Brave Search API if configured
+            if not combined_results and use_brave and not brave_blocked:
                 # Scan past 24 hours ("pd") first for first-to-reply speed; supplement with past week ("pw") if sparse
                 for freshness in ("pd", "pw"):
                     try:

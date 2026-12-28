@@ -235,6 +235,13 @@ class AutopilotUpdateRequest(BaseModel):
     min_queue: int | None = Field(default=None, ge=1, le=50)
 
 
+class SearchProviderUpdateRequest(BaseModel):
+    """Switch active search provider (brave | yep | ddgs) and update its API key live."""
+
+    provider: Literal["brave", "yep", "ddgs", "none"]
+    api_key: str = ""
+
+
 class QuickSendEmailPayload(BaseModel):
     """Payload to send a direct personalized email straight from the app."""
 
@@ -4108,6 +4115,58 @@ def create_app() -> FastAPI:
             "radar_new": int(radar_res.get("new_found") or 0),
             "radar_total": int(radar_res.get("total_stored") or 0),
             "recent_leads": recent_leads,
+        }
+
+    @app.get("/settings/search-provider", tags=["config"])
+    def get_search_provider_config(db: Session = Depends(get_db)) -> dict[str, Any]:
+        from app.adapters.search_api import get_search_provider_health
+
+        cfg = get_settings()
+        rt_provider = str(get_runtime_setting(db, "search_api_provider", "") or cfg.search_api_provider or "ddgs")
+        has_brave = bool(str(get_runtime_setting(db, "brave_api_key", "") or cfg.search_api_key or "").strip())
+        has_yep = bool(str(get_runtime_setting(db, "yep_api_key", "") or cfg.yep_api_key or "").strip())
+        health = get_search_provider_health()
+        return {
+            "provider": rt_provider,
+            "has_brave_key": has_brave,
+            "has_yep_key": has_yep,
+            "ddgs_available": True,
+            "quota_exhausted": bool(health.get("quota_exhausted")),
+            "providers_health": health.get("providers") or {},
+        }
+
+    @app.patch("/settings/search-provider", tags=["config"])
+    def update_search_provider_config(
+        payload: SearchProviderUpdateRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        from app.services.env_store import update_env_values
+
+        cfg = get_settings()
+        prov = payload.provider.strip().lower()
+        clean_key = (payload.api_key or "").strip()
+
+        set_runtime_setting(db, "search_api_provider", prov)
+        env_updates: dict[str, str] = {"SEARCH_API_PROVIDER": prov}
+        if clean_key:
+            if prov == "yep":
+                set_runtime_setting(db, "yep_api_key", clean_key)
+                env_updates["YEP_API_KEY"] = clean_key
+            elif prov == "brave":
+                set_runtime_setting(db, "brave_api_key", clean_key)
+                env_updates["SEARCH_API_KEY"] = clean_key
+
+        if cfg.app_env != "test":
+            try:
+                update_env_values(env_updates)
+                get_settings.cache_clear()
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "provider": prov,
+            "key_updated": bool(clean_key),
         }
 
     @app.post("/email/quick-send", tags=["outreach"])

@@ -6,6 +6,9 @@ struct SettingsView: View {
     @State private var suppressions: [SuppressionItem] = []
     @State private var newSuppressValue = ""
     @State private var sfxEnabled = SoundEngine.shared.isEnabled
+    @State private var searchProvider: String = "ddgs"
+    @State private var newSearchApiKey: String = ""
+    @State private var searchQuotaExhausted: Bool = false
     @State private var isUpdating = false
     @State private var toast: String?
 
@@ -143,6 +146,72 @@ struct SettingsView: View {
                         } else {
                             ShimmerCard(height: 220)
                         }
+
+                        // Search Engine Switcher & Live API Key Manager
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text("Search Engine")
+                                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.textPrimary)
+                                Spacer()
+                                if searchQuotaExhausted {
+                                    PillTag(text: "QUOTA LOW", color: ProspectraPalette.coral)
+                                } else {
+                                    PillTag(text: searchProvider.uppercased(), color: ProspectraPalette.modernGreen)
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                ForEach(["brave", "yep", "ddgs"], id: \.self) { prov in
+                                    let active = searchProvider == prov
+                                    Button {
+                                        Haptics.tick()
+                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                                            searchProvider = prov
+                                        }
+                                    } label: {
+                                        Text(prov == "ddgs" ? "DDGS (Free)" : prov.capitalized)
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 8.5)
+                                            .background(Capsule().fill(active ? Color.white : ProspectraPalette.surfaceHigh))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            if searchProvider != "ddgs" {
+                                SecureField("Paste \(searchProvider.capitalized) API key…", text: $newSearchApiKey)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(ProspectraPalette.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(ProspectraPalette.surfaceHigh)
+                                    )
+                            }
+
+                            Button {
+                                saveSearchProvider()
+                            } label: {
+                                Text("Save Search Engine")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10.5)
+                                    .background(Capsule().fill(Color.white))
+                                    .metallicShimmer()
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                            .disabled(isUpdating)
+                        }
+                        .designerCard(radius: 22, padding: 16)
+                        .staggerEntrance(index: 2)
+                        .creativeScrollMotion()
 
                         // Suppression / Do-Not-Contact
                         VStack(alignment: .leading, spacing: 12) {
@@ -303,6 +372,31 @@ struct SettingsView: View {
     private func loadAll() async {
         overview = try? await api.fetchOverview()
         suppressions = (try? await api.fetchSuppression()) ?? []
+        if let sp = try? await api.fetchSearchProvider() {
+            searchProvider = sp.provider
+            searchQuotaExhausted = sp.quotaExhausted
+            if sp.quotaExhausted {
+                NotificationManager.shared.sendTestNotification()
+            }
+        }
+    }
+
+    private func saveSearchProvider() {
+        Haptics.impact()
+        isUpdating = true
+        Task {
+            do {
+                try await api.updateSearchProvider(provider: searchProvider, apiKey: newSearchApiKey)
+                newSearchApiKey = ""
+                searchQuotaExhausted = false
+                Haptics.success()
+                showToast("Switched to \(searchProvider.uppercased())")
+            } catch {
+                Haptics.error()
+                showToast("Failed: \(error.localizedDescription)")
+            }
+            isUpdating = false
+        }
     }
 
     private func patchRuntime(_ patch: [String: Any], label: String) {

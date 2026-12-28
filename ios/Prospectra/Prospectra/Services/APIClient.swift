@@ -387,6 +387,17 @@ final class APIClient: ObservableObject {
         try await requestNoContent("POST", path: "/radar/\(id)/status?status=\(status)")
     }
 
+    func fetchSearchProvider() async throws -> SearchProviderStatusResponse {
+        try await request("GET", path: "/settings/search-provider")
+    }
+
+    func updateSearchProvider(provider: String, apiKey: String) async throws {
+        try await requestNoContent("PATCH", path: "/settings/search-provider", body: [
+            "provider": provider,
+            "api_key": apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        ])
+    }
+
     // MARK: - Campaigns & Self-Serve Generation Studio
 
     func fetchPresets() async throws -> PresetsResponse {

@@ -75,8 +75,9 @@ class Settings(BaseSettings):
     overpass_user_agent: str = "MhideOutreachEngine/0.1 (contact: mhide.dev@gmail.com)"
     pagespeed_api_key: str = ""
     google_places_api_key: str = ""
-    search_api_provider: Literal["none", "brave", "google_cse"] = "none"
+    search_api_provider: Literal["none", "brave", "yep", "google_cse", "ddgs"] = "none"
     search_api_key: str = ""
+    yep_api_key: str = ""
     search_engine_id: str = ""
     companies_house_api_key: str = ""
 
