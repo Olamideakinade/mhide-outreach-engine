@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var savedBraveKey: String = ""
     @State private var savedYepKey: String = ""
     @State private var searchQuotaExhausted: Bool = false
+    @State private var isTestingSearch: Bool = false
+    @State private var searchTestResult: SearchProviderTestResponse? = nil
     @State private var isUpdating = false
     @State private var toast: String?
 
@@ -214,19 +216,57 @@ struct SettingsView: View {
                                 )
                             }
 
-                            Button {
-                                saveSearchProvider()
-                            } label: {
-                                Text("Save Search Engine")
-                                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                                    .foregroundStyle(Color.black)
-                                    .frame(maxWidth: .infinity)
+                            HStack(spacing: 8) {
+                                Button {
+                                    saveSearchProvider()
+                                } label: {
+                                    Text("Save Search Engine")
+                                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                                        .foregroundStyle(Color.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10.5)
+                                        .background(Capsule().fill(Color.white))
+                                        .metallicShimmer()
+                                }
+                                .buttonStyle(TactileButtonStyle())
+                                .disabled(isUpdating)
+
+                                Button {
+                                    testSearchEnginesLive()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if isTestingSearch {
+                                            ProgressView().scaleEffect(0.72).tint(ProspectraPalette.modernGreen)
+                                        } else {
+                                            Image(systemName: "bolt.horizontal.circle.fill")
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(ProspectraPalette.modernGreen)
+                                        }
+                                        Text(isTestingSearch ? "Testing…" : "Test Live")
+                                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .padding(.horizontal, 14)
                                     .padding(.vertical, 10.5)
-                                    .background(Capsule().fill(Color.white))
-                                    .metallicShimmer()
+                                    .liquidGlassCapsule(interactive: true)
+                                }
+                                .buttonStyle(TactileButtonStyle())
+                                .disabled(isTestingSearch)
                             }
-                            .buttonStyle(TactileButtonStyle())
-                            .disabled(isUpdating)
+
+                            if let tr = searchTestResult {
+                                HStack(spacing: 6) {
+                                    ForEach(["yep", "brave", "ddgs"], id: \.self) { eng in
+                                        if let chk = tr.engines[eng] {
+                                            PillTag(
+                                                text: "\(eng.uppercased()) \(chk.ok ? "✓ \(chk.count)" : "✕")",
+                                                color: chk.ok ? ProspectraPalette.modernGreen : ProspectraPalette.amber
+                                            )
+                                        }
+                                    }
+                                }
+                                .transition(.scale(scale: 0.94).combined(with: .opacity))
+                            }
                         }
                         .designerCard(radius: 22, padding: 16)
                         .staggerEntrance(index: 2)
@@ -406,15 +446,47 @@ struct SettingsView: View {
         Task {
             do {
                 try await api.updateSearchProvider(provider: searchProvider, apiKey: newSearchApiKey)
-                newSearchApiKey = ""
+                if searchProvider == "brave", !newSearchApiKey.isEmpty {
+                    savedBraveKey = newSearchApiKey
+                } else if searchProvider == "yep", !newSearchApiKey.isEmpty {
+                    savedYepKey = newSearchApiKey
+                }
                 searchQuotaExhausted = false
                 Haptics.success()
-                showToast("Switched to \(searchProvider.uppercased())")
+                api.flashIsland("Search engine switched to \(searchProvider.uppercased())")
+                showToast("Saved \(searchProvider.uppercased()) + auto-failover active")
             } catch {
                 Haptics.error()
                 showToast("Failed: \(error.localizedDescription)")
             }
             isUpdating = false
+        }
+    }
+
+    private func testSearchEnginesLive() {
+        Haptics.impact()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            isTestingSearch = true
+        }
+        Task {
+            do {
+                let res = try await api.testSearchProviders()
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                    searchTestResult = res
+                    if res.ok { searchQuotaExhausted = false }
+                }
+                if res.ok {
+                    Haptics.success()
+                    showToast("Live search verified!")
+                } else {
+                    Haptics.warning()
+                    showToast("Check engine badges below")
+                }
+            } catch {
+                Haptics.error()
+                showToast("Test error: \(error.localizedDescription)")
+            }
+            withAnimation { isTestingSearch = false }
         }
     }
 

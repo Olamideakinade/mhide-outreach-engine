@@ -398,6 +398,10 @@ final class APIClient: ObservableObject {
         ])
     }
 
+    func testSearchProviders() async throws -> SearchProviderTestResponse {
+        try await request("POST", path: "/settings/search-provider/test", retries: 1)
+    }
+
     // MARK: - Campaigns & Self-Serve Generation Studio
 
     func fetchPresets() async throws -> PresetsResponse {
@@ -439,11 +443,11 @@ final class APIClient: ObservableObject {
         ])
     }
 
-    func startCampaignPipeline(campaignId: Int, discoverLimit: Int = 25) async throws -> JobLaunchResponse {
+    func startCampaignPipeline(campaignId: Int, discoverLimit: Int = 25, useCache: Bool = false) async throws -> JobLaunchResponse {
         try await request("POST", path: "/campaigns/\(campaignId)/pipeline-jobs", body: [
             "discover_limit": discoverLimit,
             "use_pagespeed": false,
-            "use_cache": true
+            "use_cache": useCache
         ])
     }
 

@@ -195,15 +195,15 @@ struct CampaignsView: View {
         let pct = Double(max(0, min(job.percent, 100))) / 100.0
         let running = !job.isFinished
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 12) {
                 if running {
-                    OrbitalRadarRing(size: 32, color: .white)
+                    SonicRadarSweepView(size: 36, color: ProspectraPalette.modernGreen, fast: true)
                 } else {
                     ZStack {
                         Circle()
                             .fill((job.isSuccess ? ProspectraPalette.emerald : ProspectraPalette.coral).opacity(0.18))
-                            .frame(width: 32, height: 32)
+                            .frame(width: 34, height: 34)
                         Image(systemName: job.isSuccess ? "checkmark" : "xmark")
                             .font(.system(size: 13, weight: .black))
                             .foregroundStyle(job.isSuccess ? ProspectraPalette.emerald : ProspectraPalette.coral)
@@ -215,7 +215,7 @@ struct CampaignsView: View {
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(job.detail ?? job.error ?? (running ? "Discovering & drafting…" : "Finished"))
+                    Text(job.detail ?? job.error ?? (running ? "Multi-engine Yep + Brave + DDGS sweep…" : "Finished"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(ProspectraPalette.textSecondary)
                         .lineLimit(2)
@@ -231,6 +231,15 @@ struct CampaignsView: View {
                 Text("%")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(ProspectraPalette.textMuted)
+            }
+
+            if job.kind == "pipeline" || job.stageIndex != nil {
+                PipelineConstellationRail(
+                    activeIndex: job.stageIndex ?? 0,
+                    isFinished: job.isFinished,
+                    isSuccess: job.isSuccess
+                )
+                .padding(.top, 2)
             }
 
             // Crisp White Animated Progress Slider
@@ -271,6 +280,11 @@ struct CampaignsView: View {
             }
         }
         .padding(16)
+        .overlay {
+            if running {
+                AnimatedBorderBeam(cornerRadius: 22, color: ProspectraPalette.modernGreen)
+            }
+        }
         .liquidGlassCard(radius: 22)
     }
 
@@ -542,7 +556,11 @@ struct CampaignsView: View {
         Haptics.impact()
         Task {
             do {
-                let launched = try await api.startCampaignPipeline(campaignId: camp.id, discoverLimit: 25)
+                let launched = try await api.startCampaignPipeline(
+                    campaignId: camp.id,
+                    discoverLimit: 25,
+                    useCache: false
+                )
                 showToast("Pipeline started for \(camp.city)!")
                 pollJob(launched.jobId)
             } catch {

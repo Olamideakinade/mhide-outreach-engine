@@ -64,6 +64,23 @@ struct ProspectraApp: App {
                             inboxBadge: inboxBadge
                         )
                     }
+                    .overlay(alignment: .top) {
+                        if let alert = api.islandAlert {
+                            HStack(spacing: 8) {
+                                LiveSignalWave(color: ProspectraPalette.modernGreen, active: true)
+                                Text(alert)
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .liquidGlassCapsule(interactive: false)
+                            .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
+                            .padding(.top, 8)
+                            .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.92)))
+                        }
+                    }
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
                     .onAppear {

@@ -7,12 +7,44 @@ struct OverviewResponse: Codable {
     let autopilot: AutopilotStatus
     let funnel: FunnelCounts
     let accuracyMetrics: AccuracyMetrics?
+    let warmSignals: [WarmSignalItem]?
     let recentLogs: [ActivityLogItem]?
 
     enum CodingKeys: String, CodingKey {
         case status, autopilot, funnel
         case accuracyMetrics = "accuracy_metrics"
+        case warmSignals = "warm_signals"
         case recentLogs = "recent_logs"
+    }
+}
+
+struct WarmSignalItem: Codable, Identifiable {
+    let leadId: Int
+    let businessName: String
+    let city: String
+    let countryCode: String?
+    let primaryEmail: String?
+    let whatsappUrl: String?
+    let auditViews: Int
+    let emailOpens: Int
+    let signalLabel: String
+    let engagedAt: String?
+    let suggestedFollowup: String
+
+    var id: Int { leadId }
+
+    enum CodingKeys: String, CodingKey {
+        case city
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case countryCode = "country_code"
+        case primaryEmail = "primary_email"
+        case whatsappUrl = "whatsapp_url"
+        case auditViews = "audit_views"
+        case emailOpens = "email_opens"
+        case signalLabel = "signal_label"
+        case engagedAt = "engaged_at"
+        case suggestedFollowup = "suggested_followup"
     }
 }
 
@@ -390,6 +422,24 @@ struct SearchProviderStatusResponse: Codable {
     }
 }
 
+struct SearchEngineSingleCheck: Codable {
+    let ok: Bool
+    let count: Int
+    let status: String
+    let error: String?
+}
+
+struct SearchProviderTestResponse: Codable {
+    let ok: Bool
+    let activeProvider: String
+    let engines: [String: SearchEngineSingleCheck]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, engines
+        case activeProvider = "active_provider"
+    }
+}
+
 // MARK: - Navigation Filter Bridge
 
 struct TelemetryRoute: Equatable {
@@ -425,6 +475,7 @@ struct RadarOpportunityItem: Codable, Identifiable {
     let suggestedPitch: String
     let discoveredAt: String
     let category: String?
+    let contactEmail: String?
     let status: String
 
     enum CodingKeys: String, CodingKey {
@@ -434,6 +485,7 @@ struct RadarOpportunityItem: Codable, Identifiable {
         case matchedProjectUrl = "matched_project_url"
         case suggestedPitch = "suggested_pitch"
         case discoveredAt = "discovered_at"
+        case contactEmail = "contact_email"
     }
 }
 

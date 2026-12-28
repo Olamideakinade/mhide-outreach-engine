@@ -50,11 +50,53 @@ enum ProspectraPalette {
     )
 }
 
-// MARK: - Pure Solid Black Backdrop
+// MARK: - Pure Solid Black Backdrop + GPU Micro-Constellation Drift
 
 struct ProspectraBackdrop: View {
     var body: some View {
-        Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black
+
+            TimelineView(.animation(minimumInterval: 1.0 / 28.0)) { timeline in
+                Canvas { context, size in
+                    let t = timeline.date.timeIntervalSinceReferenceDate
+                    // Subtle breathing top-center emerald horizon whisper on pure #000000
+                    let breath = 0.055 + 0.025 * sin(t * 0.9)
+                    let topRect = CGRect(x: -size.width * 0.2, y: -90, width: size.width * 1.4, height: 220)
+                    context.fill(
+                        Path(ellipseIn: topRect),
+                        with: .radialGradient(
+                            Gradient(colors: [
+                                Color(red: 0.133, green: 0.773, blue: 0.369).opacity(breath),
+                                .clear
+                            ]),
+                            center: CGPoint(x: size.width * 0.5, y: 0),
+                            startRadius: 4,
+                            endRadius: size.width * 0.72
+                        )
+                    )
+
+                    // 22 drifting deep-space silver & emerald micro-motes
+                    for i in 0..<22 {
+                        let seed = Double(i) * 37.13
+                        let speed = 6.0 + Double(i % 5) * 2.8
+                        let rawX = (sin(seed) * 0.5 + 0.5) * Double(size.width) + sin(t * 0.35 + seed) * 14.0
+                        let rawY = (fmod((cos(seed) * 0.5 + 0.5) * Double(size.height) - t * speed, Double(max(size.height, 1))) + Double(size.height))
+                        let y = fmod(rawY, Double(max(size.height, 1)))
+                        let twinkle = 0.10 + 0.16 * (0.5 + 0.5 * sin(t * 1.7 + seed))
+                        let r = CGFloat(1.1 + Double(i % 3) * 0.55)
+                        let isEmerald = (i % 4 == 0)
+                        let dotColor = isEmerald
+                            ? Color(red: 0.133, green: 0.773, blue: 0.369).opacity(twinkle * 1.25)
+                            : Color.white.opacity(twinkle)
+                        let rect = CGRect(x: CGFloat(rawX) - r, y: CGFloat(y) - r, width: r * 2, height: r * 2)
+                        context.fill(Path(ellipseIn: rect), with: .color(dotColor))
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -686,7 +728,7 @@ struct MiniScoreRing: View {
     }
 }
 
-// MARK: - Crisp Monochrome Sparkle Burst
+// MARK: - Supernova Shockwave + Multi-Ring Emerald/Silver Starburst
 
 struct SparkleBurstOverlay: View {
     let trigger: Int
@@ -694,25 +736,218 @@ struct SparkleBurstOverlay: View {
 
     var body: some View {
         ZStack {
-            ForEach(0..<14, id: \.self) { i in
-                let angle = Double(i) * (360.0 / 14.0) * .pi / 180.0
-                let radius: CGFloat = animating ? CGFloat(68 + (i % 3) * 24) : 4
+            // Expanding shockwave halo ring
+            Circle()
+                .stroke(
+                    LinearGradient(
+                        colors: [ProspectraPalette.modernGreen, Color.white.opacity(0.6)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: animating ? 0.6 : 3.2
+                )
+                .frame(width: animating ? 210 : 16, height: animating ? 210 : 16)
+                .opacity(animating ? 0 : 0.75)
+
+            ForEach(0..<20, id: \.self) { i in
+                let angle = Double(i) * (360.0 / 20.0) * .pi / 180.0
+                let radius: CGFloat = animating ? CGFloat(74 + (i % 4) * 26) : 4
                 Circle()
-                    .fill(i % 3 == 0 ? ProspectraPalette.emerald : Color.white)
-                    .frame(width: CGFloat(4 + (i % 2) * 2), height: CGFloat(4 + (i % 2) * 2))
+                    .fill(i % 2 == 0 ? ProspectraPalette.modernGreen : Color.white)
+                    .frame(width: CGFloat(3.5 + Double(i % 3) * 1.8), height: CGFloat(3.5 + Double(i % 3) * 1.8))
+                    .shadow(color: ProspectraPalette.modernGreen.opacity(0.7), radius: 5)
                     .offset(x: cos(angle) * radius, y: sin(angle) * radius)
-                    .scaleEffect(animating ? 0.1 : 1.1)
-                    .opacity(animating ? 0 : 0.9)
+                    .scaleEffect(animating ? 0.08 : 1.15)
+                    .opacity(animating ? 0 : 0.95)
             }
         }
         .allowsHitTesting(false)
         .onChange(of: trigger) { _, _ in
             animating = false
-            withAnimation(.spring(response: 0.56, dampingFraction: 0.72)) {
+            withAnimation(.spring(response: 0.62, dampingFraction: 0.70)) {
                 animating = true
             }
         }
         .opacity(trigger == 0 ? 0 : 1)
+    }
+}
+
+// MARK: - Live 360° Tactical Sonic Radar Scanner with Glowing Target Blips
+
+struct SonicRadarSweepView: View {
+    var size: CGFloat = 40
+    var color: Color = ProspectraPalette.modernGreen
+    var fast: Bool = false
+    @State private var angle: Double = 0
+    @State private var blipPulse = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                        .strokeBorder(color.opacity(0.28), lineWidth: 0.85)
+                )
+
+            // Concentric radar rings
+            Circle()
+                .stroke(color.opacity(0.18), lineWidth: 0.8)
+                .frame(width: size * 0.74, height: size * 0.74)
+            Circle()
+                .stroke(color.opacity(0.14), lineWidth: 0.7)
+                .frame(width: size * 0.44, height: size * 0.44)
+
+            // Rotating Conic Radar Beam
+            Circle()
+                .fill(
+                    AngularGradient(
+                        gradient: Gradient(colors: [
+                            .clear,
+                            .clear,
+                            color.opacity(0.06),
+                            color.opacity(0.42),
+                        ]),
+                        center: .center
+                    )
+                )
+                .frame(width: size * 0.76, height: size * 0.76)
+                .rotationEffect(.degrees(angle))
+
+            // Glowing live target blips
+            Circle()
+                .fill(Color.white)
+                .frame(width: 3.6, height: 3.6)
+                .shadow(color: color, radius: 4)
+                .offset(x: size * 0.17, y: -size * 0.15)
+                .scaleEffect(blipPulse ? 1.25 : 0.75)
+
+            Circle()
+                .fill(color)
+                .frame(width: 3.2, height: 3.2)
+                .shadow(color: color, radius: 3.5)
+                .offset(x: -size * 0.18, y: size * 0.14)
+                .scaleEffect(blipPulse ? 0.75 : 1.25)
+
+            // Center beacon
+            Circle()
+                .fill(Color.white)
+                .frame(width: 4.2, height: 4.2)
+                .shadow(color: color, radius: 4)
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            withAnimation(.linear(duration: fast ? 1.25 : 2.6).repeatForever(autoreverses: false)) {
+                angle = 360
+            }
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                blipPulse = true
+            }
+        }
+    }
+}
+
+// MARK: - Live Telemetry ECG Traveling Pulse Wave
+
+struct LiveECGSignalStrip: View {
+    var color: Color = ProspectraPalette.modernGreen
+    var height: CGFloat = 18
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            Canvas { context, size in
+                let t = timeline.date.timeIntervalSinceReferenceDate * 2.4
+                var path = Path()
+                let midY = size.height * 0.5
+                let steps = max(28, Int(size.width / 2.5))
+                for s in 0...steps {
+                    let frac = Double(s) / Double(steps)
+                    let x = CGFloat(frac) * size.width
+                    let waveCenter = fmod(t, 1.4) - 0.2
+                    let dist = (frac - waveCenter) * 9.5
+                    let envelope = exp(-dist * dist)
+                    let spike = sin(dist * 7.5) * envelope * Double(size.height * 0.44)
+                    let pt = CGPoint(x: x, y: midY - CGFloat(spike))
+                    if s == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                }
+                context.stroke(
+                    path,
+                    with: .linearGradient(
+                        Gradient(colors: [color.opacity(0.18), color, Color.white, color.opacity(0.25)]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: size.width, y: 0)
+                    ),
+                    lineWidth: 1.6
+                )
+            }
+        }
+        .frame(height: height)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 5-Stage Illuminated Pipeline Constellation Rail
+
+struct PipelineConstellationRail: View {
+    let activeIndex: Int
+    let isFinished: Bool
+    let isSuccess: Bool
+
+    private let stages: [(String, String)] = [
+        ("Discover", "magnifyingglass"),
+        ("Audit", "globe"),
+        ("Reviews", "star.fill"),
+        ("Emails", "at"),
+        ("Drafts", "sparkles"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(0..<stages.count, id: \.self) { idx in
+                let done = isFinished ? isSuccess : (idx < activeIndex)
+                let current = !isFinished && idx == activeIndex
+
+                VStack(spacing: 5) {
+                    ZStack {
+                        if current {
+                            OrbitalRadarRing(size: 28, color: ProspectraPalette.modernGreen)
+                        } else {
+                            Circle()
+                                .fill(done ? ProspectraPalette.modernGreen : Color.white.opacity(0.08))
+                                .frame(width: 26, height: 26)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            done ? ProspectraPalette.modernGreen : Color.white.opacity(0.16),
+                                            lineWidth: 0.9
+                                        )
+                                )
+                        }
+                        Image(systemName: done ? "checkmark" : stages[idx].1)
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundStyle(done ? Color.black : (current ? .white : ProspectraPalette.textMuted))
+                    }
+                    .frame(width: 28, height: 28)
+
+                    Text(stages[idx].0)
+                        .font(.system(size: 9.5, weight: (done || current) ? .bold : .medium, design: .rounded))
+                        .foregroundStyle(done ? ProspectraPalette.modernGreen : (current ? .white : ProspectraPalette.textMuted))
+                }
+
+                if idx < stages.count - 1 {
+                    Rectangle()
+                        .fill(
+                            (isFinished && isSuccess) || idx < activeIndex
+                                ? ProspectraPalette.modernGreen
+                                : Color.white.opacity(0.12)
+                        )
+                        .frame(height: 1.6)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 14)
+                        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: activeIndex)
+                }
+            }
+        }
     }
 }
 

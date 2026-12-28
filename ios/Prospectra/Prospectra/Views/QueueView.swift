@@ -829,7 +829,14 @@ private struct SwipeableDraftCard: View {
                             lineWidth: abs(dragProgress) > 0.15 ? 2 : 1
                         )
                 )
-                .shadow(color: .black.opacity(0.45), radius: 22, x: 0, y: 12)
+                .shadow(
+                    color: dragProgress > 0.15
+                        ? ProspectraPalette.emerald.opacity(0.45 * dragProgress)
+                        : (dragProgress < -0.15 ? ProspectraPalette.coral.opacity(0.45 * -dragProgress) : .black.opacity(0.45)),
+                    radius: 26,
+                    x: 0,
+                    y: 12
+                )
         )
         .overlay(alignment: .topLeading) {
             if dragProgress > 0.15 {
