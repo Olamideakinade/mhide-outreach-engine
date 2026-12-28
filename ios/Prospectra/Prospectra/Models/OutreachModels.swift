@@ -374,6 +374,8 @@ struct SearchProviderStatusResponse: Codable {
     let provider: String
     let hasBraveKey: Bool
     let hasYepKey: Bool
+    let braveApiKey: String?
+    let yepApiKey: String?
     let ddgsAvailable: Bool
     let quotaExhausted: Bool
 
@@ -381,6 +383,8 @@ struct SearchProviderStatusResponse: Codable {
         case provider
         case hasBraveKey = "has_brave_key"
         case hasYepKey = "has_yep_key"
+        case braveApiKey = "brave_api_key"
+        case yepApiKey = "yep_api_key"
         case ddgsAvailable = "ddgs_available"
         case quotaExhausted = "quota_exhausted"
     }

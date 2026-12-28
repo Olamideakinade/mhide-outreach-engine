@@ -4123,13 +4123,15 @@ def create_app() -> FastAPI:
 
         cfg = get_settings()
         rt_provider = str(get_runtime_setting(db, "search_api_provider", "") or cfg.search_api_provider or "ddgs")
-        has_brave = bool(str(get_runtime_setting(db, "brave_api_key", "") or cfg.search_api_key or "").strip())
-        has_yep = bool(str(get_runtime_setting(db, "yep_api_key", "") or cfg.yep_api_key or "").strip())
+        brave_key = str(get_runtime_setting(db, "brave_api_key", "") or cfg.search_api_key or "").strip()
+        yep_key = str(get_runtime_setting(db, "yep_api_key", "") or cfg.yep_api_key or "").strip()
         health = get_search_provider_health()
         return {
             "provider": rt_provider,
-            "has_brave_key": has_brave,
-            "has_yep_key": has_yep,
+            "has_brave_key": bool(brave_key),
+            "has_yep_key": bool(yep_key),
+            "brave_api_key": brave_key,
+            "yep_api_key": yep_key,
             "ddgs_available": True,
             "quota_exhausted": bool(health.get("quota_exhausted")),
             "providers_health": health.get("providers") or {},

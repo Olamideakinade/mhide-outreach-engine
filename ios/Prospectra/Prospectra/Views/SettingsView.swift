@@ -6,8 +6,10 @@ struct SettingsView: View {
     @State private var suppressions: [SuppressionItem] = []
     @State private var newSuppressValue = ""
     @State private var sfxEnabled = SoundEngine.shared.isEnabled
-    @State private var searchProvider: String = "ddgs"
+    @State private var searchProvider: String = "brave"
     @State private var newSearchApiKey: String = ""
+    @State private var savedBraveKey: String = ""
+    @State private var savedYepKey: String = ""
     @State private var searchQuotaExhausted: Bool = false
     @State private var isUpdating = false
     @State private var toast: String?
@@ -168,6 +170,11 @@ struct SettingsView: View {
                                         Haptics.tick()
                                         withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
                                             searchProvider = prov
+                                            if prov == "brave" {
+                                                newSearchApiKey = savedBraveKey
+                                            } else if prov == "yep" {
+                                                newSearchApiKey = savedYepKey
+                                            }
                                         }
                                     } label: {
                                         Text(prov == "ddgs" ? "DDGS (Free)" : prov.capitalized)
@@ -182,17 +189,29 @@ struct SettingsView: View {
                             }
 
                             if searchProvider != "ddgs" {
-                                SecureField("Paste \(searchProvider.capitalized) API key…", text: $newSearchApiKey)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(ProspectraPalette.textPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 10)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(ProspectraPalette.surfaceHigh)
-                                    )
+                                HStack(spacing: 8) {
+                                    TextField("Paste \(searchProvider.capitalized) API key…", text: $newSearchApiKey)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(ProspectraPalette.textPrimary)
+                                    if !newSearchApiKey.isEmpty {
+                                        Button {
+                                            Haptics.tap()
+                                            newSearchApiKey = ""
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundStyle(ProspectraPalette.textMuted)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(ProspectraPalette.surfaceHigh)
+                                )
                             }
 
                             Button {
@@ -374,10 +393,10 @@ struct SettingsView: View {
         suppressions = (try? await api.fetchSuppression()) ?? []
         if let sp = try? await api.fetchSearchProvider() {
             searchProvider = sp.provider
+            savedBraveKey = sp.braveApiKey ?? ""
+            savedYepKey = sp.yepApiKey ?? ""
+            newSearchApiKey = sp.provider == "yep" ? savedYepKey : savedBraveKey
             searchQuotaExhausted = sp.quotaExhausted
-            if sp.quotaExhausted {
-                NotificationManager.shared.sendTestNotification()
-            }
         }
     }
 
