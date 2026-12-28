@@ -1,0 +1,452 @@
+import Foundation
+
+// MARK: - Overview & Telemetry
+
+struct OverviewResponse: Codable {
+    let status: RuntimeStatus
+    let autopilot: AutopilotStatus
+    let funnel: FunnelCounts
+    let accuracyMetrics: AccuracyMetrics?
+    let recentLogs: [ActivityLogItem]?
+
+    enum CodingKeys: String, CodingKey {
+        case status, autopilot, funnel
+        case accuracyMetrics = "accuracy_metrics"
+        case recentLogs = "recent_logs"
+    }
+}
+
+struct RuntimeStatus: Codable {
+    let dryRun: Bool
+    let reviewMode: Bool
+    let dailyCap: Int
+    let sentToday: Int
+    let globalPause: Bool
+    let circuitBreakerTripped: Bool
+    let circuitBreakerReason: String?
+    let senderEmail: String
+    let openTrackingMode: String?
+    let openTrackingEnabled: Bool?
+    let offerSummary: String?
+
+    enum CodingKeys: String, CodingKey {
+        case dryRun = "dry_run"
+        case reviewMode = "review_mode"
+        case dailyCap = "daily_cap"
+        case sentToday = "sent_today"
+        case globalPause = "global_pause"
+        case circuitBreakerTripped = "circuit_breaker_tripped"
+        case circuitBreakerReason = "circuit_breaker_reason"
+        case senderEmail = "sender_email"
+        case openTrackingMode = "open_tracking_mode"
+        case openTrackingEnabled = "open_tracking_enabled"
+        case offerSummary = "offer_summary"
+    }
+}
+
+struct AutopilotStatus: Codable {
+    let enabled: Bool
+    let intervalMinutes: Int?
+    let autoReplenish: Bool?
+    let autoCreateCampaigns: Bool?
+    let autoApproveClean: Bool?
+    let lastRunAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case intervalMinutes = "interval_minutes"
+        case autoReplenish = "auto_replenish"
+        case autoCreateCampaigns = "auto_create_campaigns"
+        case autoApproveClean = "auto_approve_clean"
+        case lastRunAt = "last_run_at"
+    }
+}
+
+struct FunnelCounts: Codable {
+    let campaigns: Int
+    let found: Int
+    let hot: Int
+    let warm: Int
+    let verifiedEmails: Int
+    let draftsWaiting: Int
+    let approvedActive: Int
+    let sentTotal: Int
+    let replied: Int
+    let won: Int
+    let bounced: Int
+    let suppressed: Int
+
+    enum CodingKeys: String, CodingKey {
+        case campaigns, found, hot, warm, replied, won, bounced, suppressed
+        case verifiedEmails = "verified_emails"
+        case draftsWaiting = "drafts_waiting"
+        case approvedActive = "approved_active"
+        case sentTotal = "sent_total"
+    }
+}
+
+struct AccuracyMetrics: Codable {
+    let verifiedBusinesses: Int
+    let sitesWorking: Int
+    let sitesTempUnavailable: Int
+    let sitesConfirmedOffline: Int
+    let sitesNoWebsite: Int
+    let verifiedPublicEmails: Int
+    let unverifiedEmails: Int
+    let qualHot: Int
+    let qualWarm: Int
+    let qualCold: Int
+    let qualRejected: Int
+    let qualNeedsReview: Int
+
+    enum CodingKeys: String, CodingKey {
+        case verifiedBusinesses = "verified_businesses"
+        case sitesWorking = "sites_working"
+        case sitesTempUnavailable = "sites_temp_unavailable"
+        case sitesConfirmedOffline = "sites_confirmed_offline"
+        case sitesNoWebsite = "sites_no_website"
+        case verifiedPublicEmails = "verified_public_emails"
+        case unverifiedEmails = "unverified_emails"
+        case qualHot = "qual_hot"
+        case qualWarm = "qual_warm"
+        case qualCold = "qual_cold"
+        case qualRejected = "qual_rejected"
+        case qualNeedsReview = "qual_needs_review"
+    }
+}
+
+struct ActivityLogItem: Codable, Identifiable {
+    let id: Int
+    let eventType: String
+    let detail: String?
+    let logDate: String?
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, detail
+        case eventType = "event_type"
+        case logDate = "log_date"
+        case createdAt = "created_at"
+    }
+}
+
+// MARK: - Leads
+
+struct LeadItem: Codable, Identifiable {
+    let id: Int
+    let campaignId: Int?
+    let businessName: String
+    let nicheKey: String
+    let city: String
+    let countryCode: String
+    let phone: String?
+    let websiteUrl: String?
+    let rootDomain: String?
+    let socialUrl: String?
+    let primaryEmail: String?
+    let status: String
+    let needScore: Int?
+    let needBucket: String
+    let identityStatus: String?
+    let identityConfidence: Double?
+    let qualificationLabel: String?
+    let websiteStatus: String?
+    let existenceStatus: String?
+    let availabilityStatus: String?
+    let opportunityType: String?
+    let detectedLanguage: String?
+    let whatsappCapable: Bool?
+    let whatsappStatus: String?
+    let whatsappE164: String?
+    let whatsappUrl: String?
+    let googleRating: Double?
+    let googleReviewCount: Int?
+    let verificationStatus: String?
+    let verificationLabel: String?
+    let identityEvidence: [String]?
+    let identityConflicts: [String]?
+    let servicesFound: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, city, phone, status
+        case campaignId = "campaign_id"
+        case businessName = "business_name"
+        case nicheKey = "niche_key"
+        case countryCode = "country_code"
+        case websiteUrl = "website_url"
+        case rootDomain = "root_domain"
+        case socialUrl = "social_url"
+        case primaryEmail = "primary_email"
+        case needScore = "need_score"
+        case needBucket = "need_bucket"
+        case identityStatus = "identity_status"
+        case identityConfidence = "identity_confidence"
+        case qualificationLabel = "qualification_label"
+        case websiteStatus = "website_status"
+        case existenceStatus = "existence_status"
+        case availabilityStatus = "availability_status"
+        case opportunityType = "opportunity_type"
+        case detectedLanguage = "detected_language"
+        case whatsappCapable = "whatsapp_capable"
+        case whatsappStatus = "whatsapp_status"
+        case whatsappE164 = "whatsapp_e164"
+        case whatsappUrl = "whatsapp_url"
+        case googleRating = "google_rating"
+        case googleReviewCount = "google_review_count"
+        case verificationStatus = "verification_status"
+        case verificationLabel = "verification_label"
+        case identityEvidence = "identity_evidence"
+        case identityConflicts = "identity_conflicts"
+        case servicesFound = "services_found"
+    }
+}
+
+struct DMScriptResponse: Codable {
+    let leadId: Int
+    let businessName: String
+    let script: String
+    let searchUrl: String?
+    let whatsappCapable: Bool
+    let whatsappStatus: String
+    let whatsappE164: String?
+    let whatsappSendUrl: String?
+    let whatsappReason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case script
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case searchUrl = "search_url"
+        case whatsappCapable = "whatsapp_capable"
+        case whatsappStatus = "whatsapp_status"
+        case whatsappE164 = "whatsapp_e164"
+        case whatsappSendUrl = "whatsapp_send_url"
+        case whatsappReason = "whatsapp_reason"
+    }
+}
+
+struct WhatsAppVerifyResponse: Codable {
+    let leadId: Int
+    let whatsappStatus: String
+    let whatsappCapable: Bool
+    let whatsappUrl: String?
+    let whatsappReason: String?
+    let probeStatus: String?
+
+    enum CodingKeys: String, CodingKey {
+        case leadId = "lead_id"
+        case whatsappStatus = "whatsapp_status"
+        case whatsappCapable = "whatsapp_capable"
+        case whatsappUrl = "whatsapp_url"
+        case whatsappReason = "whatsapp_reason"
+        case probeStatus = "probe_status"
+    }
+}
+
+struct ResearchWebsiteResponse: Codable {
+    let leadId: Int
+    let websiteStatus: String?
+    let existenceStatus: String?
+    let availabilityStatus: String?
+    let opportunityType: String?
+    let identityStatus: String?
+    let qualificationLabel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case leadId = "lead_id"
+        case websiteStatus = "website_status"
+        case existenceStatus = "existence_status"
+        case availabilityStatus = "availability_status"
+        case opportunityType = "opportunity_type"
+        case identityStatus = "identity_status"
+        case qualificationLabel = "qualification_label"
+    }
+}
+
+// MARK: - Drafts / Approval Queue
+
+struct DraftSequenceItem: Codable, Identifiable {
+    let sequenceId: Int
+    let leadId: Int
+    let businessName: String
+    let city: String
+    let countryCode: String?
+    let recipientEmail: String?
+    let state: String
+    let currentStep: Int?
+    let needScore: Int?
+    let situationLabel: String?
+    let messages: [DraftMessageItem]
+
+    var id: Int { sequenceId }
+
+    enum CodingKeys: String, CodingKey {
+        case city, state, messages
+        case sequenceId = "sequence_id"
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case countryCode = "country_code"
+        case recipientEmail = "recipient_email"
+        case currentStep = "current_step"
+        case needScore = "need_score"
+        case situationLabel = "situation_label"
+    }
+}
+
+struct DraftMessageItem: Codable, Identifiable {
+    let id: Int
+    let step: Int
+    let subject: String
+    let body: String
+    let status: String
+    let qualityScore: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, step, subject, body, status
+        case qualityScore = "quality_score"
+    }
+}
+
+// MARK: - Inbox & Replies
+
+struct InboxMessageItem: Codable, Identifiable {
+    let id: Int
+    let leadId: Int
+    let businessName: String?
+    let city: String?
+    let leadStatus: String?
+    let fromEmail: String?
+    let subject: String
+    let body: String
+    let status: String
+    let sentiment: String?
+    let receivedAt: String?
+    let replySuggestion: ReplySuggestion?
+
+    enum CodingKeys: String, CodingKey {
+        case id, city, subject, body, status, sentiment
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case leadStatus = "lead_status"
+        case fromEmail = "from_email"
+        case receivedAt = "received_at"
+        case replySuggestion = "reply_suggestion"
+    }
+}
+
+struct ReplySuggestion: Codable {
+    let label: String
+    let subject: String
+    let body: String
+}
+
+// MARK: - Suppression
+
+struct SuppressionItem: Codable, Identifiable {
+    let id: Int
+    let value: String
+    let entryType: String
+    let reason: String?
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, value, reason
+        case entryType = "entry_type"
+        case createdAt = "created_at"
+    }
+}
+
+// MARK: - Navigation Filter Bridge
+
+struct TelemetryRoute: Equatable {
+    let key: String
+    let title: String
+}
+
+// MARK: - Growth Weapons: Live Buyer Radar & Zero-Cap Daily Mission
+
+struct DailyMissionResponse: Codable {
+    let radarOpportunities: [RadarOpportunityItem]
+    let whatsappReady: [MissionWhatsAppItem]
+    let socialAndForm: [MissionSocialItem]
+    let followupEscalations: [MissionSocialItem]
+
+    enum CodingKeys: String, CodingKey {
+        case radarOpportunities = "radar_opportunities"
+        case whatsappReady = "whatsapp_ready"
+        case socialAndForm = "social_and_form"
+        case followupEscalations = "followup_escalations"
+    }
+}
+
+struct RadarOpportunityItem: Codable, Identifiable {
+    let id: String
+    let title: String
+    let url: String
+    let source: String
+    let snippet: String
+    let budgetHint: String?
+    let matchedProjectName: String
+    let matchedProjectUrl: String
+    let suggestedPitch: String
+    let discoveredAt: String
+    let status: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, url, source, snippet, status
+        case budgetHint = "budget_hint"
+        case matchedProjectName = "matched_project_name"
+        case matchedProjectUrl = "matched_project_url"
+        case suggestedPitch = "suggested_pitch"
+        case discoveredAt = "discovered_at"
+    }
+}
+
+struct MissionWhatsAppItem: Codable, Identifiable {
+    let leadId: Int
+    let businessName: String
+    let city: String
+    let countryCode: String?
+    let needScore: Int?
+    let whatsappStatus: String?
+    let whatsappSendUrl: String?
+    let auditUrl: String
+    let auditViews: Int?
+    let message: String
+
+    var id: Int { leadId }
+
+    enum CodingKeys: String, CodingKey {
+        case city, message
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case countryCode = "country_code"
+        case needScore = "need_score"
+        case whatsappStatus = "whatsapp_status"
+        case whatsappSendUrl = "whatsapp_send_url"
+        case auditUrl = "audit_url"
+        case auditViews = "audit_views"
+    }
+}
+
+struct MissionSocialItem: Codable, Identifiable {
+    let leadId: Int
+    let businessName: String
+    let city: String
+    let channel: String
+    let actionUrl: String?
+    let auditUrl: String
+    let auditViews: Int?
+    let message: String
+
+    var id: Int { leadId }
+
+    enum CodingKeys: String, CodingKey {
+        case city, channel, message
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case actionUrl = "action_url"
+        case auditUrl = "audit_url"
+        case auditViews = "audit_views"
+    }
+}

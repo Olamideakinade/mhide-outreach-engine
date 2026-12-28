@@ -49,6 +49,8 @@ from app.services.telegram_notifier import (
     push_pending_whatsapp_leads_to_telegram,
     register_telegram_webhook_if_production,
 )
+from app.services.whatsapp_verifier import probe_and_save_lead_whatsapp
+from app.services.buyer_radar import run_buyer_radar_scan
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,9 @@ class AutopilotCycleResult:
     drafts_auto_approved: int = 0
     telegram_drafts_pushed: int = 0
     telegram_wa_pushed: int = 0
+    whatsapp_verified: int = 0
+    radar_buyers_found: int = 0
+    after_cap_mode: bool = False
     scheduler_sent: int = 0
     scheduler_paused: bool = False
     scheduler_note: str | None = None
@@ -521,20 +526,24 @@ async def run_autopilot_cycle(
     )
     result.scheduler_sent = tick.sent
     result.scheduler_paused = tick.paused
+    cap_reached = tick.daily_cap > 0 and tick.sent_today >= tick.daily_cap
+    result.after_cap_mode = cap_reached
     result.scheduler_note = (
         tick.pause_reason
         if tick.paused
         else (
             f"sent={tick.sent} skipped_window={tick.skipped_window} "
             f"({tick.sent_today}/{tick.daily_cap})"
+            + (" [after_cap_prep]" if cap_reached else "")
         )
     )
 
     # 4. Replenish active campaigns running low on draft/approved/active sequences
-    #    Smart cooldown: skip discovery on campaigns scanned within the last 6 hours
-    #    and cap to 2 campaigns per cycle (prioritizing open/upcoming morning windows).
+    #    After daily email cap is reached, pre-stage a full day's queue for tomorrow!
     auto_replenish = bool(get_runtime_setting(db, "autopilot_auto_replenish", True))
     min_queue = int(get_runtime_setting(db, "autopilot_min_queue", 5) or 5)
+    if cap_reached:
+        min_queue = max(min_queue, min(tick.daily_cap, 20))
     cooldown_cutoff = now - timedelta(hours=6)
     if auto_replenish or force_replenish:
         active_campaigns = (
@@ -658,12 +667,14 @@ async def run_autopilot_cycle(
             result.drafts_auto_approved += newly_approved
 
         # Also gently enrich up to 3 existing no_email hot leads per cycle using Brave/Clearbit
+        # (5 leads when in after-cap client-hunting mode!)
+        no_email_limit = 5 if cap_reached else 3
         no_email_hot = (
             db.execute(
                 select(Lead)
                 .where(Lead.status == "no_email", Lead.need_bucket == "hot")
                 .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
-                .limit(3)
+                .limit(no_email_limit)
             )
             .scalars()
             .all()
@@ -675,6 +686,38 @@ async def run_autopilot_cycle(
                     await generate_drafts_for_campaign(db, lead.campaign_id, limit=5)
             except Exception:
                 continue
+
+        # After-cap WhatsApp Blitz (bypasses Gmail daily cap completely!):
+        # Verify up to 5 unprobed hot/warm leads with phone numbers so Mhide gets 1-tap WhatsApp prospects.
+        if cfg.app_env != "test":
+            wa_candidates = (
+                db.execute(
+                    select(Lead)
+                    .where(
+                        Lead.phone.isnot(None),
+                        Lead.need_bucket.in_(("hot", "warm")),
+                    )
+                    .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                    .limit(18)
+                )
+                .scalars()
+                .all()
+            )
+            wa_limit = 5 if cap_reached else 2
+            probed = 0
+            for lead in wa_candidates:
+                if probed >= wa_limit:
+                    break
+                meta = lead.metadata_json or {}
+                if meta.get("whatsapp_probe_status"):
+                    continue
+                try:
+                    probe_res = await probe_and_save_lead_whatsapp(lead, timeout_seconds=6.0)
+                    probed += 1
+                    if probe_res.get("confirmed"):
+                        result.whatsapp_verified += 1
+                except Exception:
+                    continue
         db.commit()
 
         # If newly approved drafts appeared in this cycle and nothing sent yet, dispatch immediately!
@@ -697,6 +740,27 @@ async def run_autopilot_cycle(
                     f"({tick2.sent_today}/{tick2.daily_cap})"
                 )
             )
+
+    # Live Buyer-Intent Radar: scan fresh Reddit/IndieHackers posts hiring a web developer right now!
+    # Runs every 30 min (or every cycle in After-Cap Mode) when Brave Search is configured.
+    if cfg.app_env != "test" and cfg.search_api_provider == "brave" and cfg.search_api_key.strip():
+        last_radar_raw = get_runtime_setting(db, "buyer_radar_last_scan_at", None)
+        should_scan_radar = cap_reached or not last_radar_raw
+        if not should_scan_radar and isinstance(last_radar_raw, str):
+            try:
+                last_dt = datetime.fromisoformat(last_radar_raw)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                should_scan_radar = (now - last_dt) >= timedelta(minutes=30)
+            except ValueError:
+                should_scan_radar = True
+        if should_scan_radar:
+            try:
+                radar_res = await run_buyer_radar_scan(db, settings=cfg, notify_telegram=True)
+                result.radar_buyers_found = int(radar_res.get("new_found") or 0)
+                set_runtime_setting(db, "buyer_radar_last_scan_at", now.isoformat())
+            except Exception as exc:
+                logger.debug("Autopilot buyer radar scan skipped: %s", exc)
 
     # Push waiting unapproved clean Drafts & verified 1-tap WhatsApp leads to Mhide's Telegram HUD!
     if cfg.app_env != "test" and cfg.telegram_bot_token.strip():

@@ -1,0 +1,276 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject var api: APIClient
+    @State private var overview: OverviewResponse?
+    @State private var suppressions: [SuppressionItem] = []
+    @State private var newSuppressValue = ""
+    @State private var isUpdating = false
+    @State private var toast: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                ProspectraBackdrop()
+
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 18) {
+                        // Header
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Control")
+                                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.textPrimary)
+                                Text("Engine safety, autopilot & workspace")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(ProspectraPalette.textSecondary)
+                            }
+                            Spacer()
+                        }
+
+                        if let ov = overview {
+                            // Engine Switches Card
+                            VStack(spacing: 0) {
+                                switchRow(
+                                    title: "24/7 Cloud Autopilot",
+                                    subtitle: "Auto-discover, draft & send in morning windows",
+                                    icon: "sparkles",
+                                    color: ProspectraPalette.cobalt,
+                                    isOn: ov.autopilot.enabled
+                                ) { val in
+                                    patchAutopilot(["enabled": val], label: val ? "Autopilot ON" : "Autopilot OFF")
+                                }
+
+                                Divider().background(Color.white.opacity(0.06))
+
+                                switchRow(
+                                    title: "Live Sending Mode",
+                                    subtitle: ov.status.dryRun ? "Simulation only (no real emails)" : "Sending real emails from \(ov.status.senderEmail)",
+                                    icon: "paperplane.fill",
+                                    color: ProspectraPalette.emerald,
+                                    isOn: !ov.status.dryRun
+                                ) { val in
+                                    patchRuntime(["dry_run": !val], label: val ? "LIVE Mode ON" : "Simulation Mode")
+                                }
+
+                                Divider().background(Color.white.opacity(0.06))
+
+                                switchRow(
+                                    title: "Approval Review Gate",
+                                    subtitle: "Hold drafts for your swipe approval before sending",
+                                    icon: "checkmark.shield.fill",
+                                    color: ProspectraPalette.ice,
+                                    isOn: ov.status.reviewMode
+                                ) { val in
+                                    patchRuntime(["review_mode": val], label: val ? "Review Gate ON" : "Auto-Send ON")
+                                }
+
+                                Divider().background(Color.white.opacity(0.06))
+
+                                switchRow(
+                                    title: "Emergency Global Pause",
+                                    subtitle: "Immediately freeze all outbound email dispatch",
+                                    icon: "pause.circle.fill",
+                                    color: ProspectraPalette.coral,
+                                    isOn: ov.status.globalPause
+                                ) { val in
+                                    patchRuntime(["global_pause": val], label: val ? "Engine Paused" : "Engine Resumed")
+                                }
+                            }
+                            .designerCard(radius: 22, padding: 16)
+                        } else {
+                            ShimmerCard(height: 220)
+                        }
+
+                        // Suppression / Do-Not-Contact
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Suppression List")
+                                .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(ProspectraPalette.textPrimary)
+
+                            HStack(spacing: 8) {
+                                TextField("Block email or domain…", text: $newSuppressValue)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(ProspectraPalette.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(ProspectraPalette.surfaceHigh)
+                                    )
+
+                                Button {
+                                    addSuppression()
+                                } label: {
+                                    Text("Block")
+                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 10)
+                                        .background(Capsule().fill(ProspectraPalette.coral))
+                                }
+                                .buttonStyle(TactileButtonStyle())
+                                .disabled(newSuppressValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+
+                            if !suppressions.isEmpty {
+                                ForEach(suppressions.prefix(6)) { item in
+                                    HStack {
+                                        Text(item.value)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(ProspectraPalette.textPrimary)
+                                        Spacer()
+                                        PillTag(text: item.entryType.uppercased(), color: ProspectraPalette.textSecondary)
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                        }
+                        .designerCard(radius: 22, padding: 16)
+
+                        // Workspace & Sign Out
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Connected Endpoint")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(ProspectraPalette.textSecondary)
+                                    Text(api.baseURL)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(ProspectraPalette.textPrimary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+
+                            Button {
+                                Haptics.warning()
+                                api.signOut()
+                            } label: {
+                                Text("Sign Out of Workspace")
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.coral)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(
+                                        Capsule()
+                                            .fill(ProspectraPalette.coral.opacity(0.12))
+                                            .overlay(Capsule().strokeBorder(ProspectraPalette.coral.opacity(0.3), lineWidth: 1))
+                                    )
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                        }
+                        .designerCard(radius: 22, padding: 16)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .padding(.bottom, 104)
+                }
+            }
+            .navigationBarHidden(true)
+            .overlay(alignment: .top) {
+                if let toast {
+                    Text(toast)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+        }
+        .task { await loadAll() }
+    }
+
+    private func switchRow(
+        title: String,
+        subtitle: String,
+        icon: String,
+        color: Color,
+        isOn: Bool,
+        onChange: @escaping (Bool) -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(color.opacity(0.15))
+                    .frame(width: 34, height: 34)
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(color)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(ProspectraPalette.textPrimary)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ProspectraPalette.textSecondary)
+                    .lineLimit(2)
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(get: { isOn }, set: { onChange($0) }))
+                .labelsHidden()
+                .tint(color)
+                .disabled(isUpdating)
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func loadAll() async {
+        overview = try? await api.fetchOverview()
+        suppressions = (try? await api.fetchSuppression()) ?? []
+    }
+
+    private func patchRuntime(_ patch: [String: Any], label: String) {
+        Haptics.tap()
+        isUpdating = true
+        Task {
+            try? await api.updateRuntime(patch)
+            await loadAll()
+            Haptics.success()
+            showToast(label)
+            isUpdating = false
+        }
+    }
+
+    private func patchAutopilot(_ patch: [String: Any], label: String) {
+        Haptics.tap()
+        isUpdating = true
+        Task {
+            try? await api.updateAutopilot(patch)
+            await loadAll()
+            Haptics.success()
+            showToast(label)
+            isUpdating = false
+        }
+    }
+
+    private func addSuppression() {
+        let val = newSuppressValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !val.isEmpty else { return }
+        let kind = val.contains("@") ? "email" : "domain"
+        Task {
+            try? await api.addSuppression(value: val, type: kind)
+            newSuppressValue = ""
+            await loadAll()
+            Haptics.success()
+            showToast("Blocked \(val)")
+        }
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { toast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation { toast = nil }
+        }
+    }
+}

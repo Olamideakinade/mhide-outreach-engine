@@ -41,6 +41,25 @@ _RATING_SNIPPET_PATTERNS = (
 )
 
 
+_REVIEW_PAIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Customers mention trouble booking online", re.compile(r"\b(?:couldn'?t|hard to|can'?t|unable to|difficult to)\s+(?:book|schedule|make an appointment)\b", re.I)),
+    ("Customers mention website issues or broken links", re.compile(r"\bwebsite\s+(?:doesn'?t work|is down|is broken|won'?t load|is outdated|needs work|error|404)\b", re.I)),
+    ("Customers mention missing prices or service info online", re.compile(r"\b(?:no prices|couldn'?t find prices|pricing not listed|no menu online|no website)\b", re.I)),
+    ("Customers mention trouble reaching or contacting them", re.compile(r"\b(?:hard to reach|couldn'?t get through|never answered|no online form|no way to contact)\b", re.I)),
+)
+
+
+def extract_review_pain_signals(text: str) -> list[str]:
+    """Detect genuine customer complaints about booking, website usability, or missing info."""
+    if not text:
+        return []
+    hits: list[str] = []
+    for label, pattern in _REVIEW_PAIN_PATTERNS:
+        if pattern.search(text) and label not in hits:
+            hits.append(label)
+    return hits
+
+
 @dataclass
 class PlaceSignal:
     """Rating and metadata discovered for a local business."""
@@ -51,6 +70,8 @@ class PlaceSignal:
     maps_url: str | None = None
     website_url: str | None = None
     phone: str | None = None
+    social_url: str | None = None
+    pain_signals: list[str] | None = None
     source: str = "google_places"
 
 
@@ -223,17 +244,34 @@ async def lookup_rating_via_brave(
         return None
 
     results = ((data.get("web") or {}).get("results")) or []
+    found_rating: float | None = None
+    found_count: int | None = None
+    found_social: str | None = None
+    pain_signals: list[str] = []
+
     for item in results:
+        url = str(item.get("url") or "").strip()
         snippet = " ".join(
             str(item.get(k) or "") for k in ("title", "description")
         )
-        rating, count = extract_rating_from_text(snippet)
-        if rating is not None and count is not None:
-            return PlaceSignal(
-                rating=rating,
-                review_count=count,
-                source="brave_snippets",
-            )
+        if found_rating is None:
+            rating, count = extract_rating_from_text(snippet)
+            if rating is not None and count is not None:
+                found_rating, found_count = rating, count
+        if found_social is None and any(d in url.lower() for d in ("instagram.com/", "facebook.com/")):
+            found_social = url
+        for hit in extract_review_pain_signals(snippet):
+            if hit not in pain_signals:
+                pain_signals.append(hit)
+
+    if found_rating is not None or pain_signals or found_social:
+        return PlaceSignal(
+            rating=found_rating,
+            review_count=found_count,
+            social_url=found_social,
+            pain_signals=pain_signals or None,
+            source="brave_snippets",
+        )
     return None
 
 
@@ -292,8 +330,13 @@ async def enrich_lead_reviews(
         meta["google_place_id"] = signal.place_id
     if signal.maps_url:
         meta["google_maps_url"] = signal.maps_url
+    if signal.pain_signals:
+        meta["review_pain_signals"] = signal.pain_signals
     meta["rating_source"] = signal.source
     lead.metadata_json = meta
+
+    if signal.social_url and not lead.social_url:
+        lead.social_url = signal.social_url
 
     website_backfilled = False
     if signal.website_url and not lead.website_url:

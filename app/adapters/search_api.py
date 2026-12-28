@@ -39,6 +39,7 @@ def get_search_provider_health() -> dict[str, Any]:
     }
 
 _EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
+_PHONE_SNIPPET_RE = re.compile(r"(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{3,4}")
 
 # Directory, booking marketplace, review, and aggregator domains never treated as a brand's own website.
 _DIRECTORY_SKIP = {
@@ -478,11 +479,28 @@ class SearchAPIAdapter(LeadSourceAdapter):
         )
 
         niche_term = niche_key.replace("_", " ")
-        query = f"{niche_term} {city} {country_code}".strip()
-        items = await self._search_raw(query, count=min(max(limit, 10), 20))
-        leads: list[RawLead] = []
+        # Multi-angle pain-first search: independent local businesses + contact pages + social-only businesses
+        queries = [
+            f'{niche_term} {city} "contact" -yelp -tripadvisor -yellowpages'.strip(),
+            f"{niche_term} {city} {country_code}".strip(),
+        ]
+        per_query = min(max(limit, 10), 20)
+        raw_items: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        for q in queries:
+            batch = await self._search_raw(q, count=per_query)
+            for it in batch:
+                u = (it.get("url") or "").strip()
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    raw_items.append(it)
+            if len(raw_items) >= limit * 2:
+                break
 
-        for item in items:
+        leads: list[RawLead] = []
+        seen_roots: set[str] = set()
+
+        for item in raw_items:
             url = item.get("url", "").strip()
             title = item.get("title", "").strip()
             snippet = item.get("snippet", "").strip()
@@ -494,6 +512,8 @@ class SearchAPIAdapter(LeadSourceAdapter):
             website_url, root, social_url = split_website_and_social(url)
             if not website_url or not root:
                 continue
+            if root in seen_roots:
+                continue
             if country_code and not is_domain_country_compatible(root, country_code):
                 continue
 
@@ -501,8 +521,11 @@ class SearchAPIAdapter(LeadSourceAdapter):
             if len(name) < 2 or is_generic_facility_name(name) or is_listicle_or_directory_name(name):
                 continue
 
+            seen_roots.add(root)
             email_matches = _EMAIL_RE.findall(snippet)
             email = normalize_email(email_matches[0]) if email_matches else None
+            phone_matches = _PHONE_SNIPPET_RE.findall(snippet)
+            phone = phone_matches[0].strip() if phone_matches and len(re.sub(r"\D", "", phone_matches[0])) >= 8 else None
             ref = hashlib.sha256(website_url.encode("utf-8")).hexdigest()[:16]
 
             leads.append(
@@ -514,6 +537,7 @@ class SearchAPIAdapter(LeadSourceAdapter):
                     city=city,
                     country_code=country_code.upper(),
                     timezone=timezone,
+                    phone=phone,
                     website_url=website_url,
                     social_url=social_url,
                     email=email,

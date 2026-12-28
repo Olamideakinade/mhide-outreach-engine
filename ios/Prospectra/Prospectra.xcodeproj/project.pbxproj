@@ -1,0 +1,297 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AA0000010000000000000001 /* ProspectraApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* ProspectraApp.swift */; };
+		AA0000020000000000000002 /* OutreachModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000002 /* OutreachModels.swift */; };
+		AA0000030000000000000003 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000003 /* KeychainStore.swift */; };
+		AA0000040000000000000004 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000004 /* APIClient.swift */; };
+		AA0000050000000000000005 /* NotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000005 /* NotificationManager.swift */; };
+		AA0000060000000000000006 /* LiquidGlassTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000006 /* LiquidGlassTheme.swift */; };
+		AA0000070000000000000007 /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000007 /* LoginView.swift */; };
+		AA0000080000000000000008 /* OverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000008 /* OverviewView.swift */; };
+		AA0000090000000000000009 /* QueueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000090000000000000009 /* QueueView.swift */; };
+		AA0000100000000000000010 /* LeadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000100000000000000010 /* LeadsView.swift */; };
+		AA0000110000000000000011 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000110000000000000011 /* InboxView.swift */; };
+		AA0000120000000000000012 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000012 /* SettingsView.swift */; };
+		AA0000130000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000013 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		BB0000000000000000000000 /* Prospectra.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Prospectra.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000010000000000000001 /* ProspectraApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProspectraApp.swift; sourceTree = "<group>"; };
+		BB0000020000000000000002 /* OutreachModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutreachModels.swift; sourceTree = "<group>"; };
+		BB0000030000000000000003 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		BB0000040000000000000004 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
+		BB0000050000000000000005 /* NotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationManager.swift; sourceTree = "<group>"; };
+		BB0000060000000000000006 /* LiquidGlassTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlassTheme.swift; sourceTree = "<group>"; };
+		BB0000070000000000000007 /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
+		BB0000080000000000000008 /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewView.swift; sourceTree = "<group>"; };
+		BB0000090000000000000009 /* QueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueView.swift; sourceTree = "<group>"; };
+		BB0000100000000000000010 /* LeadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadsView.swift; sourceTree = "<group>"; };
+		BB0000110000000000000011 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
+		BB0000120000000000000012 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		BB0000130000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BB0000140000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		CC0000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		DD0000000000000000000000 = {
+			isa = PBXGroup;
+			children = (
+				DD0000010000000000000001 /* Prospectra */,
+				DD0000020000000000000002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DD0000010000000000000001 /* Prospectra */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000010000000000000001 /* ProspectraApp.swift */,
+				BB0000130000000000000013 /* Assets.xcassets */,
+				BB0000140000000000000014 /* Info.plist */,
+				DD0000030000000000000003 /* Models */,
+				DD0000040000000000000004 /* Services */,
+				DD0000050000000000000005 /* Theme */,
+				DD0000060000000000000006 /* Views */,
+			);
+			path = Prospectra;
+			sourceTree = "<group>";
+		};
+		DD0000020000000000000002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000000000000000000000 /* Prospectra.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		DD0000030000000000000003 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000020000000000000002 /* OutreachModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		DD0000040000000000000004 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000030000000000000003 /* KeychainStore.swift */,
+				BB0000040000000000000004 /* APIClient.swift */,
+				BB0000050000000000000005 /* NotificationManager.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		DD0000050000000000000005 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000060000000000000006 /* LiquidGlassTheme.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		DD0000060000000000000006 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000070000000000000007 /* LoginView.swift */,
+				BB0000080000000000000008 /* OverviewView.swift */,
+				BB0000090000000000000009 /* QueueView.swift */,
+				BB0000100000000000000010 /* LeadsView.swift */,
+				BB0000110000000000000011 /* InboxView.swift */,
+				BB0000120000000000000012 /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		EE0000010000000000000001 /* Prospectra */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FF0000020000000000000002 /* Build configuration list for PBXNativeTarget "Prospectra" */;
+			buildPhases = (
+				EE0000020000000000000002 /* Sources */,
+				CC0000010000000000000001 /* Frameworks */,
+				EE0000030000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Prospectra;
+			productName = Prospectra;
+			productReference = BB0000000000000000000000 /* Prospectra.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		EE0000000000000000000000 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+			};
+			buildConfigurationList = FF0000010000000000000001 /* Build configuration list for PBXProject "Prospectra" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = DD0000000000000000000000;
+			productRefGroup = DD0000020000000000000002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EE0000010000000000000001 /* Prospectra */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		EE0000030000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000130000000000000013 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		EE0000020000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000010000000000000001 /* ProspectraApp.swift in Sources */,
+				AA0000020000000000000002 /* OutreachModels.swift in Sources */,
+				AA0000030000000000000003 /* KeychainStore.swift in Sources */,
+				AA0000040000000000000004 /* APIClient.swift in Sources */,
+				AA0000050000000000000005 /* NotificationManager.swift in Sources */,
+				AA0000060000000000000006 /* LiquidGlassTheme.swift in Sources */,
+				AA0000070000000000000007 /* LoginView.swift in Sources */,
+				AA0000080000000000000008 /* OverviewView.swift in Sources */,
+				AA0000090000000000000009 /* QueueView.swift in Sources */,
+				AA0000100000000000000010 /* LeadsView.swift in Sources */,
+				AA0000110000000000000011 /* InboxView.swift in Sources */,
+				AA0000120000000000000012 /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		FF0000100000000000000010 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		FF0000110000000000000011 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		FF0000200000000000000020 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = Prospectra/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mhide.prospectra;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FF0000210000000000000021 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = Prospectra/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mhide.prospectra;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FF0000010000000000000001 /* Build configuration list for PBXProject "Prospectra" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0000100000000000000010 /* Debug */,
+				FF0000110000000000000011 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FF0000020000000000000002 /* Build configuration list for PBXNativeTarget "Prospectra" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0000200000000000000020 /* Debug */,
+				FF0000210000000000000021 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = EE0000000000000000000000 /* Project object */;
+}

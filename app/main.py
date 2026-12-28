@@ -778,10 +778,11 @@ def create_app() -> FastAPI:
         pw = (cfg.dashboard_password or "").strip()
         path = request.url.path
 
-        # Public health checks, signed open-pixel tracking & HMAC-verified Telegram HUD webhook remain reachable
+        # Public health checks, signed open-pixel tracking, live audit pages & Telegram HUD webhook remain reachable
         if (
             path in ("/health", "/healthz")
             or path.startswith("/t/o/")
+            or path.startswith("/audit/")
             or path.startswith("/telegram/webhook/")
         ):
             return await call_next(request)
@@ -3774,6 +3775,163 @@ def create_app() -> FastAPI:
             "dry_run": result.dry_run,
             "rfc_message_id": result.rfc_message_id,
             "error": result.error,
+        }
+
+    # ── Growth Weapons: Public Live Audit Pages, Buyer-Intent Radar & Zero-Cap Mission ──
+
+    @app.get("/audit/{lead_id}", response_class=HTMLResponse, tags=["growth"])
+    def public_lead_audit_page(
+        lead_id: int,
+        preview: bool = Query(default=False),
+        db: Session = Depends(get_db),
+    ) -> HTMLResponse:
+        from app.services.audit_page import record_audit_page_view, render_public_audit_html
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail="Audit page not found.")
+        if not preview:
+            record_audit_page_view(db, lead)
+        return HTMLResponse(content=render_public_audit_html(db, lead))
+
+    @app.get("/radar/opportunities", tags=["growth"])
+    def get_radar_opportunities(
+        include_dismissed: bool = Query(default=False),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        from app.services.buyer_radar import list_radar_opportunities
+
+        return list_radar_opportunities(db, include_dismissed=include_dismissed)
+
+    @app.post("/radar/scan", tags=["growth"])
+    async def trigger_radar_scan(db: Session = Depends(get_db)) -> dict[str, Any]:
+        from app.services.buyer_radar import run_buyer_radar_scan
+
+        return await run_buyer_radar_scan(db)
+
+    @app.post("/radar/{opp_id}/status", tags=["growth"])
+    def set_radar_status(
+        opp_id: str,
+        status: str = Query(default="replied"),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        from app.services.buyer_radar import update_radar_opportunity_status
+
+        if status not in ("new", "replied", "dismissed"):
+            raise HTTPException(status_code=400, detail="Invalid status.")
+        ok = update_radar_opportunity_status(db, opp_id, status)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Opportunity not found.")
+        return {"ok": True, "id": opp_id, "status": status}
+
+    @app.get("/mission/today", tags=["growth"])
+    def get_daily_zero_cap_mission(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Return today's Zero-Cap Client-Hunting Mission: live hiring radar, 1-tap WhatsApp, Social/Form DMs, and Day-3 cross-channel follow-ups."""
+        from datetime import datetime, timezone
+
+        from app.services.audit_page import build_public_audit_url
+        from app.services.buyer_radar import list_radar_opportunities
+        from app.services.whatsapp_verifier import build_whatsapp_send_url, evaluate_lead_free_channels
+
+        cfg = get_settings()
+        radar_items = list_radar_opportunities(db)[:12]
+
+        # 1. Verified 1-Tap WhatsApp Ready Leads (Zero Gmail Cap!)
+        hot_warm_leads = (
+            db.execute(
+                select(Lead)
+                .where(Lead.need_bucket.in_(("hot", "warm")))
+                .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                .limit(60)
+            )
+            .scalars()
+            .all()
+        )
+
+        whatsapp_ready: list[dict[str, Any]] = []
+        social_and_form: list[dict[str, Any]] = []
+        followup_escalations: list[dict[str, Any]] = []
+        now_utc = datetime.now(timezone.utc)
+
+        for lead in hot_warm_leads:
+            meta = lead.metadata_json or {}
+            audit_url = build_public_audit_url(lead.id, settings=cfg)
+            wa_info = evaluate_lead_free_channels(lead)
+            pain = (meta.get("review_pain_signals") or [None])[0]
+
+            if pain:
+                opener = (
+                    f"Hi {lead.business_name} team — I'm Mhide, an independent web developer. "
+                    f"Saw a quick note in your reviews ({pain.lower()}) and put together a 1-page website review for you here: {audit_url} — worth a quick look?"
+                )
+            elif not lead.website_url:
+                opener = (
+                    f"Hi {lead.business_name} team — I'm Mhide, an independent web developer. "
+                    f"Put together a quick 1-page review showing how a simple mobile site could bring more local bookings in {lead.city}: {audit_url}"
+                )
+            else:
+                opener = (
+                    f"Hi {lead.business_name} team — I'm Mhide, an independent web developer. "
+                    f"I took a look at your site and put together 3 quick fixes on a 1-page audit for you here: {audit_url}"
+                )
+
+            # Check if emailed 3+ days ago with no reply → Cross-Channel Escalation!
+            if lead.status == "sent" and lead.updated_at is not None:
+                upd = lead.updated_at if lead.updated_at.tzinfo else lead.updated_at.replace(tzinfo=timezone.utc)
+                if (now_utc - upd).days >= 3 and (wa_info.get("whatsapp_capable") or lead.social_url):
+                    nudge = (
+                        f"Hey {lead.business_name} team — sent a quick note to your email a few days ago with a 1-page site review ({audit_url}). "
+                        f"Didn't want it to get buried in your inbox — happy to chat here if helpful!"
+                    )
+                    followup_escalations.append({
+                        "lead_id": lead.id,
+                        "business_name": lead.business_name,
+                        "city": lead.city,
+                        "channel": "whatsapp" if wa_info.get("whatsapp_capable") else "social",
+                        "action_url": (
+                            build_whatsapp_send_url(wa_info.get("whatsapp_e164"), nudge)
+                            if wa_info.get("whatsapp_capable")
+                            else lead.social_url
+                        ),
+                        "audit_url": audit_url,
+                        "message": nudge,
+                    })
+
+            if wa_info.get("whatsapp_capable") and len(whatsapp_ready) < 8:
+                whatsapp_ready.append({
+                    "lead_id": lead.id,
+                    "business_name": lead.business_name,
+                    "city": lead.city,
+                    "country_code": lead.country_code,
+                    "need_score": lead.need_score,
+                    "whatsapp_status": wa_info.get("whatsapp_status"),
+                    "whatsapp_send_url": build_whatsapp_send_url(wa_info.get("whatsapp_e164"), opener),
+                    "audit_url": audit_url,
+                    "audit_views": int(meta.get("audit_page_views") or 0),
+                    "message": opener,
+                })
+            elif (lead.social_url or lead.website_url) and len(social_and_form) < 8:
+                target_url = lead.social_url or lead.website_url
+                channel_label = (
+                    "Instagram DM" if (target_url and "instagram.com" in target_url.lower())
+                    else ("Facebook DM" if (target_url and "facebook.com" in target_url.lower()) else "Contact Form")
+                )
+                social_and_form.append({
+                    "lead_id": lead.id,
+                    "business_name": lead.business_name,
+                    "city": lead.city,
+                    "channel": channel_label,
+                    "action_url": target_url,
+                    "audit_url": audit_url,
+                    "audit_views": int(meta.get("audit_page_views") or 0),
+                    "message": opener,
+                })
+
+        return {
+            "radar_opportunities": radar_items,
+            "whatsapp_ready": whatsapp_ready,
+            "social_and_form": social_and_form,
+            "followup_escalations": followup_escalations[:6],
         }
 
     _ = settings
