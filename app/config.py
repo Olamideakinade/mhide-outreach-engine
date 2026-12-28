@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     mail_provider: Literal["gmail_smtp", "gmail_api"] = "gmail_smtp"
     sender_email: str = "mhide.dev@gmail.com"
     sender_name: str = "Mhide"
-    sender_title: str = "Web Developer"
+    sender_title: str = "Web & Mobile App Developer"
     sender_portfolio_url: str = ""
     sender_project_urls: str = ""
 

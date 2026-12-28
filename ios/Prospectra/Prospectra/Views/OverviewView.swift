@@ -19,6 +19,8 @@ struct OverviewView: View {
     @State private var isLoading = true
     @State private var isRunningAction = false
     @State private var isSyncingInbox = false
+    @State private var isHuntingInstant = false
+    @State private var lastHuntBanner: String? = nil
     @State private var chartMode: Int = 0 // 0 = Curve, 1 = Bars
     @State private var selectedStage: String? = nil
     @State private var chartRevealed = false
@@ -31,6 +33,8 @@ struct OverviewView: View {
     @State private var toastMessage: String?
     @State private var nowTick = Date()
     @State private var showMissionHub = false
+    @State private var showCampaignStudio = false
+    @State private var openCampaignBuilder = false
     @Namespace private var chartNS
     @Environment(\.scenePhase) private var scenePhase
 
@@ -57,27 +61,32 @@ struct OverviewView: View {
                                 .staggerEntrance(index: 1)
                                 .creativeScrollMotion()
 
+                            // 2b. Self-Serve Campaigns & Pipeline Generator Studio Card
+                            campaignStudioCard(ov)
+                                .staggerEntrance(index: 2)
+                                .creativeScrollMotion()
+
                             // 3. Interactive Drag-Scrubbable Analytics Chart
                             analyticsChartCard(ov)
-                                .staggerEntrance(index: 2)
+                                .staggerEntrance(index: 3)
                                 .creativeScrollMotion()
 
                             // 4. Jewel-Gradient 2x2 Bento KPI Grid
                             bentoKPIGrid(ov)
-                                .staggerEntrance(index: 3)
+                                .staggerEntrance(index: 4)
                                 .creativeScrollMotion()
 
                             // 5. Clickable Verification Telemetry
                             if let acc = ov.accuracyMetrics {
                                 telemetrySection(acc)
-                                    .staggerEntrance(index: 4)
+                                    .staggerEntrance(index: 5)
                                     .creativeScrollMotion()
                             }
 
                             // 6. Recent Activity Feed
                             if let logs = ov.recentLogs, !logs.isEmpty {
                                 activityFeedSection(Array(logs.prefix(6)))
-                                    .staggerEntrance(index: 5)
+                                    .staggerEntrance(index: 6)
                                     .creativeScrollMotion()
                             }
                         } else if isLoading {
@@ -124,6 +133,11 @@ struct OverviewView: View {
         .sheet(isPresented: $showMissionHub) {
             MissionRadarHubSheet()
         }
+        .sheet(isPresented: $showCampaignStudio, onDismiss: { openCampaignBuilder = false }) {
+            CampaignsView(openBuilderOnAppear: openCampaignBuilder) {
+                Task { await loadOverview(silent: true) }
+            }
+        }
     }
 
     private var syncedAgoLabel: String {
@@ -145,13 +159,26 @@ struct OverviewView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .tracking(1.4)
                     .foregroundStyle(ProspectraPalette.textPrimary)
-                Text("BY MHIDE")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .tracking(1.8)
+                Text("WEB & MOBILE APPS")
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .tracking(1.6)
                     .foregroundStyle(ProspectraPalette.textSecondary)
             }
 
             Spacer()
+
+            Button {
+                Haptics.impact()
+                openCampaignBuilder = false
+                showCampaignStudio = true
+            } label: {
+                Image(systemName: "target")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .liquidGlassCapsule(interactive: true)
+            }
+            .buttonStyle(TactileButtonStyle())
 
             if let ov = overview {
                 HStack(spacing: 7) {
@@ -234,20 +261,20 @@ struct OverviewView: View {
                         progress: targetProgress,
                         size: 58,
                         lineWidth: 5.5,
-                        accent: ProspectraPalette.emerald
+                        accent: .white
                     )
                 }
 
-                // Crisp Animated Progress Bar with Shimmering Emerald Sweep + Leading Tip
+                // Crisp Pure White Animated Progress Slider with Shimmering Silver Sweep + Leading Tip
                 GeometryReader { geo in
                     let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.white.opacity(0.12))
+                            .fill(Color.white.opacity(0.14))
                         Capsule()
                             .fill(
                                 LinearGradient(
-                                    colors: [Color.white, ProspectraPalette.emerald],
+                                    colors: [Color(white: 0.78), Color.white],
                                     startPoint: .leading,
                                     endPoint: .trailing
                                 )
@@ -257,20 +284,20 @@ struct OverviewView: View {
                                 Capsule()
                                     .fill(
                                         LinearGradient(
-                                            colors: [.clear, Color.white.opacity(0.65), .clear],
+                                            colors: [.clear, Color.white.opacity(0.92), .clear],
                                             startPoint: .leading,
                                             endPoint: .trailing
                                         )
                                     )
-                                    .frame(width: 44)
+                                    .frame(width: 46)
                                     .offset(x: trackSweep * fillW)
                             }
                             .clipShape(Capsule())
                             .overlay(alignment: .trailing) {
                                 Circle()
-                                    .fill(ProspectraPalette.emerald)
-                                    .frame(width: 6.5, height: 6.5)
-                                    .shadow(color: ProspectraPalette.emerald, radius: 5)
+                                    .fill(Color.white)
+                                    .frame(width: 7, height: 7)
+                                    .shadow(color: Color.white.opacity(0.9), radius: 5)
                             }
                     }
                 }
@@ -307,6 +334,7 @@ struct OverviewView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11.5)
                         .background(Capsule().fill(Color.white))
+                        .metallicShimmer()
                     }
                     .buttonStyle(TactileButtonStyle())
                     .disabled(isRunningAction)
@@ -386,30 +414,38 @@ struct OverviewView: View {
             )
     }
 
-    // MARK: - 24/7 Active Client-Hunting & After-Cap Hustle Card (Clean Monochrome)
+    // MARK: - 24/7 Web & Mobile App Client Hunter Card + Instant Hunt Button
 
     private func afterCapHustleCard(_ ov: OverviewResponse) -> some View {
         let capReached = ov.status.dailyCap > 0 && ov.status.sentToday >= ov.status.dailyCap
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
                         .fill(Color.white.opacity(0.08))
-                        .frame(width: 38, height: 38)
-                    Image(systemName: capReached ? "bolt.shield.fill" : "globe")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
+                        .frame(width: 40, height: 40)
+                    if isHuntingInstant {
+                        OrbitalRadarRing(size: 24, color: .white)
+                    } else {
+                        Image(systemName: capReached ? "bolt.shield.fill" : "globe")
+                            .font(.system(size: 16.5, weight: .semibold))
+                            .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
+                            .symbolEffect(.pulse, value: api.syncPulseCount)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(capReached ? "After-Cap Hunting Mode" : "Global Client Engine")
-                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
+                    HStack(spacing: 6) {
+                        Text(capReached ? "After-Cap Hunting Mode" : "Web & Mobile App Client Hunter")
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        PillTag(text: "WEB + APPS", color: .white)
+                    }
                     Text(
                         capReached
-                            ? "Email cap hit — verifying WhatsApp numbers, hunting live buyers & staging tomorrow."
-                            : "Live cloud sync every 15s · Searching China, EU, US, UAE & live hiring boards."
+                            ? "Daily email cap hit — sniping 4★+ broken sites, WhatsApp leads & 24h app/web buyers."
+                            : "Snipes 4★+ broken/SSL-dead sites, mobile app candidates & live 24h hiring posts."
                     )
                     .font(.system(size: 12))
                     .foregroundStyle(ProspectraPalette.textSecondary)
@@ -417,25 +453,142 @@ struct OverviewView: View {
                 }
             }
 
-            Button {
-                Haptics.impact()
-                showMissionHub = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "scope")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Open Live Hiring Radar & Zero-Cap Mission")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+            if isHuntingInstant {
+                InstantHuntLiveOverlay()
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.94).combined(with: .opacity),
+                        removal: .opacity
+                    ))
+            } else if let lastHuntBanner {
+                HStack(spacing: 7) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(ProspectraPalette.emerald)
+                    Text(lastHuntBanner)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
                     Spacer()
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 11.5, weight: .bold))
                 }
-                .foregroundStyle(Color.black)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 11)
-                .background(Capsule().fill(Color.white))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule()
+                        .fill(Color.white.opacity(0.07))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
+                )
+                .transition(.scale(scale: 0.95).combined(with: .opacity))
             }
-            .buttonStyle(TactileButtonStyle())
+
+            HStack(spacing: 9) {
+                Button {
+                    triggerInstantHunt()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isHuntingInstant ? "dot.radiowaves.left.and.right" : "bolt.horizontal.circle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .symbolEffect(.bounce, value: isHuntingInstant)
+                        Text(isHuntingInstant ? "Hunting…" : "Hunt Clients Now")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(Color.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Capsule().fill(Color.white))
+                    .metallicShimmer()
+                }
+                .buttonStyle(TactileButtonStyle())
+                .disabled(isHuntingInstant)
+
+                Button {
+                    Haptics.impact()
+                    showMissionHub = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "scope")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("Radar & Mission")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(TactileButtonStyle())
+            }
+        }
+        .designerCard(radius: 22, padding: 16)
+        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: isHuntingInstant)
+    }
+
+    // MARK: - Self-Serve Campaigns & Pipeline Generator Studio Card
+
+    private func campaignStudioCard(_ ov: OverviewResponse) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "target")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .symbolEffect(.bounce, value: ov.funnel.campaigns)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Campaign Studio")
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        PillTag(text: "\(ov.funnel.campaigns) ACTIVE", color: .white)
+                    }
+                    Text("Create your own global Web & Mobile App campaigns & generate leads on demand.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .lineLimit(2)
+                }
+            }
+
+            HStack(spacing: 9) {
+                Button {
+                    Haptics.impact()
+                    openCampaignBuilder = true
+                    showCampaignStudio = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                        Text("New Campaign")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(Color.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(Capsule().fill(Color.white))
+                    .metallicShimmer()
+                }
+                .buttonStyle(TactileButtonStyle())
+
+                Button {
+                    Haptics.impact()
+                    openCampaignBuilder = false
+                    showCampaignStudio = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Manage & Run")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(TactileButtonStyle())
+            }
         }
         .designerCard(radius: 22, padding: 16)
     }
@@ -948,6 +1101,43 @@ struct OverviewView: View {
             isSyncingInbox = false
         }
     }
+
+    private func triggerInstantHunt() {
+        Haptics.impact()
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+            isHuntingInstant = true
+        }
+        Task {
+            do {
+                let res = try await api.runInstantHunt()
+                Haptics.success()
+                burstTrigger += 1
+                await loadOverview()
+                let summary = "\(res.campaignName): +\(res.draftsCreated) drafts · \(res.hotOrUrgent) hot · \(res.radarTotal) live buyers"
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                    lastHuntBanner = summary
+                    toastMessage = "Client hunt complete!"
+                }
+                try? await Task.sleep(nanoseconds: 2_400_000_000)
+                withAnimation { toastMessage = nil }
+            } catch {
+                // Fallback gracefully to Autopilot + Radar scan if older cloud deploy is waking up
+                try? await api.triggerRadarScan()
+                try? await api.runAutopilotNow()
+                Haptics.success()
+                burstTrigger += 1
+                await loadOverview()
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                    toastMessage = "Client sweep triggered!"
+                }
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                withAnimation { toastMessage = nil }
+            }
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                isHuntingInstant = false
+            }
+        }
+    }
 }
 
 // MARK: - Live Hiring Radar & Zero-Cap Multi-Channel Mission Hub Sheet
@@ -1080,9 +1270,15 @@ private struct MissionRadarHubSheet: View {
             .frame(maxWidth: .infinity)
             .designerCard(radius: 22, padding: 24)
         } else {
-            ForEach(items) { item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
+                    HStack(spacing: 6) {
+                        let cat = (item.category ?? "WEB").uppercased()
+                        PillTag(
+                            text: cat == "MOBILE APP" ? "📱 MOBILE APP" : "🌐 WEB",
+                            color: .white,
+                            filled: cat == "MOBILE APP"
+                        )
                         PillTag(text: item.source, color: ProspectraPalette.ice)
                         if let b = item.budgetHint {
                             PillTag(text: b, color: ProspectraPalette.emerald)
@@ -1123,6 +1319,8 @@ private struct MissionRadarHubSheet: View {
                     }
                 }
                 .designerCard(radius: 20, padding: 15)
+                .staggerEntrance(index: min(idx, 6))
+                .creativeScrollMotion()
             }
         }
     }
@@ -1191,6 +1389,8 @@ private struct MissionRadarHubSheet: View {
                     }
                 }
                 .designerCard(radius: 20, padding: 15)
+                .staggerEntrance(index: min(idx, 6))
+                .creativeScrollMotion()
             }
         }
     }
@@ -1241,6 +1441,8 @@ private struct MissionRadarHubSheet: View {
                     .buttonStyle(TactileButtonStyle())
                 }
                 .designerCard(radius: 20, padding: 15)
+                .staggerEntrance(index: min(idx, 6))
+                .creativeScrollMotion()
             }
         }
     }

@@ -108,6 +108,8 @@ _APP_READY_KEYWORDS = (
     "gym", "fitness", "pilates", "yoga", "sports", "padel", "tennis",
     "med-spa", "medspa", "aesthetic", "salon", "barber", "spa", "nail", "tan",
     "hotel", "boutique", "guest", "restaurant", "cafe",
+    "clinic", "dent", "orthodont", "physio", "medical", "chiro", "wellness",
+    "vet", "pet", "real estate", "agency", "auto", "detailing",
 )
 
 
@@ -115,15 +117,15 @@ def is_mobile_app_opportunity(ctx: CopyContext) -> bool:
     """True when an established repeat-client business already has a good website and fits a custom mobile booking/loyalty app."""
     if not ctx.website_url:
         return False
-    spec = f"{ctx.inferred_specialty or ''} {ctx.niche_label or ''}".lower()
-    if not any(k in spec for k in _APP_READY_KEYWORDS):
-        return False
     joined = " ".join(_filter_usable_reasons(ctx.audit_reasons)).lower()
     if "mobile_app_opportunity" in joined:
         return True
+    spec = f"{ctx.inferred_specialty or ''} {ctx.niche_label or ''}".lower()
+    if not any(k in spec for k in _APP_READY_KEYWORDS):
+        return False
     rating = ctx.google_rating or 0.0
     reviews = ctx.google_review_count or 0
-    return rating >= 4.0 and reviews >= 15
+    return rating >= 4.0 and reviews >= 10
 
 
 def classify_situation(ctx: CopyContext) -> str:
@@ -131,15 +133,43 @@ def classify_situation(ctx: CopyContext) -> str:
     usable = _filter_usable_reasons(ctx.audit_reasons)
     joined = " ".join(usable).lower()
 
+    if "mobile_app_opportunity" in joined:
+        return "APP"
     if not ctx.website_url or "no website listed" in joined:
         return "A"
     if "social/link-in-bio" in joined or "redirects straight to a social" in joined:
         return "A"
-    if any(k in joined for k in ("parked", "expired", "coming soon", "http error", "could not be reached", "broken ssl")):
-        return "D"
-    if any(k in joined for k in ("not secure", "http", "ssl", "viewport", "booking", "contact form")) or (
-        ctx.mobile_pagespeed_score is not None and ctx.mobile_pagespeed_score < 65
+    if any(
+        k in joined
+        for k in (
+            "parked",
+            "expired",
+            "coming soon",
+            "http error",
+            "page not found",
+            "returned http 404",
+            "returned http 410",
+            "could not be reached",
+            "broken ssl",
+            "invalid or expired ssl",
+            "ssl certificate issue",
+            "no longer resolves in dns",
+            "discontinued .business.site",
+        )
     ):
+        return "D"
+    if any(
+        k in joined
+        for k in (
+            "not secure",
+            "http",
+            "ssl",
+            "viewport",
+            "booking",
+            "contact form",
+            "customers mention",
+        )
+    ) or (ctx.mobile_pagespeed_score is not None and ctx.mobile_pagespeed_score < 65):
         return "C"
     if any(k in joined for k in ("copyright", "legacy builder")):
         return "B"
@@ -267,33 +297,62 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 f"Best,\n{sig}"
             )
 
-    # ---------- SITUATION D: Inaccessible / parked / HTTP error ----------
+    # ---------- SITUATION D: Urgent broken / SSL-dead / DNS-expired / parked / .business.site ----------
     elif situation == "D":
-        subject_1 = f"{brand}'s website link" if style % 2 == 0 else f"Heads-up: {brand} site"
-        if "parked" in joined or "expired" in joined or "coming soon" in joined:
-            detail = f"The link for {brand} currently opens to a placeholder page rather than a live site."
+        subjects_d = (
+            f"Quick heads-up on {brand}'s site",
+            f"Heads-up: {brand} website link",
+            f"{brand}'s website link in {city}",
+            f"Broken link on {brand}'s listing",
+        )
+        subject_1 = subjects_d[style]
+        if "business.site" in joined:
+            detail = f"Quick heads-up — {brand}'s listing in {city} still links to an old Google business-site address, which Google shut down so visitors hit an error page."
+        elif "no longer resolves in dns" in joined:
+            detail = f"Quick heads-up — {brand}'s website domain isn't resolving in DNS right now, so anyone clicking through in {city} hits a browser connection error."
+        elif "ssl" in joined:
+            detail = f"Quick heads-up — opening {brand}'s website triggers a browser SSL certificate security warning before the page can load."
+        elif "parked" in joined or "expired" in joined or "coming soon" in joined:
+            detail = f"Quick heads-up — the website link listed for {brand} currently opens to a parked placeholder page rather than a live site."
         else:
-            detail = f"When I tried opening {brand}'s website earlier, it failed to load on my end."
+            detail = f"Quick heads-up — when I tried opening {brand}'s website earlier, it returned an error page instead of loading."
+        rev_context = (
+            f" With {ctx.google_review_count:,} local reviews, plenty of people look you up first."
+            if (ctx.google_rating or 0) >= 4.0 and (ctx.google_review_count or 0) >= 10
+            else ""
+        )
         body_1 = (
             f"{greeting}\n\n"
-            f"{detail} I build and maintain business websites, so I wanted to flag it in case it wasn't intentional.\n\n"
-            f"Would a quick written outline of the steps to get it back online be useful?\n\n"
+            f"{detail}{rev_context} I'm Mhide, an independent web & mobile app developer, so I wanted to flag it in case it wasn't intentional.\n\n"
+            f"Would a short written note on getting a clean page for {brand} live again so clients can {customer_action} be useful?\n\n"
             f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
         )
         body_2 = (
             f"{greeting}\n\n"
-            f"Bumping my note about {brand}'s link in case it got missed. Reply if you'd like a hand checking or rebuilding it.\n\n"
+            f"Following up briefly on {brand}'s broken website link.{proof_note} "
+            f"If you'd like a simple 1-page plan to restore the site with a direct way to {customer_action}, just reply here.\n\n"
             f"Best,\n{sig}"
         )
 
-    # ---------- SITUATION C: Usability / security / speed / CTA ----------
+    # ---------- SITUATION C: Customer review pain / usability / security / speed / CTA ----------
     elif situation == "C":
-        if "not secure" in joined or "http" in joined or "ssl" in joined:
+        review_pain = next((r for r in reasons if "customers mention" in r.lower()), None)
+        if review_pain:
+            subject_1 = f"{brand} — online booking & info" if style % 2 == 0 else f"Quick note on {brand}'s site"
+            pain_clean = review_pain[0].lower() + review_pain[1:].rstrip(".")
+            body_1 = (
+                f"{greeting}\n\n"
+                f"While looking up {brand} in {city}, I noticed {pain_clean}. "
+                f"I'm Mhide, an independent web & mobile app developer, and I help local businesses make it effortless for visitors to {customer_action} from their phone.\n\n"
+                f"Would a short 2-point written outline showing how to streamline that on {brand}'s site be useful?\n\n"
+                f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
+            )
+        elif "not secure" in joined or "http" in joined or "ssl" in joined:
             if style % 2 == 0:
                 subject_1 = f"HTTPS warning on {brand}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Your website loads over HTTP right now, so Chrome displays a 'Not Secure' warning to visitors. I'm a web developer and help businesses fix security issues and modernize older sites.\n\n"
+                    f"Your website loads over HTTP right now, so Chrome displays a 'Not Secure' warning to visitors. I'm Mhide, a web developer, and help businesses fix security issues and modernize older sites.\n\n"
                     f"If resolving the HTTPS issue is on your list, would a short written outline of the steps be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
@@ -318,7 +377,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
             body_1 = (
                 f"{greeting}\n\n"
                 f"{brand}'s site doesn't appear to adapt properly for phone screens, which makes it harder for mobile visitors to {customer_action}.\n\n"
-                f"I redesign sites so they read cleanly on desktop and mobile alike. Would a brief outline of the mobile updates be useful?\n\n"
+                f"I update business sites so they read cleanly on desktop and phones alike. Would a brief outline of the mobile updates be useful?\n\n"
                 f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
             )
         else:
@@ -326,7 +385,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 subject_1 = f"Navigating {brand}'s homepage"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"I'm a web developer who works on service-business sites. On {brand}'s homepage, the main path for someone to {customer_action} isn't very prominent right now.\n\n"
+                    f"I'm Mhide, a web & mobile app developer who works on service-business sites. On {brand}'s homepage, the main path for someone to {customer_action} isn't very prominent right now.\n\n"
                     f"Tightening that layout would make the main action easier to find. Would a short written outline of that section be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
@@ -334,14 +393,15 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 subject_1 = f"{brand} homepage layout"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Opening {brand}'s site, it takes a bit of hunting to figure out how to {customer_action}. I rebuild business homepages to make those core actions immediate and clear.\n\n"
+                    f"Opening {brand}'s site, it takes a bit of hunting to figure out how to {customer_action}. I build clean business homepages that make those core actions immediate and clear.\n\n"
                     f"Would a brief written outline for reorganizing the page be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
         body_2 = (
             f"{greeting}\n\n"
-            f"Quick follow-up on my note about {brand}'s website. Reply if you'd like the short list of updates I'd prioritize.\n\n"
+            f"Quick follow-up on my note about {brand}'s website.{proof_note} "
+            f"Reply if you'd like the short 2-bullet list of updates I'd prioritize so visitors can {customer_action} smoothly.\n\n"
             f"Best,\n{sig}"
         )
 
@@ -365,22 +425,46 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
     # ---------- SITUATION APP: Established good-website repeat-client business -> Custom Mobile App ----------
     elif situation == "APP":
         rev_note = (
-            f" with {ctx.google_review_count:,} reviews"
-            if (ctx.google_review_count or 0) >= 15
+            f" (especially across {ctx.google_review_count:,} client reviews)"
+            if (ctx.google_review_count or 0) >= 10
             else ""
         )
-        subject_1 = f"Branded mobile app for {brand}"
-        body_1 = (
-            f"{greeting}\n\n"
-            f"I'm Mhide, a web and iOS mobile app developer. {brand}'s website already looks solid{rev_note}, "
-            f"so I'm not reaching out about a redesign.\n\n"
-            f"Have you thought about giving your regular clients in {city} a simple branded mobile app to {customer_action} and get repeat-booking reminders in one tap?\n\n"
-            f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
-        )
+        if style == 0:
+            subject_1 = f"Branded mobile app for {brand}"
+            body_1 = (
+                f"{greeting}\n\n"
+                f"I'm Mhide, an independent web and iOS/Android mobile app developer. {brand}'s website already covers first-time visitors well{rev_note}, so your web setup looks solid.\n\n"
+                f"Have you thought about giving your regular clients in {city} a simple branded mobile app to {customer_action} and get repeat-visit reminders in one tap?\n\n"
+                f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
+            )
+        elif style == 1:
+            subject_1 = f"{brand} — client booking mobile app"
+            body_1 = (
+                f"{greeting}\n\n"
+                f"{brand} already has a strong reputation in {city}{rev_note} and a clean website. I develop custom web and native mobile apps for independent {noun}s.\n\n"
+                f"Would a brief 3-bullet outline for a lightweight {brand} iOS & Android client app be useful?\n\n"
+                f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
+            )
+        elif style == 2:
+            subject_1 = f"iOS & Android app idea for {brand}"
+            body_1 = (
+                f"{greeting}\n\n"
+                f"Since {brand}'s website already handles new enquiries nicely{rev_note}, the natural next step for repeat clients in {city} is having {brand} right on their phone's home screen.\n\n"
+                f"I build custom mobile apps directly without agency overhead. Would a short feature outline showing 1-tap booking and client reminders for {brand} be helpful?\n\n"
+                f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
+            )
+        else:
+            subject_1 = f"Direct client mobile app for {brand}"
+            body_1 = (
+                f"{greeting}\n\n"
+                f"I'm Mhide, a web and mobile app developer. {brand}'s site in {city} already looks great{rev_note}, and a lightweight branded mobile app makes it effortless for regulars to {customer_action} directly without third-party marketplace fees.\n\n"
+                f"Would a short written outline of how a {brand} mobile app could work be useful?\n\n"
+                f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
+            )
         body_2 = (
             f"{greeting}\n\n"
-            f"Quick follow-up on a lightweight branded iOS & Android booking app for {brand}.{proof_note} "
-            f"Would a short 3-bullet feature outline for your repeat clients be useful?\n\n"
+            f"Quick follow-up on a lightweight branded iOS & Android app for {brand} — push appointment reminders and 1-tap rebooking usually make the biggest difference for regulars.{proof_note} "
+            f"Would a short 3-bullet scope note be useful?\n\n"
             f"Best,\n{sig}"
         )
 
@@ -399,9 +483,10 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
             f"Best,\n{sig}"
         )
 
+    body_3_topic = "a mobile app or web project" if situation == "APP" else "a website or app project"
     body_3 = (
         f"{greeting}\n\n"
-        f"I'll wrap up here so I'm not filling your inbox. Reply anytime if a website project for {brand} comes up.\n\n"
+        f"I'll wrap up here so I'm not filling your inbox. Reply anytime if {body_3_topic} for {brand} comes up.\n\n"
         f"Best,\n{sig}"
     )
 
@@ -564,7 +649,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "sender_title": ctx.sender_title,
     }
     return (
-        "You are Mhide, an observant, senior independent web developer writing a personal 1-to-1 "
+        "You are Mhide, an observant, senior independent web & mobile app developer writing a personal 1-to-1 "
         "email sequence to a real business owner after studying their actual business and online setup.\n\n"
         "Write in polished, natural English with short, clear sentences, unless the business primarily operates in another language; "
         "then use natural, idiomatic phrasing in that language. "
@@ -577,13 +662,14 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "(If `verified_business_type` is 'hair and beauty salon', NEVER call it a 'clinic' or 'med-spa' in any step; "
         "if it is a 'dental practice' or 'medical clinic', NEVER call it a 'salon' or 'shop'.)\n"
         "2. PERSONAL GREETING & CLEAN PARAGRAPHS: Always start Step 1 with a short, natural greeting (`Hi Dr. Patel,` if `verified_decision_maker_name` is set, otherwise `Hi <Business> team,` or `Hi there,`), followed by a blank line. Break the body into 2–3 short readable paragraphs using `\\n\\n` (NEVER one dense wall of text). Use natural contractions (`don't`, `doesn't`, `I'm`, `I'd`) and NEVER start with stiff lines like 'I am writing to you regarding...'.\n"
-        "3. CLEAR ROLE & SPECIFIC DETAIL: Mention one unmistakable detail from their dossier (street, hours, review count, or specific site finding) and weave in naturally that you're Mhide, an independent web developer, so the recipient immediately knows why you're reaching out.\n"
-        "4. STRICT SKIP GATE: Set `recommendation` to 'SKIP' immediately if they are a B2B wholesale supplier, "
+        "3. CLEAR ROLE & SPECIFIC DETAIL: Mention one unmistakable detail from their dossier (street, hours, review count, customer review friction, or specific site finding) and weave in naturally that you're Mhide, an independent web & mobile app developer, so the recipient immediately knows why you're reaching out.\n"
+        "4. STRICT SKIP GATE & MOBILE APP EXPANSION: Set `recommendation` to 'SKIP' immediately if they are a B2B wholesale supplier, "
         "government/university/conference page, franchise, OR (`verified_audit_findings` is empty on an active site AND `situation_classification` is NOT 'APP'). "
-        "When `situation_classification` IS 'APP', their website is already solid and they are a high-repeat-client business — set `recommendation` to 'CONTACT' and pitch a lightweight branded iOS/mobile booking & loyalty app (NEVER pitch a website redesign!).\n\n"
-        "PHASE 2 — SPECIFIC OFFER, PAST PROOF & STRICT BANS:\n"
-        "- Focus on ONE genuine verified gap (discontinued `.business.site` 404 link, expired/down site, social-only with no standalone site, "
-        "no website listed, HTTP 'Not Secure' warning, or specific mobile/booking friction).\n"
+        "When `situation_classification` IS 'APP', their website already covers first-time visitors well and they are a high-repeat-client 4★+ business — set `recommendation` to 'CONTACT' and pitch a lightweight branded iOS & Android mobile app for 1-tap repeat bookings & client reminders (acknowledge their website is already solid, and NEVER use the words 'redesign', 'rebuild', or 'outdated'!).\n\n"
+        "PHASE 2 — HIGH-REPLY STRATEGY BY SITUATION, PAST PROOF & STRICT BANS:\n"
+        "- If `situation_classification` is 'D' (discontinued `.business.site`, DNS error, SSL certificate block, parked/expired, or 404): frame Step 1 as a genuinely helpful 'Quick heads-up' flagging the broken link so the owner checks it right away.\n"
+        "- If `verified_audit_findings` includes a customer review note ('Customers mention...'): open naturally with that exact customer friction and show how a cleaner mobile flow solves it.\n"
+        "- Focus on ONE genuine verified gap or mobile-app retention angle.\n"
         "- EMAIL 1 ZERO-COMMITMENT CTA: Do NOT pitch pricing, flat quotes, retainers, or timelines in Email 1! "
         "Adapt your CTA to `situation_classification` in fresh, natural wording (NEVER copy `suggested_offer_angle_paraphrase_do_not_copy` word-for-word, and NEVER offer 'website improvements' to a business with NO website!). "
         "Ask one clear, natural question that invites a reply. Never imply that an outline, audit, mock-up, or concept is already prepared. "
@@ -600,7 +686,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.za`, `.ng`) in ANY of the 3 emails. Use natural local phrasing if the business operates primarily in a non-English language (French, Spanish, German, Arabic, etc.) rather than literal word-for-word translation.\n\n"
         "PHASE 3 — 3-STEP SEQUENCE SPECS:\n"
         "- Step 1 (Day 0): 45–65 words. Mention the exact business name in the body, then one verified detail, one practical benefit, and one clear reply question. "
-        "Specific 2–5 word subject naming their business or street (NO 'Re:', NO hype, NO generic 'your website'). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
+        "Specific 2–5 word subject naming their business or street (NO 'Re:', NO hype, NO generic 'your website'). Sign off:\nBest,\nMhide\nWeb & Mobile App Developer\n\n"
         f"And end Step 1 with: \"{OPT_OUT_LINE}\"\n"
         "- Step 2 (Day 4): 28–55 words. Subject starts with 'Re: '. 1 concrete feature idea + plain-text mention of the matching past project + easy reply question.\n"
         "- Step 3 (Day 9): 18–32 words. Subject starts with 'Re: '. Respectful, zero-pressure close-out.\n\n"
@@ -820,7 +906,7 @@ class OpenAICopywriter(CopywriterAdapter):
             "messages": [
                 {
                     "role": "system",
-                    "content": "You are Mhide, an independent web developer writing clear, varied, human B2B emails.",
+                    "content": "You are Mhide, an independent web & mobile app developer writing clear, varied, human B2B emails.",
                 },
                 {"role": "user", "content": _build_llm_prompt(ctx)},
             ],

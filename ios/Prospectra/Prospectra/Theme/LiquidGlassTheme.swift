@@ -119,15 +119,50 @@ struct DesignerCardModifier: ViewModifier {
 struct CreativeScrollMotionModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .scrollTransition(.animated(.spring(response: 0.42, dampingFraction: 0.80))) { view, phase in
+            .scrollTransition(.animated(.spring(response: 0.44, dampingFraction: 0.78))) { view, phase in
                 view
-                    .opacity(phase.isIdentity ? 1.0 : 0.65)
-                    .scaleEffect(phase.isIdentity ? 1.0 : 0.94)
-                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 16 : -10))
+                    .opacity(phase.isIdentity ? 1.0 : 0.62)
+                    .scaleEffect(phase.isIdentity ? 1.0 : 0.925)
+                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 20 : -12))
                     .rotation3DEffect(
-                        .degrees(phase.isIdentity ? 0 : Double(phase.value) * 4.5),
-                        axis: (x: 1, y: 0, z: 0)
+                        .degrees(phase.isIdentity ? 0 : Double(phase.value) * 6.0),
+                        axis: (x: 1, y: 0, z: 0),
+                        perspective: 0.65
                     )
+            }
+    }
+}
+
+// MARK: - Luxury Monochrome Silver Light Glint for Primary White Capsule Buttons
+
+struct MetallicShimmerModifier: ViewModifier {
+    @State private var phase: CGFloat = -1.1
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                GeometryReader { geo in
+                    LinearGradient(
+                        colors: [
+                            .clear,
+                            Color.black.opacity(0.06),
+                            Color.white.opacity(0.55),
+                            .clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .frame(width: max(44, geo.size.width * 0.36))
+                    .offset(x: phase * geo.size.width)
+                    .blendMode(.softLight)
+                }
+                .clipShape(Capsule())
+                .allowsHitTesting(false)
+            }
+            .onAppear {
+                withAnimation(.easeInOut(duration: 2.8).delay(0.6).repeatForever(autoreverses: false)) {
+                    phase = 1.45
+                }
             }
     }
 }
@@ -152,9 +187,13 @@ extension View {
     func staggerEntrance(index: Int) -> some View {
         modifier(StaggerEntranceModifier(index: index))
     }
+
+    func metallicShimmer() -> some View {
+        modifier(MetallicShimmerModifier())
+    }
 }
 
-// MARK: - Fluid Spring Card Entrance (Cascade Scale + Blur-Free Lift)
+// MARK: - Fluid 3D Spring Card Entrance (Apple Wallet Cascade Lift)
 
 struct StaggerEntranceModifier: ViewModifier {
     let index: Int
@@ -163,12 +202,17 @@ struct StaggerEntranceModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 22)
-            .scaleEffect(shown ? 1 : 0.94)
+            .offset(y: shown ? 0 : 26)
+            .scaleEffect(shown ? 1 : 0.93)
+            .rotation3DEffect(
+                .degrees(shown ? 0 : 5.5),
+                axis: (x: 1, y: 0, z: 0),
+                perspective: 0.7
+            )
             .onAppear {
                 guard !shown else { return }
-                let delay = min(Double(index) * 0.055, 0.30)
-                withAnimation(.spring(response: 0.50, dampingFraction: 0.75).delay(delay)) {
+                let delay = min(Double(index) * 0.055, 0.32)
+                withAnimation(.spring(response: 0.52, dampingFraction: 0.73).delay(delay)) {
                     shown = true
                 }
             }
@@ -207,15 +251,20 @@ struct AnimatedCountText: View {
     }
 }
 
-// MARK: - Bouncy Spring Press Button Style
+// MARK: - Bouncy 3D Spring Press Button Style
 
 struct TactileButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.94
+    var scale: CGFloat = 0.935
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .opacity(configuration.isPressed ? 0.86 : 1.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.60), value: configuration.isPressed)
+            .rotation3DEffect(
+                .degrees(configuration.isPressed ? 2.0 : 0.0),
+                axis: (x: 1, y: 0, z: 0),
+                perspective: 0.7
+            )
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.56), value: configuration.isPressed)
     }
 }
 
@@ -421,13 +470,13 @@ struct FloatingCapsuleDock: View {
     }
 }
 
-// MARK: - Emerald Green Circular Quota Ring Gauge with Breathing Halo & Tip Orb
+// MARK: - Crisp Pure White Circular Quota Ring Gauge with Breathing Silver Halo & Tip Orb
 
 struct AnimatedRingGauge: View {
     let progress: Double
     var size: CGFloat = 58
     var lineWidth: CGFloat = 5.5
-    var accent: Color = ProspectraPalette.emerald
+    var accent: Color = .white
     @State private var animatedProgress: Double = 0
     @State private var glowPulse = false
 
@@ -435,50 +484,51 @@ struct AnimatedRingGauge: View {
         let clamped = max(0.03, min(animatedProgress, 1.0))
         let tipAngle = (clamped * 360.0 - 90.0) * .pi / 180.0
         let radius = size / 2.0
+        let livePercent = Int(round(min(animatedProgress, 1.0) * 100))
 
         ZStack {
-            // Subtle breathing emerald ambient halo
+            // Subtle breathing white/silver ambient halo
             Circle()
-                .stroke(accent.opacity(glowPulse ? 0.24 : 0.08), lineWidth: lineWidth + 4)
-                .scaleEffect(glowPulse ? 1.05 : 0.98)
+                .stroke(accent.opacity(glowPulse ? 0.22 : 0.06), lineWidth: lineWidth + 4)
+                .scaleEffect(glowPulse ? 1.06 : 0.97)
 
             // Track
             Circle()
-                .stroke(Color.white.opacity(0.11), lineWidth: lineWidth)
+                .stroke(Color.white.opacity(0.12), lineWidth: lineWidth)
 
-            // Active Emerald Arc
+            // Active Pure White Arc
             Circle()
                 .trim(from: 0, to: clamped)
                 .stroke(
                     LinearGradient(
-                        colors: [accent.opacity(0.75), accent],
+                        colors: [accent.opacity(0.72), accent],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: accent.opacity(0.45), radius: 6, x: 0, y: 0)
+                .shadow(color: accent.opacity(0.42), radius: 6, x: 0, y: 0)
 
-            // Glowing Leading Tip Dot
+            // Glowing Pure White Leading Tip Dot
             Circle()
                 .fill(Color.white)
-                .frame(width: lineWidth + 1.5, height: lineWidth + 1.5)
-                .shadow(color: accent, radius: 5)
+                .frame(width: lineWidth + 1.8, height: lineWidth + 1.8)
+                .shadow(color: accent.opacity(0.85), radius: 5)
                 .offset(
                     x: cos(tipAngle) * radius,
                     y: sin(tipAngle) * radius
                 )
                 .opacity(progress > 0 ? 1 : 0)
 
-            Text("\(Int(round(min(progress, 1.0) * 100)))%")
+            Text("\(livePercent)%")
                 .font(.system(size: size * 0.235, weight: .bold, design: .rounded))
-                .foregroundStyle(accent)
-                .contentTransition(.numericText())
+                .foregroundStyle(Color.white)
+                .contentTransition(.numericText(value: Double(livePercent)))
         }
         .frame(width: size, height: size)
         .onAppear {
-            withAnimation(.spring(response: 0.92, dampingFraction: 0.76).delay(0.08)) {
+            withAnimation(.spring(response: 0.95, dampingFraction: 0.76).delay(0.08)) {
                 animatedProgress = progress
             }
             withAnimation(.easeInOut(duration: 1.9).repeatForever(autoreverses: true)) {
@@ -791,10 +841,96 @@ struct ShimmerCard: View {
 }
 
 struct OrbitalRadarRing: View {
-    var size: CGFloat = 24
+    var size: CGFloat = 28
     var color: Color = .white
+    @State private var spinA = false
+    @State private var spinB = false
+
     var body: some View {
-        ProgressView().scaleEffect(size / 26).tint(color)
+        ZStack {
+            Circle()
+                .stroke(color.opacity(0.14), lineWidth: 1.3)
+            Circle()
+                .trim(from: 0.0, to: 0.62)
+                .stroke(
+                    AngularGradient(colors: [.clear, color.opacity(0.35), color], center: .center),
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                )
+                .rotationEffect(.degrees(spinA ? 360 : 0))
+            Circle()
+                .trim(from: 0.1, to: 0.45)
+                .stroke(color.opacity(0.75), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                .frame(width: size * 0.66, height: size * 0.66)
+                .rotationEffect(.degrees(spinB ? -360 : 0))
+            Circle()
+                .fill(color)
+                .frame(width: 4.5, height: 4.5)
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            withAnimation(.linear(duration: 1.15).repeatForever(autoreverses: false)) { spinA = true }
+            withAnimation(.linear(duration: 1.75).repeatForever(autoreverses: false)) { spinB = true }
+        }
+    }
+}
+
+// MARK: - Live Instant Client Hunt Orbital Telemetry Banner
+
+struct InstantHuntLiveOverlay: View {
+    @State private var phaseIdx = 0
+    @State private var sweepX: CGFloat = -0.75
+
+    private let steps = [
+        "SWEEPING 24H WEB & MOBILE APP BUYERS",
+        "SNIPING 4★+ BROKEN & SSL-DEAD SITES",
+        "VERIFYING LIVE WHATSAPP NUMBERS",
+        "DRAFTING PERSONALIZED AI OUTREACH"
+    ]
+    private let timer = Timer.publish(every: 1.45, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        HStack(spacing: 12) {
+            OrbitalRadarRing(size: 30, color: .white)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(steps[phaseIdx % steps.count])
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .tracking(1.3)
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, .white, .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: geo.size.width * 0.42)
+                            .offset(x: sweepX * geo.size.width)
+                    }
+                }
+                .frame(height: 2.5)
+                .clipShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .liquidGlassCard(radius: 16)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+                sweepX = 0.85
+            }
+        }
+        .onReceive(timer) { _ in
+            withAnimation(.easeInOut(duration: 0.3)) {
+                phaseIdx += 1
+            }
+        }
     }
 }
 

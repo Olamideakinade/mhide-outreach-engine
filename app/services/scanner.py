@@ -349,10 +349,15 @@ def is_domain_country_compatible(domain: str | None, country_code: str | None) -
 def classify_lead_situation(lead: Lead) -> tuple[str, str]:
     """Return (situation_code, short_human_label) for UI badges & filtering."""
     audit = lead.audit
+    meta = lead.metadata_json or {}
+    if meta.get("mobile_app_opportunity") or lead.opportunity_type == "MOBILE_APP_OPPORTUNITY":
+        return "mobile_app", "Mobile App Candidate"
     if not lead.website_url:
         if lead.social_url:
             return "social_only", "Social Only"
         return "no_website", "No Website"
+    if meta.get("urgent_sniper_target"):
+        return "urgent_broken", "Urgent Broken Site"
     if audit is not None:
         if audit.redirects_to_social:
             return "social_only", "Redirects to Social"

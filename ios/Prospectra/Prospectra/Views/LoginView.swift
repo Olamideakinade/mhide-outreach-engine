@@ -33,7 +33,7 @@ struct LoginView: View {
                                 .tracking(2.5)
                                 .foregroundStyle(ProspectraPalette.textPrimary)
 
-                            Text("BY MHIDE  ·  CLIENT INTELLIGENCE")
+                            Text("BY MHIDE  ·  WEB & MOBILE APPS")
                                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                 .tracking(2.2)
                                 .foregroundStyle(ProspectraPalette.textSecondary)
@@ -164,6 +164,7 @@ struct LoginView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 15)
                             .background(Capsule().fill(Color.white))
+                            .metallicShimmer()
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isLoading)

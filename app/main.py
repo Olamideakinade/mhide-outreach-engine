@@ -3939,6 +3939,129 @@ def create_app() -> FastAPI:
 
         return await run_buyer_radar_scan(db)
 
+    @app.post("/hunt/instant", tags=["growth"])
+    async def run_instant_client_hunt(
+        fresh_market: bool = Query(default=False),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Instant ~15s on-demand multi-source client hunt triggered from Prospectra iOS or Web."""
+        from datetime import datetime, timezone
+
+        from app.services.autopilot import auto_create_next_campaign
+        from app.services.buyer_radar import run_buyer_radar_scan
+        from app.services.whatsapp_verifier import probe_and_save_lead_whatsapp
+
+        cfg = get_settings()
+        now_utc = datetime.now(timezone.utc)
+
+        # 1. Sweep Past-24h Live Hiring Radar (Web + Mobile App buyers)
+        radar_res = await run_buyer_radar_scan(
+            db,
+            settings=cfg,
+            notify_telegram=(cfg.app_env != "test"),
+        )
+
+        # 2. Pick active campaign or spin up a fresh global market
+        camp: Campaign | None = None
+        if not fresh_market:
+            camp = (
+                db.execute(
+                    select(Campaign)
+                    .where(Campaign.status == "active")
+                    .order_by(Campaign.last_scan_at.asc().nulls_first(), Campaign.id.desc())
+                    .limit(1)
+                )
+                .scalars()
+                .first()
+            )
+        if camp is None:
+            camp = auto_create_next_campaign(db, now_utc, settings=cfg)
+
+        leads_found = 0
+        hot_or_urgent = 0
+        drafts_created = 0
+        wa_verified = 0
+        camp_id: int | None = None
+        camp_name = "Global Radar Sweep"
+
+        if camp is not None:
+            camp_id = int(camp.id)
+            camp_name = camp.name
+            if cfg.app_env != "test":
+                try:
+                    d_sum = await run_discovery(db, camp_id, limit=12, use_cache=True)
+                    leads_found = int(d_sum.inserted)
+                except Exception:
+                    logger.exception("Instant hunt discovery warning on campaign %s", camp_id)
+                try:
+                    s_sum = await run_campaign_scan(db, camp_id, limit=12, use_pagespeed=False)
+                    hot_or_urgent = int(s_sum.hot)
+                except Exception:
+                    logger.exception("Instant hunt scan warning on campaign %s", camp_id)
+                try:
+                    await run_campaign_places_enrichment(db, camp_id, limit=10, settings=cfg)
+                except Exception:
+                    pass
+                try:
+                    await run_email_finding(db, camp_id, limit=12)
+                except Exception:
+                    pass
+            try:
+                c_sum = await generate_drafts_for_campaign(db, camp_id, limit=10)
+                drafts_created = int(c_sum.sequences_created)
+            except Exception:
+                logger.exception("Instant hunt draft generation warning on campaign %s", camp_id)
+
+        # 3. Probe up to 4 unprobed hot/warm phone numbers for instant 1-tap WhatsApp outreach
+        if cfg.app_env != "test":
+            wa_candidates = (
+                db.execute(
+                    select(Lead)
+                    .where(
+                        Lead.phone.isnot(None),
+                        Lead.need_bucket.in_(("hot", "warm")),
+                    )
+                    .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                    .limit(12)
+                )
+                .scalars()
+                .all()
+            )
+            probed = 0
+            for lead in wa_candidates:
+                if probed >= 4:
+                    break
+                if (lead.metadata_json or {}).get("whatsapp_probe_status"):
+                    continue
+                try:
+                    pr = await probe_and_save_lead_whatsapp(lead, timeout_seconds=5.0)
+                    probed += 1
+                    if pr.get("confirmed"):
+                        wa_verified += 1
+                except Exception:
+                    continue
+            db.commit()
+
+        if hot_or_urgent == 0:
+            hot_or_urgent = int(
+                db.execute(
+                    select(func.count(Lead.id)).where(Lead.need_bucket == "hot")
+                ).scalar()
+                or 0
+            )
+
+        return {
+            "ok": True,
+            "campaign_id": camp_id,
+            "campaign_name": camp_name,
+            "leads_found": leads_found,
+            "hot_or_urgent": hot_or_urgent,
+            "whatsapp_verified": wa_verified,
+            "drafts_created": drafts_created,
+            "radar_new": int(radar_res.get("new_found") or 0),
+            "radar_total": int(radar_res.get("total_stored") or 0),
+        }
+
     @app.post("/radar/{opp_id}/status", tags=["growth"])
     def set_radar_status(
         opp_id: str,
@@ -3983,25 +4106,56 @@ def create_app() -> FastAPI:
         followup_escalations: list[dict[str, Any]] = []
         now_utc = datetime.now(timezone.utc)
 
-        for lead in hot_warm_leads:
+        # Sort urgent broken/SSL-dead sites to the very top of today's mission
+        sorted_leads = sorted(
+            hot_warm_leads,
+            key=lambda l: (
+                1 if (l.metadata_json or {}).get("urgent_sniper_target") else 0,
+                int(l.need_score or 0),
+            ),
+            reverse=True,
+        )
+
+        for lead in sorted_leads:
             meta = lead.metadata_json or {}
             audit_url = build_public_audit_url(lead.id, settings=cfg)
             wa_info = evaluate_lead_free_channels(lead)
             pain = (meta.get("review_pain_signals") or [None])[0]
+            ws = (lead.audit.website_status if lead.audit else meta.get("website_status")) or ""
+            is_urgent_broken = bool(
+                meta.get("urgent_sniper_target")
+                or ws in ("CONFIRMED_OFFLINE", "SSL_OR_TLS_ERROR", "DNS_FAILURE")
+                or (lead.audit and lead.audit.is_parked_or_dead)
+                or (lead.website_url and ".business.site" in lead.website_url.lower())
+            )
+            is_app_candidate = bool(
+                meta.get("mobile_app_opportunity")
+                or lead.opportunity_type == "MOBILE_APP_OPPORTUNITY"
+            )
 
-            if pain:
+            if is_urgent_broken and lead.website_url:
                 opener = (
-                    f"Hi {lead.business_name} team — I'm Mhide, an independent web developer. "
+                    f"Hi {lead.business_name} team — quick heads-up from Mhide (web & mobile app developer). "
+                    f"Tried opening your website link earlier and it hit an error — put together a quick 1-page fix note for you here: {audit_url}"
+                )
+            elif is_app_candidate:
+                opener = (
+                    f"Hi {lead.business_name} team — I'm Mhide, an independent web & iOS/Android mobile app developer. "
+                    f"Your website already looks solid — have you thought about a lightweight branded mobile app so regular clients in {lead.city} can rebook in one tap? Portfolio: https://mhidedev.netlify.app/"
+                )
+            elif pain:
+                opener = (
+                    f"Hi {lead.business_name} team — I'm Mhide, a web & mobile app developer. "
                     f"Saw a quick note in your reviews ({pain.lower()}) and put together a 1-page website review for you here: {audit_url} — worth a quick look?"
                 )
             elif not lead.website_url:
                 opener = (
-                    f"Hi {lead.business_name} team — I'm Mhide, an independent web developer. "
+                    f"Hi {lead.business_name} team — I'm Mhide, a web & mobile app developer. "
                     f"Put together a quick 1-page review showing how a simple mobile site could bring more local bookings in {lead.city}: {audit_url}"
                 )
             else:
                 opener = (
-                    f"Hi {lead.business_name} team — I'm Mhide, an independent web developer. "
+                    f"Hi {lead.business_name} team — I'm Mhide, a web & mobile app developer. "
                     f"I took a look at your site and put together 3 quick fixes on a 1-page audit for you here: {audit_url}"
                 )
 

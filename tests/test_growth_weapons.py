@@ -197,7 +197,85 @@ def test_lane_b_mobile_app_pitch_for_established_repeat_client_business() -> Non
     drafts = asyncio.run(TemplateCopywriter().generate_sequence(ctx))
     assert len(drafts) == 3
     assert "mobile app" in drafts[0].subject.lower()
-    assert "not reaching out about a redesign" in drafts[0].body.lower()
+    assert "web & mobile app developer" in drafts[0].body.lower()
+
+    # Expanded Lane B also captures established 4★+ dental clinics with >=10 reviews
+    dent_ctx = CopyContext(
+        business_name="Harbor Dental Care",
+        niche_label="Dentists & Dental Clinics",
+        inferred_specialty="dental practice",
+        city="Sydney",
+        country_code="AU",
+        need_score=25,
+        audit_reasons=[],
+        website_url="https://harbordentalcare.com.au",
+        mobile_pagespeed_score=91,
+        brand_summary="Harbor Dental Care",
+        sender_name="Mhide",
+        sender_title="Web & Mobile App Developer",
+        sender_portfolio_url="https://mhidedev.netlify.app/",
+        google_rating=4.6,
+        google_review_count=18,
+    )
+    assert classify_situation(dent_ctx) == "APP"
+
+
+def test_urgent_broken_site_sniper_and_web_app_radar_category(tmp_path) -> None:
+    from app.services.buyer_radar import classify_radar_category
+
+    assert classify_radar_category("[Hiring] Need a SwiftUI iOS developer for booking app") == "MOBILE APP"
+    assert classify_radar_category("[Hiring] Need a custom React Native mobile app") == "MOBILE APP"
+    assert classify_radar_category("[Hiring] Redesign my bakery website") == "WEB"
+
+    broken_ctx = CopyContext(
+        business_name="Oakridge Roofing",
+        niche_label="Roofers & Home Contractors",
+        inferred_specialty="roofing and contracting company",
+        city="Austin",
+        country_code="US",
+        need_score=92,
+        audit_reasons=["Website has an invalid or expired SSL certificate"],
+        website_url="https://oakridgeroofing.com",
+        mobile_pagespeed_score=None,
+        brand_summary="Oakridge Roofing",
+        sender_name="Mhide",
+        sender_title="Web & Mobile App Developer",
+        sender_portfolio_url="https://mhidedev.netlify.app/",
+        google_rating=4.7,
+        google_review_count=52,
+    )
+    assert classify_situation(broken_ctx) == "D"
+    drafts = asyncio.run(TemplateCopywriter().generate_sequence(broken_ctx))
+    assert "heads-up" in drafts[0].body.lower()
+    assert "ssl" in drafts[0].body.lower()
+
+
+def test_instant_hunt_endpoint(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "hunt.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "")
+    get_settings.cache_clear()
+
+    app = create_app()
+    engine = create_db_engine(f"sqlite:///{db_path}")
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+
+    def _override_db():
+        with SessionLocal() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+    r = client.post("/hunt/instant")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert "campaign_name" in data
+    assert "radar_total" in data
+    assert "drafts_created" in data
+    get_settings.cache_clear()
 
 
 def test_bulk_suppress_and_delete_checked_mails_and_leads(tmp_path, monkeypatch) -> None:

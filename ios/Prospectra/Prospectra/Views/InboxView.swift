@@ -9,6 +9,7 @@ struct InboxView: View {
     @State private var checkedIds: Set<Int> = []
     @State private var selectedMessage: InboxMessageItem?
     @State private var toast: String?
+    @State private var floatTray = false
 
     private let inboxSyncTimer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
 
@@ -31,6 +32,9 @@ struct InboxView: View {
                             )
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
+                            .contentTransition(.numericText())
+                            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: messages.count)
+                            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: checkedIds.count)
                         }
                         Spacer()
 
@@ -76,6 +80,7 @@ struct InboxView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(Capsule().fill(Color.white))
+                            .metallicShimmer()
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isPolling)
@@ -90,10 +95,16 @@ struct InboxView: View {
                             ZStack {
                                 Circle()
                                     .fill(Color.white.opacity(0.08))
-                                    .frame(width: 64, height: 64)
+                                    .frame(width: 68, height: 68)
                                 Image(systemName: "tray.fill")
                                     .font(.system(size: 26))
                                     .foregroundStyle(.white)
+                                    .offset(y: floatTray ? -3.5 : 2.5)
+                            }
+                            .onAppear {
+                                withAnimation(.easeInOut(duration: 2.0).repeatForever(autoreverses: true)) {
+                                    floatTray = true
+                                }
                             }
                             Text("No Replies Yet")
                                 .font(.system(size: 18, weight: .bold, design: .rounded))

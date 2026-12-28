@@ -275,6 +275,29 @@ async def lookup_rating_via_brave(
     return None
 
 
+_APP_OPPORTUNITY_NICHE_HINTS: tuple[str, ...] = (
+    "dent",
+    "clinic",
+    "physio",
+    "med_spa",
+    "medspa",
+    "salon",
+    "spa",
+    "barber",
+    "gym",
+    "fitness",
+    "pilates",
+    "hotel",
+    "restaurant",
+    "real_estate",
+)
+
+
+def _is_app_ready_niche(lead: Lead) -> bool:
+    blob = f"{lead.niche_key or ''} {lead.business_name or ''}".lower()
+    return any(k in blob for k in _APP_OPPORTUNITY_NICHE_HINTS)
+
+
 def compute_review_boost(rating: float | None, review_count: int | None) -> tuple[int, str | None]:
     """Calculate revenue-signal score boost for proven high-review local businesses."""
     if rating is None or review_count is None:
@@ -358,17 +381,61 @@ async def enrich_lead_reviews(
         lead.normalized_phone = normalize_phone(lead.phone)
 
     boost, reason = compute_review_boost(signal.rating, signal.review_count)
+    audit = db.execute(
+        select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id)
+    ).scalar_one_or_none()
+    ws = (audit.website_status if audit else meta.get("website_status")) or ""
+    is_broken_or_ssl = bool(
+        ws in ("CONFIRMED_OFFLINE", "SSL_OR_TLS_ERROR", "DNS_FAILURE")
+        or (audit and (audit.is_parked_or_dead or audit.ssl_valid is False))
+        or (lead.website_url and ".business.site" in lead.website_url.lower())
+    )
+
     boosted = False
-    if boost > 0 and reason and (lead.need_score or 0) >= 45 and not meta.get("review_boost_applied"):
+    # 1. Urgent Broken / SSL-Dead Site Sniper: 4.0★+ real business with dead/SSL-broken site jumps to 92+ HOT!
+    if is_broken_or_ssl and ((signal.rating or 0) >= 4.0 or signal.pain_signals) and not meta.get("urgent_sniper_boost"):
+        new_score = min(100, max(int(lead.need_score or 0) + max(boost, 12), 92))
+        lead.need_score = new_score
+        lead.need_bucket = "hot"
+        if lead.status in ("new", "warm", "skipped"):
+            lead.status = "qualified"
+        meta["urgent_sniper_target"] = True
+        meta["urgent_sniper_boost"] = True
+        if audit is not None:
+            reasons = list(audit.reasons_json or [])
+            if reason and not any("reviews" in r.lower() for r in reasons):
+                reasons.append(reason)
+            audit.reasons_json = reasons
+            audit.need_score = new_score
+        lead.metadata_json = meta
+        boosted = True
+    # 2. Verified Customer Review Pain Boost (booking trouble / broken website mentioned by customers)
+    elif signal.pain_signals and not meta.get("pain_boost_applied"):
+        new_score = min(100, max(int(lead.need_score or 0) + max(boost, 10), 78))
+        lead.need_score = new_score
+        lead.need_bucket = "hot"
+        if lead.status in ("new", "warm", "skipped"):
+            lead.status = "qualified"
+        if audit is not None:
+            reasons = list(audit.reasons_json or [])
+            for p in signal.pain_signals[:2]:
+                if p not in reasons:
+                    reasons.append(p)
+            if reason and not any("reviews" in r.lower() for r in reasons):
+                reasons.append(reason)
+            audit.reasons_json = reasons
+            audit.need_score = new_score
+        meta["pain_boost_applied"] = True
+        lead.metadata_json = meta
+        boosted = True
+    # 3. Standard Revenue-Signal Boost on leads with existing website/presence need
+    elif boost > 0 and reason and (lead.need_score or 0) >= 45 and not meta.get("review_boost_applied"):
         new_score = min(100, int(lead.need_score or 0) + boost)
         lead.need_score = new_score
         lead.need_bucket = "hot" if new_score >= 75 else "warm"
         if lead.need_bucket == "hot" and lead.status == "warm":
             lead.status = "qualified"
 
-        audit = db.execute(
-            select(WebsiteAudit).where(WebsiteAudit.lead_id == lead.id)
-        ).scalar_one_or_none()
         if audit is not None:
             reasons = list(audit.reasons_json or [])
             if not any("reviews" in r.lower() for r in reasons):
@@ -376,6 +443,36 @@ async def enrich_lead_reviews(
                 audit.reasons_json = reasons
             audit.need_score = new_score
 
+        meta["review_boost_applied"] = True
+        lead.metadata_json = meta
+        boosted = True
+    # 4. Lane B Mobile App Opportunity Promotion: 4.0★+ (12+ reviews) repeat-client business with an already-solid website!
+    elif (
+        lead.website_url
+        and (lead.need_score or 0) < 45
+        and (signal.rating or 0) >= 4.0
+        and (signal.review_count or 0) >= 12
+        and _is_app_ready_niche(lead)
+        and lead.identity_status not in ("REJECTED", "IDENTITY_MISMATCH")
+        and not meta.get("mobile_app_opportunity")
+    ):
+        app_reason = (
+            f"mobile_app_opportunity: Proven {signal.rating:.1f}★ business ({signal.review_count:,} reviews) "
+            f"with an active website — strong candidate for a branded mobile booking & client app"
+        )
+        new_score = max(int(lead.need_score or 0), 68)
+        lead.need_score = new_score
+        lead.need_bucket = "warm"
+        lead.opportunity_type = "MOBILE_APP_OPPORTUNITY"
+        if lead.status in ("new", "skipped"):
+            lead.status = "warm"
+        if audit is not None:
+            reasons = list(audit.reasons_json or [])
+            reasons.append(app_reason)
+            audit.reasons_json = reasons
+            audit.need_score = new_score
+            audit.opportunity_type = "MOBILE_APP_OPPORTUNITY"
+        meta["mobile_app_opportunity"] = True
         meta["review_boost_applied"] = True
         lead.metadata_json = meta
         boosted = True
@@ -412,7 +509,8 @@ async def run_campaign_places_enrichment(
             select(Lead)
             .where(
                 Lead.campaign_id == campaign_id,
-                Lead.status.in_(("qualified", "warm", "no_email", "queued")),
+                Lead.status.in_(("qualified", "warm", "no_email", "queued", "skipped")),
+                Lead.qualification_label != "REJECTED",
             )
             .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
             .limit(limit * 2)

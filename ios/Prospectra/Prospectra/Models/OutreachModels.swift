@@ -402,15 +402,40 @@ struct RadarOpportunityItem: Codable, Identifiable {
     let matchedProjectUrl: String
     let suggestedPitch: String
     let discoveredAt: String
+    let category: String?
     let status: String
 
     enum CodingKeys: String, CodingKey {
-        case id, title, url, source, snippet, status
+        case id, title, url, source, snippet, category, status
         case budgetHint = "budget_hint"
         case matchedProjectName = "matched_project_name"
         case matchedProjectUrl = "matched_project_url"
         case suggestedPitch = "suggested_pitch"
         case discoveredAt = "discovered_at"
+    }
+}
+
+struct InstantHuntResponse: Codable {
+    let ok: Bool
+    let campaignId: Int?
+    let campaignName: String
+    let leadsFound: Int
+    let hotOrUrgent: Int
+    let whatsappVerified: Int
+    let draftsCreated: Int
+    let radarNew: Int
+    let radarTotal: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case campaignId = "campaign_id"
+        case campaignName = "campaign_name"
+        case leadsFound = "leads_found"
+        case hotOrUrgent = "hot_or_urgent"
+        case whatsappVerified = "whatsapp_verified"
+        case draftsCreated = "drafts_created"
+        case radarNew = "radar_new"
+        case radarTotal = "radar_total"
     }
 }
 
@@ -460,5 +485,119 @@ struct MissionSocialItem: Codable, Identifiable {
         case actionUrl = "action_url"
         case auditUrl = "audit_url"
         case auditViews = "audit_views"
+    }
+}
+
+// MARK: - Campaigns, Presets & Live Background Generation Jobs
+
+struct CampaignItem: Codable, Identifiable {
+    let id: Int
+    let name: String
+    let countryCode: String
+    let city: String
+    let cityPresetKey: String?
+    let timezone: String
+    let nicheKey: String
+    let sources: [String]?
+    let dailyCap: Int
+    let reviewMode: Bool
+    let status: String
+    let leadCount: Int
+    let protectedCount: Int?
+    let unapprovedCount: Int?
+    let draftCount: Int?
+    let approvedActiveCount: Int?
+    let lastScanAt: String?
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, city, timezone, sources, status
+        case countryCode = "country_code"
+        case cityPresetKey = "city_preset_key"
+        case nicheKey = "niche_key"
+        case dailyCap = "daily_cap"
+        case reviewMode = "review_mode"
+        case leadCount = "lead_count"
+        case protectedCount = "protected_count"
+        case unapprovedCount = "unapproved_count"
+        case draftCount = "draft_count"
+        case approvedActiveCount = "approved_active_count"
+        case lastScanAt = "last_scan_at"
+        case createdAt = "created_at"
+    }
+}
+
+struct PresetsResponse: Codable {
+    let cities: [CityPresetItem]
+    let niches: [NichePresetItem]
+}
+
+struct CityPresetItem: Codable, Identifiable, Hashable {
+    let key: String
+    let city: String
+    let region: String
+    let countryCode: String
+    let countryName: String
+    let timezone: String
+
+    var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key, city, region, timezone
+        case countryCode = "country_code"
+        case countryName = "country_name"
+    }
+}
+
+struct NichePresetItem: Codable, Identifiable, Hashable {
+    let key: String
+    let label: String
+    let typicalValueHint: String?
+
+    var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key, label
+        case typicalValueHint = "typical_value_hint"
+    }
+}
+
+struct JobLaunchResponse: Codable {
+    let jobId: String
+    let status: String
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case jobId = "job_id"
+    }
+}
+
+struct JobStatusResponse: Codable, Identifiable {
+    let id: String
+    let kind: String?
+    let title: String?
+    let campaignId: Int?
+    let status: String
+    let percent: Int
+    let stageIndex: Int?
+    let stageLabel: String?
+    let detail: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, status, percent, detail, error
+        case campaignId = "campaign_id"
+        case stageIndex = "stage_index"
+        case stageLabel = "stage_label"
+    }
+
+    var isFinished: Bool {
+        let low = status.lowercased()
+        return low == "completed" || low == "done" || low == "failed" || low == "error"
+    }
+
+    var isSuccess: Bool {
+        let low = status.lowercased()
+        return low == "completed" || low == "done"
     }
 }

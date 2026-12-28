@@ -145,6 +145,9 @@ struct QueueView: View {
                 )
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
+                .contentTransition(.numericText())
+                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: drafts.count)
+                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: checkedIds.count)
             }
 
             Spacer()
@@ -355,6 +358,7 @@ struct QueueView: View {
                 Image(systemName: icon)
                     .font(.system(size: size * 0.35, weight: .bold))
                     .foregroundStyle(filled ? Color.black : color)
+                    .symbolEffect(.bounce, value: approveBurst)
             }
             .frame(width: size, height: size)
         }
@@ -868,6 +872,11 @@ private struct SwipeableDraftCard: View {
         }
         .offset(x: offset.width, y: offset.height * 0.2)
         .rotationEffect(.degrees(Double(offset.width / 18)))
+        .rotation3DEffect(
+            .degrees(Double(offset.width / 28.0)),
+            axis: (x: 0, y: 1, z: 0),
+            perspective: 0.65
+        )
         .gesture(
             DragGesture()
                 .onChanged { value in

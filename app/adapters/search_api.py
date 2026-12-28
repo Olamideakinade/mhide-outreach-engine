@@ -501,6 +501,10 @@ class SearchAPIAdapter(LeadSourceAdapter):
             )
             return []
 
+        from app.services.places_enricher import (
+            extract_rating_from_text,
+            extract_review_pain_signals,
+        )
         from app.services.scanner import (
             is_domain_country_compatible,
             is_generic_facility_name,
@@ -512,11 +516,12 @@ class SearchAPIAdapter(LeadSourceAdapter):
         lang_code = _COUNTRY_LANG_MAP.get(cc)
         local_term = (_LOCALIZED_NICHE_TERMS.get(lang_code or "") or {}).get(niche_key)
 
-        # Multi-angle global pain-first search: native local-language query + independent contact pages + broad local
+        # Multi-angle global pain-first search: native local-language query + independent contact/appointment pages + link-in-bio/social businesses
         queries: list[str] = []
         if local_term:
             queries.append(f"{local_term} {city} -yelp -tripadvisor".strip())
-        queries.append(f'{niche_term} {city} "contact" -yelp -tripadvisor -yellowpages'.strip())
+        queries.append(f'{niche_term} {city} ("contact" OR "appointment" OR "book") -yelp -tripadvisor -yellowpages'.strip())
+        queries.append(f'{niche_term} {city} (site:linktr.ee OR "http://" OR "coming soon") -yelp'.strip())
         queries.append(f"{niche_term} {city} {cc}".strip())
         per_query = min(max(limit, 10), 20)
         raw_items: list[dict[str, str]] = []
@@ -544,23 +549,33 @@ class SearchAPIAdapter(LeadSourceAdapter):
                 continue
 
             website_url, root, social_url = split_website_and_social(url)
-            if not website_url or not root:
+            dedupe_key = root or (social_url.lower() if social_url else "")
+            if not dedupe_key or (not website_url and not social_url):
                 continue
-            if root in seen_roots:
+            if dedupe_key in seen_roots:
                 continue
-            if country_code and not is_domain_country_compatible(root, country_code):
+            if root and country_code and not is_domain_country_compatible(root, country_code):
                 continue
 
             name = _extract_business_name_from_title(title)
             if len(name) < 2 or is_generic_facility_name(name) or is_listicle_or_directory_name(name):
                 continue
 
-            seen_roots.add(root)
+            seen_roots.add(dedupe_key)
             email_matches = _EMAIL_RE.findall(snippet)
             email = normalize_email(email_matches[0]) if email_matches else None
             phone_matches = _PHONE_SNIPPET_RE.findall(snippet)
             phone = phone_matches[0].strip() if phone_matches and len(re.sub(r"\D", "", phone_matches[0])) >= 8 else None
-            ref = hashlib.sha256(website_url.encode("utf-8")).hexdigest()[:16]
+            ref = hashlib.sha256((website_url or social_url or url).encode("utf-8")).hexdigest()[:16]
+
+            meta_payload: dict[str, Any] = {"search_snippet": snippet[:300]}
+            snip_rating, snip_reviews = extract_rating_from_text(f"{title} {snippet}")
+            if snip_rating is not None and snip_reviews is not None:
+                meta_payload["google_rating"] = snip_rating
+                meta_payload["google_review_count"] = snip_reviews
+            pain_hits = extract_review_pain_signals(snippet)
+            if pain_hits:
+                meta_payload["review_pain_signals"] = pain_hits
 
             leads.append(
                 RawLead(
@@ -575,7 +590,7 @@ class SearchAPIAdapter(LeadSourceAdapter):
                     website_url=website_url,
                     social_url=social_url,
                     email=email,
-                    metadata={"search_snippet": snippet[:300]},
+                    metadata=meta_payload,
                 )
             )
             if len(leads) >= limit:

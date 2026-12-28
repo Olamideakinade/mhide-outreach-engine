@@ -12,6 +12,7 @@ struct LeadsView: View {
     @State private var selectMode = false
     @State private var checkedIds: Set<Int> = []
     @State private var selectedLead: LeadItem?
+    @State private var showCampaigns = false
     @State private var toast: String?
     @Namespace private var filterNS
 
@@ -41,6 +42,9 @@ struct LeadsView: View {
                             )
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
+                            .contentTransition(.numericText())
+                            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: leads.count)
+                            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: checkedIds.count)
                         }
                         Spacer()
 
@@ -59,6 +63,18 @@ struct LeadsView: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        Button {
+                            Haptics.impact()
+                            showCampaigns = true
+                        } label: {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .liquidGlassCapsule(interactive: true)
+                        }
+                        .buttonStyle(TactileButtonStyle())
 
                         if !leads.isEmpty {
                             Button {
@@ -250,6 +266,11 @@ struct LeadsView: View {
                     onDelete: { deleteSingle(lead) }
                 )
             }
+            .sheet(isPresented: $showCampaigns) {
+                CampaignsView(openBuilderOnAppear: false) {
+                    Task { await loadLeads() }
+                }
+            }
         }
         .task { await loadLeads() }
         .onChange(of: telemetryRoute) { _, _ in
@@ -295,7 +316,11 @@ struct LeadsView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(ProspectraPalette.emerald)
                     }
-                    if let ws = lead.websiteStatus, !ws.isEmpty {
+                    if (lead.opportunityType ?? "").uppercased().contains("MOBILE_APP") {
+                        Label("App Pitch", systemImage: "iphone")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else if let ws = lead.websiteStatus, !ws.isEmpty {
                         Text(ws.replacingOccurrences(of: "_", with: " ").lowercased())
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(ProspectraPalette.textMuted)

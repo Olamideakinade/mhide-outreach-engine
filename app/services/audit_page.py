@@ -229,8 +229,8 @@ def render_public_audit_html(db: Session, lead: Lead, *, settings: Settings | No
 <body>
   <div class="wrap">
     <div class="topbar">
-      <div class="brand">WEBSITE AUDIT · PREPARED BY MHIDE</div>
-      <div class="pill">7-Day Turnaround</div>
+      <div class="brand">WEB &amp; APP AUDIT · PREPARED BY MHIDE</div>
+      <div class="pill">Websites · iOS · Android</div>
     </div>
 
     <div class="hero">
@@ -265,14 +265,14 @@ def render_public_audit_html(db: Session, lead: Lead, *, settings: Settings | No
 
     <div class="cta-box">
       <h2>Want to see how this could look for {biz}?</h2>
-      <p class="sub">No pushy agency retainers — direct work with an independent web developer.</p>
+      <p class="sub">No pushy agency retainers — direct work with an independent web &amp; mobile app developer.</p>
       <div class="cta-row">
         <a class="btn btn-primary" href="{mailto_url}">Email Mhide Directly</a>
         <a class="btn btn-ghost" href="https://mhidedev.netlify.app/" target="_blank" rel="noopener">View Full Portfolio</a>
       </div>
     </div>
 
-    <div class="foot">Prepared specifically for {biz} · Mhide (Independent Web Developer) · {sender_email}</div>
+    <div class="foot">Prepared specifically for {biz} · Mhide (Web &amp; Mobile App Developer) · {sender_email}</div>
   </div>
 </body>
 </html>"""

@@ -18,6 +18,8 @@ from app.models import Lead, Message, SendLog, Sequence
 _SIGNATURE_IGNORE_MARKERS = (
     "if this isn't relevant",
     "won't reach out again",
+    "web & mobile app developer",
+    "mobile app developer",
     "web developer",
     "best,",
     "regards,",
@@ -273,8 +275,16 @@ def score_outreach_message(
 
     # 4. Relevance
     s_relevance = 95
-    if (opportunity_type or "").upper() in ("WELL_BUILT_WEBSITE", "ENTERPRISE_OR_CHAIN"):
+    opp_upper = (opportunity_type or "").upper()
+    if opp_upper == "ENTERPRISE_OR_CHAIN":
         if re.search(r"\b(redesign|rebuild|replace your site|outdated)\b", low):
+            s_relevance = 30
+            hard_blocked = True
+            issues.append("Pitches redesign to a WELL_BUILT_WEBSITE or ENTERPRISE_OR_CHAIN lead.")
+    elif opp_upper == "WELL_BUILT_WEBSITE":
+        is_app_pitch = bool(re.search(r"\b(mobile app|ios|android|client app|booking app)\b", low))
+        is_negated_redesign = bool(re.search(r"\b(?:not|no|without|aren't|isn't)\b[^.!?\n]{0,35}\bredesign\b", low))
+        if not is_app_pitch and not is_negated_redesign and re.search(r"\b(redesign|rebuild|replace your site|outdated)\b", low):
             s_relevance = 30
             hard_blocked = True
             issues.append("Pitches redesign to a WELL_BUILT_WEBSITE or ENTERPRISE_OR_CHAIN lead.")

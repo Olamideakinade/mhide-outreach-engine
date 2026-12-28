@@ -361,7 +361,73 @@ final class APIClient: ObservableObject {
         try await requestNoContent("POST", path: "/radar/scan")
     }
 
+    func runInstantHunt(freshMarket: Bool = false) async throws -> InstantHuntResponse {
+        let suffix = freshMarket ? "?fresh_market=true" : ""
+        return try await request("POST", path: "/hunt/instant\(suffix)", retries: 1)
+    }
+
     func markRadarStatus(id: String, status: String) async throws {
         try await requestNoContent("POST", path: "/radar/\(id)/status?status=\(status)")
+    }
+
+    // MARK: - Campaigns & Self-Serve Generation Studio
+
+    func fetchPresets() async throws -> PresetsResponse {
+        try await request("GET", path: "/presets")
+    }
+
+    func fetchCampaigns() async throws -> [CampaignItem] {
+        try await request("GET", path: "/campaigns")
+    }
+
+    func createCampaign(
+        cityPresetKey: String,
+        nicheKey: String,
+        dailyCap: Int = 15,
+        reviewMode: Bool = true,
+        customName: String? = nil
+    ) async throws -> CampaignItem {
+        var body: [String: Any] = [
+            "city_preset_key": cityPresetKey,
+            "niche_key": nicheKey,
+            "sources": ["overpass", "search_api"],
+            "daily_cap": dailyCap,
+            "review_mode": reviewMode,
+        ]
+        if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["name"] = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return try await request("POST", path: "/campaigns", body: body)
+    }
+
+    func deleteCampaign(id: Int, protectApproved: Bool = true) async throws {
+        try await requestNoContent("DELETE", path: "/campaigns/\(id)?protect_approved=\(protectApproved ? "true" : "false")")
+    }
+
+    func clearUnapprovedCampaigns() async throws {
+        try await requestNoContent("POST", path: "/campaigns/bulk-action", body: [
+            "action": "delete_unapproved_campaigns",
+            "campaign_ids": []
+        ])
+    }
+
+    func startCampaignPipeline(campaignId: Int, discoverLimit: Int = 25) async throws -> JobLaunchResponse {
+        try await request("POST", path: "/campaigns/\(campaignId)/pipeline-jobs", body: [
+            "discover_limit": discoverLimit,
+            "use_pagespeed": false,
+            "use_cache": true
+        ])
+    }
+
+    func startCampaignStep(campaignId: Int, step: String) async throws -> JobLaunchResponse {
+        try await request("POST", path: "/campaigns/\(campaignId)/jobs/\(step)")
+    }
+
+    func fetchJobStatus(jobId: String) async throws -> JobStatusResponse {
+        try await request("GET", path: "/jobs/\(jobId)")
+    }
+
+    func fetchRecentJobs(limit: Int = 8) async throws -> [JobStatusResponse] {
+        try await request("GET", path: "/jobs?limit=\(limit)")
     }
 }

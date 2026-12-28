@@ -100,6 +100,8 @@ struct SettingsView: View {
                                 }
                             }
                             .designerCard(radius: 22, padding: 16)
+                            .staggerEntrance(index: 1)
+                            .creativeScrollMotion()
                         } else {
                             ShimmerCard(height: 220)
                         }
@@ -160,6 +162,8 @@ struct SettingsView: View {
                             }
                         }
                         .designerCard(radius: 22, padding: 16)
+                        .staggerEntrance(index: 2)
+                        .creativeScrollMotion()
 
                         // Workspace & Sign Out
                         VStack(alignment: .leading, spacing: 12) {
@@ -194,6 +198,8 @@ struct SettingsView: View {
                             .buttonStyle(TactileButtonStyle())
                         }
                         .designerCard(radius: 22, padding: 16)
+                        .staggerEntrance(index: 3)
+                        .creativeScrollMotion()
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
@@ -233,6 +239,7 @@ struct SettingsView: View {
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(color)
+                    .symbolEffect(.bounce, value: isOn)
             }
 
             VStack(alignment: .leading, spacing: 2) {
