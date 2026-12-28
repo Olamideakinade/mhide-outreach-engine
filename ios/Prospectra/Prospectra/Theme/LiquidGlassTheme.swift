@@ -6,26 +6,26 @@ import UIKit
 // Rich 60fps GPU-friendly motion — zero heavy software blur.
 
 enum ProspectraPalette {
-    // Surfaces
-    static let canvas       = Color(red: 0.031, green: 0.035, blue: 0.051) // #08090D
-    static let surface      = Color(red: 0.071, green: 0.082, blue: 0.118) // #12151E
-    static let surfaceHigh  = Color(red: 0.102, green: 0.118, blue: 0.169) // #1A1E2B
-    static let hairlineTop  = Color.white.opacity(0.12)
-    static let hairlineBot  = Color.white.opacity(0.025)
+    // Surfaces — Deeper Velvet Obsidian & Luminous Frosted Slate
+    static let canvas       = Color(red: 0.024, green: 0.027, blue: 0.043) // #06070B
+    static let surface      = Color(red: 0.063, green: 0.075, blue: 0.114) // #10131D
+    static let surfaceHigh  = Color(red: 0.098, green: 0.118, blue: 0.176) // #191E2D
+    static let hairlineTop  = Color.white.opacity(0.15)
+    static let hairlineBot  = Color.white.opacity(0.03)
 
-    // Primary Brand Accent (Apple Electric Cobalt + Ice Cyan)
-    static let cobalt       = Color(red: 0.184, green: 0.482, blue: 1.000) // #2F7BFF
-    static let ice          = Color(red: 0.220, green: 0.741, blue: 0.973) // #38BDF8
+    // Primary Brand Accent — Radiant Sapphire to Luminous Aqua
+    static let cobalt       = Color(red: 0.231, green: 0.510, blue: 0.965) // #3B82F6
+    static let ice          = Color(red: 0.024, green: 0.714, blue: 0.831) // #06B6D4
 
-    // Semantic Accents (Refined & Harmonious)
-    static let emerald      = Color(red: 0.063, green: 0.725, blue: 0.506) // #10B981
-    static let amber        = Color(red: 0.961, green: 0.620, blue: 0.043) // #F59E0B
-    static let coral        = Color(red: 0.957, green: 0.247, blue: 0.369) // #F43F5E
+    // Semantic Accents — Rich, Vibrant, Harmonious
+    static let emerald      = Color(red: 0.063, green: 0.780, blue: 0.545) // #10C78B
+    static let amber        = Color(red: 0.980, green: 0.680, blue: 0.090) // #FAAD17
+    static let coral        = Color(red: 0.984, green: 0.325, blue: 0.435) // #FB536F
 
     // Typography
-    static let textPrimary   = Color(red: 0.973, green: 0.980, blue: 0.988) // #F8FAFC
-    static let textSecondary = Color(red: 0.557, green: 0.588, blue: 0.659) // #8E96A8
-    static let textMuted     = Color(red: 0.322, green: 0.353, blue: 0.427) // #525A6D
+    static let textPrimary   = Color(red: 0.976, green: 0.984, blue: 0.996) // #F9FBFE
+    static let textSecondary = Color(red: 0.580, green: 0.624, blue: 0.710) // #949FB5
+    static let textMuted     = Color(red: 0.345, green: 0.384, blue: 0.471) // #586278
 
     // Signature Gradients
     static let brandGradient = LinearGradient(
@@ -41,33 +41,50 @@ enum ProspectraPalette {
     )
 }
 
-// MARK: - Quiet Studio Backdrop with Subtle Breathing Top Light (60fps)
+// MARK: - Animated Dual-Aura Studio Backdrop (Zero Blur, 60fps GPU-Native)
 
 struct ProspectraBackdrop: View {
-    @State private var breathe = false
+    @State private var drift = false
 
     var body: some View {
         ZStack(alignment: .top) {
             ProspectraPalette.canvas
+
+            // Left-drifting Sapphire aura
             RadialGradient(
                 colors: [
-                    ProspectraPalette.cobalt.opacity(breathe ? 0.19 : 0.11),
-                    ProspectraPalette.ice.opacity(breathe ? 0.06 : 0.02),
+                    ProspectraPalette.cobalt.opacity(drift ? 0.24 : 0.14),
                     .clear
                 ],
-                center: .top,
+                center: .topLeading,
                 startRadius: 10,
-                endRadius: 400
+                endRadius: 390
+            )
+            .frame(height: 460)
+            .offset(x: drift ? 28 : -18, y: drift ? 10 : -10)
+            .allowsHitTesting(false)
+
+            // Right-drifting Aqua-Emerald aura
+            RadialGradient(
+                colors: [
+                    ProspectraPalette.ice.opacity(drift ? 0.18 : 0.09),
+                    ProspectraPalette.emerald.opacity(0.04),
+                    .clear
+                ],
+                center: .topTrailing,
+                startRadius: 10,
+                endRadius: 360
             )
             .frame(height: 440)
+            .offset(x: drift ? -24 : 18, y: drift ? -8 : 14)
             .allowsHitTesting(false)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 3.6).repeatForever(autoreverses: true)) {
-                    breathe = true
-                }
-            }
         }
         .ignoresSafeArea()
+        .onAppear {
+            withAnimation(.easeInOut(duration: 4.5).repeatForever(autoreverses: true)) {
+                drift = true
+            }
+        }
     }
 }
 
@@ -484,11 +501,8 @@ struct FloatingCapsuleDock: View {
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(ProspectraPalette.cobalt.opacity(0.28))
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(ProspectraPalette.ice.opacity(0.45), lineWidth: 1)
-                                )
+                                .fill(ProspectraPalette.brandGradient)
+                                .shadow(color: ProspectraPalette.cobalt.opacity(0.45), radius: 10, x: 0, y: 4)
                                 .matchedGeometryEffect(id: "dock_pill", in: dockNS)
                         }
                     }

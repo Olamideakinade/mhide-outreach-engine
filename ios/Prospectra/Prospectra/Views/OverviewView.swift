@@ -206,19 +206,26 @@ struct OverviewView: View {
 
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    HStack(spacing: 6) {
-                        Image(systemName: ov.autopilot.enabled ? "sparkles" : "pause.circle.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(ov.autopilot.enabled ? ProspectraPalette.ice : ProspectraPalette.amber)
-                            .symbolEffect(.pulse, value: ov.autopilot.enabled)
+                    HStack(spacing: 7) {
+                        if ov.autopilot.enabled {
+                            LiveWaveformBars(color: ProspectraPalette.ice, height: 11)
+                        } else {
+                            Image(systemName: "pause.circle.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(ProspectraPalette.amber)
+                        }
                         Text(ov.autopilot.enabled ? "AUTOPILOT ACTIVE" : "MANUAL STANDBY")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .tracking(1.1)
-                            .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.92))
+                            .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.95))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.black.opacity(0.36)))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        Capsule()
+                            .fill(Color.black.opacity(0.38))
+                            .overlay(Capsule().strokeBorder(ProspectraPalette.ice.opacity(0.3), lineWidth: 0.8))
+                    )
 
                     Spacer()
 
@@ -650,7 +657,15 @@ struct OverviewView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .designerCard(radius: 20, padding: 15)
+            .background(
+                RadialGradient(
+                    colors: [color.opacity(0.14), .clear],
+                    center: .topLeading,
+                    startRadius: 2,
+                    endRadius: 95
+                )
+            )
+            .designerCard(radius: 20, padding: 15, accent: color)
         }
         .buttonStyle(TactileButtonStyle())
     }

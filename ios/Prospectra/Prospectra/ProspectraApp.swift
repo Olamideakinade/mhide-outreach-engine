@@ -19,7 +19,7 @@ struct ProspectraApp: App {
         WindowGroup {
             Group {
                 if api.isAuthenticated {
-                    ZStack {
+                    ZStack(alignment: .bottom) {
                         ZStack {
                             switch selectedTab {
                             case 0:
@@ -44,26 +44,14 @@ struct ProspectraApp: App {
                                     .transition(.opacity.combined(with: .scale(scale: 0.985)))
                             }
                         }
-                        .padding(.top, 44)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedTab)
 
-                        // Spectacular Morphing Dynamic Island HUD pinned at top
-                        VStack {
-                            DynamicIslandHUD(selectedTab: $selectedTab)
-                                .padding(.top, 4)
-                            Spacer()
-                        }
-
-                        // Sleek Floating Capsule Dock pinned at bottom
-                        VStack {
-                            Spacer()
-                            FloatingCapsuleDock(
-                                selectedTab: $selectedTab,
-                                queueBadge: queueBadge,
-                                inboxBadge: inboxBadge
-                            )
-                        }
+                        FloatingCapsuleDock(
+                            selectedTab: $selectedTab,
+                            queueBadge: queueBadge,
+                            inboxBadge: inboxBadge
+                        )
                     }
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
