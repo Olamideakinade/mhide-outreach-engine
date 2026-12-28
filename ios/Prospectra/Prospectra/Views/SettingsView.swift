@@ -216,57 +216,19 @@ struct SettingsView: View {
                                 )
                             }
 
-                            HStack(spacing: 8) {
-                                Button {
-                                    saveSearchProvider()
-                                } label: {
-                                    Text("Save Search Engine")
-                                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                                        .foregroundStyle(Color.black)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10.5)
-                                        .background(Capsule().fill(Color.white))
-                                        .metallicShimmer()
-                                }
-                                .buttonStyle(TactileButtonStyle())
-                                .disabled(isUpdating)
-
-                                Button {
-                                    testSearchEnginesLive()
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        if isTestingSearch {
-                                            ProgressView().scaleEffect(0.72).tint(ProspectraPalette.modernGreen)
-                                        } else {
-                                            Image(systemName: "bolt.horizontal.circle.fill")
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(ProspectraPalette.modernGreen)
-                                        }
-                                        Text(isTestingSearch ? "Testing…" : "Test Live")
-                                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(.white)
-                                    }
-                                    .padding(.horizontal, 14)
+                            Button {
+                                saveSearchProvider()
+                            } label: {
+                                Text("Save Search Engine")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color.black)
+                                    .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10.5)
-                                    .liquidGlassCapsule(interactive: true)
-                                }
-                                .buttonStyle(TactileButtonStyle())
-                                .disabled(isTestingSearch)
+                                    .background(Capsule().fill(Color.white))
+                                    .metallicShimmer()
                             }
-
-                            if let tr = searchTestResult {
-                                HStack(spacing: 6) {
-                                    ForEach(["yep", "brave", "ddgs"], id: \.self) { eng in
-                                        if let chk = tr.engines[eng] {
-                                            PillTag(
-                                                text: "\(eng.uppercased()) \(chk.ok ? "✓ \(chk.count)" : "✕")",
-                                                color: chk.ok ? ProspectraPalette.modernGreen : ProspectraPalette.amber
-                                            )
-                                        }
-                                    }
-                                }
-                                .transition(.scale(scale: 0.94).combined(with: .opacity))
-                            }
+                            .buttonStyle(TactileButtonStyle())
+                            .disabled(isUpdating)
                         }
                         .designerCard(radius: 22, padding: 16)
                         .staggerEntrance(index: 2)
@@ -453,8 +415,7 @@ struct SettingsView: View {
                 }
                 searchQuotaExhausted = false
                 Haptics.success()
-                api.flashIsland("Search engine switched to \(searchProvider.uppercased())")
-                showToast("Saved \(searchProvider.uppercased()) + auto-failover active")
+                showToast("Switched to \(searchProvider.uppercased())")
             } catch {
                 Haptics.error()
                 showToast("Failed: \(error.localizedDescription)")

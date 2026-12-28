@@ -50,53 +50,11 @@ enum ProspectraPalette {
     )
 }
 
-// MARK: - Pure Solid Black Backdrop + GPU Micro-Constellation Drift
+// MARK: - Pure Solid Black Backdrop
 
 struct ProspectraBackdrop: View {
     var body: some View {
-        ZStack {
-            Color.black
-
-            TimelineView(.animation(minimumInterval: 1.0 / 28.0)) { timeline in
-                Canvas { context, size in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    // Subtle breathing top-center emerald horizon whisper on pure #000000
-                    let breath = 0.055 + 0.025 * sin(t * 0.9)
-                    let topRect = CGRect(x: -size.width * 0.2, y: -90, width: size.width * 1.4, height: 220)
-                    context.fill(
-                        Path(ellipseIn: topRect),
-                        with: .radialGradient(
-                            Gradient(colors: [
-                                Color(red: 0.133, green: 0.773, blue: 0.369).opacity(breath),
-                                .clear
-                            ]),
-                            center: CGPoint(x: size.width * 0.5, y: 0),
-                            startRadius: 4,
-                            endRadius: size.width * 0.72
-                        )
-                    )
-
-                    // 22 drifting deep-space silver & emerald micro-motes
-                    for i in 0..<22 {
-                        let seed = Double(i) * 37.13
-                        let speed = 6.0 + Double(i % 5) * 2.8
-                        let rawX = (sin(seed) * 0.5 + 0.5) * Double(size.width) + sin(t * 0.35 + seed) * 14.0
-                        let rawY = (fmod((cos(seed) * 0.5 + 0.5) * Double(size.height) - t * speed, Double(max(size.height, 1))) + Double(size.height))
-                        let y = fmod(rawY, Double(max(size.height, 1)))
-                        let twinkle = 0.10 + 0.16 * (0.5 + 0.5 * sin(t * 1.7 + seed))
-                        let r = CGFloat(1.1 + Double(i % 3) * 0.55)
-                        let isEmerald = (i % 4 == 0)
-                        let dotColor = isEmerald
-                            ? Color(red: 0.133, green: 0.773, blue: 0.369).opacity(twinkle * 1.25)
-                            : Color.white.opacity(twinkle)
-                        let rect = CGRect(x: CGFloat(rawX) - r, y: CGFloat(y) - r, width: r * 2, height: r * 2)
-                        context.fill(Path(ellipseIn: rect), with: .color(dotColor))
-                    }
-                }
-            }
-            .allowsHitTesting(false)
-        }
-        .ignoresSafeArea()
+        Color.black.ignoresSafeArea()
     }
 }
 
@@ -165,21 +123,58 @@ struct DesignerCardModifier: ViewModifier {
     }
 }
 
-// MARK: - Creative 3D Scroll-Driven Choreography (Cards Bloom & Tilt Smoothly on Scroll)
+// MARK: - Creative 3D Scroll-Driven Choreography (Cards Bloom, Unblur & Tilt Smoothly on Scroll)
 
 struct CreativeScrollMotionModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .scrollTransition(.animated(.spring(response: 0.44, dampingFraction: 0.78))) { view, phase in
+            .scrollTransition(.animated(.spring(response: 0.42, dampingFraction: 0.75))) { view, phase in
                 view
-                    .opacity(phase.isIdentity ? 1.0 : 0.62)
-                    .scaleEffect(phase.isIdentity ? 1.0 : 0.925)
-                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 20 : -12))
+                    .opacity(phase.isIdentity ? 1.0 : 0.55)
+                    .scaleEffect(phase.isIdentity ? 1.0 : 0.915)
+                    .blur(radius: phase.isIdentity ? 0 : 2.2)
+                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 24 : -14))
                     .rotation3DEffect(
-                        .degrees(phase.isIdentity ? 0 : Double(phase.value) * 6.0),
+                        .degrees(phase.isIdentity ? 0 : Double(phase.value) * 7.5),
                         axis: (x: 1, y: 0, z: 0),
-                        perspective: 0.65
+                        perspective: 0.62
                     )
+            }
+    }
+}
+
+// MARK: - Subtle Ambient Specular Light Glint Across Existing Dark Cards
+
+struct CardSpecularSweepModifier: ViewModifier {
+    var radius: CGFloat = 22
+    var delay: Double = 0.0
+    @State private var sweep: CGFloat = -1.3
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                GeometryReader { geo in
+                    LinearGradient(
+                        colors: [
+                            .clear,
+                            Color.white.opacity(0.035),
+                            Color.white.opacity(0.085),
+                            Color.white.opacity(0.025),
+                            .clear,
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .frame(width: max(80, geo.size.width * 0.48))
+                    .offset(x: sweep * geo.size.width)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .allowsHitTesting(false)
+            }
+            .onAppear {
+                withAnimation(.easeInOut(duration: 4.2).delay(delay).repeatForever(autoreverses: false)) {
+                    sweep = 1.65
+                }
             }
     }
 }
@@ -242,9 +237,13 @@ extension View {
     func metallicShimmer() -> some View {
         modifier(MetallicShimmerModifier())
     }
+
+    func cardLightSweep(radius: CGFloat = 22, delay: Double = 0.0) -> some View {
+        modifier(CardSpecularSweepModifier(radius: radius, delay: delay))
+    }
 }
 
-// MARK: - Fluid 3D Spring Card Entrance (Apple Wallet Cascade Lift)
+// MARK: - Fluid 3D Spring + Blur-to-Crisp Card Entrance (Apple Wallet Cascade Lift)
 
 struct StaggerEntranceModifier: ViewModifier {
     let index: Int
@@ -253,17 +252,18 @@ struct StaggerEntranceModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 26)
-            .scaleEffect(shown ? 1 : 0.93)
+            .blur(radius: shown ? 0 : 6)
+            .offset(y: shown ? 0 : 30)
+            .scaleEffect(shown ? 1 : 0.91)
             .rotation3DEffect(
-                .degrees(shown ? 0 : 5.5),
+                .degrees(shown ? 0 : 7.0),
                 axis: (x: 1, y: 0, z: 0),
-                perspective: 0.7
+                perspective: 0.65
             )
             .onAppear {
                 guard !shown else { return }
-                let delay = min(Double(index) * 0.055, 0.32)
-                withAnimation(.spring(response: 0.52, dampingFraction: 0.73).delay(delay)) {
+                let delay = min(Double(index) * 0.06, 0.36)
+                withAnimation(.spring(response: 0.54, dampingFraction: 0.70).delay(delay)) {
                     shown = true
                 }
             }
@@ -469,7 +469,7 @@ struct FloatingCapsuleDock: View {
                 Button {
                     guard selectedTab != tab.index else { return }
                     Haptics.tap()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.63)) {
                         selectedTab = tab.index
                     }
                 } label: {
@@ -478,9 +478,9 @@ struct FloatingCapsuleDock: View {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.48))
-                                .symbolEffect(.bounce, value: isSelected)
-                                .scaleEffect(isSelected ? 1.12 : 1.0)
-                                .offset(y: isSelected ? -1.5 : 0)
+                                .symbolEffect(.bounce.up.byLayer, value: isSelected)
+                                .scaleEffect(isSelected ? 1.15 : 1.0)
+                                .offset(y: isSelected ? -2.0 : 0)
 
                             if badge > 0 {
                                 Circle()

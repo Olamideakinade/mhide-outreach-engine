@@ -24,8 +24,8 @@ struct ProspectraApp: App {
                         let tabTransition: AnyTransition = .asymmetric(
                             insertion: .move(edge: selectedTab >= previousTab ? .trailing : .leading)
                                 .combined(with: .opacity)
-                                .combined(with: .scale(scale: 0.97)),
-                            removal: .opacity.combined(with: .scale(scale: 0.97))
+                                .combined(with: .scale(scale: 0.94)),
+                            removal: .opacity.combined(with: .scale(scale: 0.95))
                         )
 
                         ZStack {

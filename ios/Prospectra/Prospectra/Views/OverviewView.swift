@@ -10,7 +10,6 @@ private struct FunnelChartPoint: Identifiable {
 
 struct OverviewView: View {
     @EnvironmentObject var api: APIClient
-    @Environment(\.openURL) private var openURL
     @Binding var selectedTab: Int
     @Binding var telemetryRoute: TelemetryRoute?
     @Binding var queueBadge: Int
@@ -25,7 +24,8 @@ struct OverviewView: View {
     @State private var lastHuntedAt: String? = nil
     @State private var recentHuntedLeads: [LeadItem] = []
     @State private var showRecentHunted = false
-    @State private var warmQuickDraft: QuickEmailDraft? = nil
+    @State private var globeSpin = false
+    @State private var targetPulse = false
     @State private var chartMode: Int = 0 // 0 = Curve, 1 = Bars
     @State private var selectedStage: String? = nil
     @State private var chartRevealed = false
@@ -61,16 +61,9 @@ struct OverviewView: View {
                                 .staggerEntrance(index: 0)
                                 .creativeScrollMotion()
 
-                            // 1b. Live Warm Prospect Signals (Prospects Viewing Audit Pages / Opening Emails!)
-                            if let warm = ov.warmSignals, !warm.isEmpty {
-                                warmProspectSignalsCard(warm)
-                                    .staggerEntrance(index: 1)
-                                    .creativeScrollMotion()
-                            }
-
                             // 2. 24/7 Active Client-Hunting & After-Cap Hustle Card
                             afterCapHustleCard(ov)
-                                .staggerEntrance(index: 2)
+                                .staggerEntrance(index: 1)
                                 .creativeScrollMotion()
 
                             // 2b. Self-Serve Campaigns & Pipeline Generator Studio Card
@@ -155,18 +148,6 @@ struct OverviewView: View {
                 initialLeads: recentHuntedLeads,
                 huntedAtLabel: FetchedDateFormatter.label(for: lastHuntedAt)
             )
-        }
-        .sheet(item: $warmQuickDraft) { qd in
-            QuickSendEmailSheet(draft: qd) { sentTo in
-                burstTrigger += 1
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                    toastMessage = "Warm follow-up sent to \(sentTo)!"
-                }
-                Task {
-                    try? await Task.sleep(nanoseconds: 2_300_000_000)
-                    withAnimation { toastMessage = nil }
-                }
-            }
         }
     }
 
@@ -464,93 +445,6 @@ struct OverviewView: View {
             )
     }
 
-    // MARK: - Live Warm Prospect Signals Strike Card (Audit Viewers & Email Openers)
-
-    private func warmProspectSignalsCard(_ signals: [WarmSignalItem]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                LivePulseDot(color: ProspectraPalette.modernGreen, size: 7)
-                Text("WARM PROSPECT SIGNALS")
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .tracking(1.2)
-                    .foregroundStyle(ProspectraPalette.modernGreenMint)
-                LiveECGSignalStrip(color: ProspectraPalette.modernGreen, height: 15)
-                    .frame(maxWidth: 88)
-                Spacer()
-                PillTag(text: "\(signals.count) LIVE", color: ProspectraPalette.modernGreen)
-            }
-
-            ForEach(signals.prefix(3)) { sig in
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 10) {
-                        BrandAvatarView(name: sig.businessName, size: 36)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(sig.businessName)
-                                .font(.system(size: 14, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text("\(sig.city) · \(sig.signalLabel) · \(FetchedDateFormatter.label(for: sig.engagedAt))")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(ProspectraPalette.modernGreenMint)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                    }
-
-                    HStack(spacing: 8) {
-                        Button {
-                            Haptics.impact()
-                            warmQuickDraft = QuickEmailDraft(
-                                leadId: sig.leadId,
-                                businessName: sig.businessName,
-                                initialTo: sig.primaryEmail ?? "",
-                                initialSubject: "Following up — \(sig.businessName)",
-                                initialBody: sig.suggestedFollowup
-                            )
-                        } label: {
-                            Label("Follow Up Now", systemImage: "paperplane.fill")
-                                .font(.system(size: 12, weight: .bold, design: .rounded))
-                                .foregroundStyle(Color.black)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(Capsule().fill(Color.white))
-                                .metallicShimmer()
-                        }
-                        .buttonStyle(TactileButtonStyle())
-
-                        if let waStr = sig.whatsappUrl, let url = URL(string: waStr) {
-                            Button {
-                                Haptics.success()
-                                openURL(url)
-                            } label: {
-                                Label("WhatsApp", systemImage: "message.fill")
-                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(ProspectraPalette.modernGreen)
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 9)
-                                    .liquidGlassCapsule(interactive: true)
-                            }
-                            .buttonStyle(TactileButtonStyle())
-                        }
-                    }
-                }
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(ProspectraPalette.surfaceHigh.opacity(0.85))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(ProspectraPalette.modernGreen.opacity(0.26), lineWidth: 0.85)
-                        )
-                )
-            }
-        }
-        .designerCard(radius: 22, padding: 15)
-        .overlay {
-            AnimatedBorderBeam(cornerRadius: 22, color: ProspectraPalette.modernGreen)
-        }
-    }
-
     // MARK: - 24/7 Web & Mobile App Client Hunter Card + Instant Hunt Button
 
     private func afterCapHustleCard(_ ov: OverviewResponse) -> some View {
@@ -558,11 +452,32 @@ struct OverviewView: View {
 
         return VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .top, spacing: 12) {
-                SonicRadarSweepView(
-                    size: 42,
-                    color: ProspectraPalette.modernGreen,
-                    fast: isHuntingInstant
-                )
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 40, height: 40)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.white.opacity(globeSpin ? 0.22 : 0.10), lineWidth: 0.85)
+                        )
+                    if isHuntingInstant {
+                        OrbitalRadarRing(size: 22, color: .white)
+                    } else {
+                        Image(systemName: capReached ? "bolt.shield.fill" : "globe")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
+                            .rotation3DEffect(
+                                .degrees(globeSpin ? 18 : -18),
+                                axis: (x: 0.15, y: 1.0, z: 0.0)
+                            )
+                            .floatingIcon(amplitude: 2.0, duration: 2.4)
+                    }
+                }
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true)) {
+                        globeSpin = true
+                    }
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .center, spacing: 8) {
@@ -670,6 +585,7 @@ struct OverviewView: View {
             }
         }
         .designerCard(radius: 22, padding: 16)
+        .cardLightSweep(radius: 22, delay: 0.4)
         .animation(.spring(response: 0.38, dampingFraction: 0.78), value: isHuntingInstant)
     }
 
@@ -680,16 +596,22 @@ struct OverviewView: View {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(ProspectraPalette.modernGreen.opacity(0.14))
+                        .fill(ProspectraPalette.modernGreen.opacity(targetPulse ? 0.22 : 0.12))
                         .frame(width: 40, height: 40)
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(ProspectraPalette.modernGreen.opacity(0.28), lineWidth: 0.8)
+                                .strokeBorder(ProspectraPalette.modernGreen.opacity(targetPulse ? 0.46 : 0.22), lineWidth: 0.85)
                         )
                     Image(systemName: "target")
                         .font(.system(size: 16.5, weight: .semibold))
                         .foregroundStyle(ProspectraPalette.modernGreen)
+                        .scaleEffect(targetPulse ? 1.10 : 0.96)
                         .floatingIcon(amplitude: 1.8, duration: 2.2)
+                }
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 2.0).repeatForever(autoreverses: true)) {
+                        targetPulse = true
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -751,6 +673,7 @@ struct OverviewView: View {
             }
         }
         .designerCard(radius: 22, padding: 16)
+        .cardLightSweep(radius: 22, delay: 1.3)
     }
 
     // MARK: - Interactive Swift Charts Analytics Card with Animated Reveal
