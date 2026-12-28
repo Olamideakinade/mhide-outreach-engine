@@ -101,7 +101,7 @@ struct LeadsView: View {
                                     } label: {
                                         Text(title)
                                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(active ? .white : ProspectraPalette.textSecondary)
+                                            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
                                             .padding(.horizontal, 15)
                                             .padding(.vertical, 7)
                                             .background {

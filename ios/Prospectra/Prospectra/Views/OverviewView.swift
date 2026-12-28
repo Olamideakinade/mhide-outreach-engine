@@ -225,23 +225,23 @@ struct OverviewView: View {
                     AnimatedRingGauge(
                         progress: targetProgress,
                         size: 58,
-                        lineWidth: 5.5,
-                        accent: sent >= cap ? ProspectraPalette.emerald : ProspectraPalette.aqua
+                        lineWidth: 5,
+                        accent: sent >= cap ? ProspectraPalette.emerald : Color.white
                     )
                 }
 
-                // Multi-Stop Ocean-to-Emerald Animated Gradient Progress Bar
+                // Crisp Monochrome Animated Progress Bar
                 GeometryReader { geo in
                     let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(Color.white.opacity(0.12))
                         Capsule()
-                            .fill(ProspectraPalette.oceanGradient)
+                            .fill(Color.white)
                             .frame(width: fillW)
                     }
                 }
-                .frame(height: 6)
+                .frame(height: 5)
                 .onAppear {
                     withAnimation(.spring(response: 0.85, dampingFraction: 0.80).delay(0.12)) {
                         progressAnimated = targetProgress
@@ -253,7 +253,7 @@ struct OverviewView: View {
                     }
                 }
 
-                // Gradient Primary CTA + Pure Liquid Glass Secondary CTA
+                // Crisp White Primary CTA + Pure Liquid Glass Secondary CTA
                 HStack(spacing: 10) {
                     Button {
                         runQuickAction("Autopilot cycle triggered", celebrate: true) {
@@ -267,14 +267,10 @@ struct OverviewView: View {
                             Text(isRunningAction ? "Running…" : "Run Cycle")
                                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         }
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.black)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11.5)
-                        .background(
-                            Capsule()
-                                .fill(ProspectraPalette.oceanGradient)
-                                .shadow(color: ProspectraPalette.sky.opacity(0.35), radius: 10, x: 0, y: 5)
-                        )
+                        .background(Capsule().fill(Color.white))
                     }
                     .buttonStyle(TactileButtonStyle())
                     .disabled(isRunningAction)
@@ -305,20 +301,6 @@ struct OverviewView: View {
                 }
             }
             .padding(20)
-            .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                ProspectraPalette.cobalt.opacity(0.20),
-                                ProspectraPalette.aqua.opacity(0.08),
-                                Color.clear
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            )
             .liquidGlassCard(radius: 26)
             .scaleEffect(heroTilt ? 0.985 : 1.0)
             .rotation3DEffect(.degrees(heroTilt ? 2.5 : 0), axis: (x: 1, y: -0.6, z: 0))
@@ -340,16 +322,16 @@ struct OverviewView: View {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill(ProspectraPalette.emeraldGradient.opacity(0.22))
-                        .frame(width: 40, height: 40)
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 38, height: 38)
                     Image(systemName: capReached ? "bolt.shield.fill" : "globe")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(ProspectraPalette.aqua)
+                        .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(capReached ? "After-Cap Hunting Mode" : "Global Client Engine")
-                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                     Text(
                         capReached
@@ -368,25 +350,21 @@ struct OverviewView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "scope")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text("Open Live Hiring Radar & Zero-Cap Mission")
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                     Spacer()
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11.5, weight: .bold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.black)
                 .padding(.horizontal, 15)
-                .padding(.vertical, 11.5)
-                .background(
-                    Capsule()
-                        .fill(ProspectraPalette.emeraldGradient)
-                        .shadow(color: ProspectraPalette.emerald.opacity(0.32), radius: 10, x: 0, y: 5)
-                )
+                .padding(.vertical, 11)
+                .background(Capsule().fill(Color.white))
             }
             .buttonStyle(TactileButtonStyle())
         }
-        .designerCard(radius: 22, padding: 16, accent: ProspectraPalette.aqua)
+        .designerCard(radius: 22, padding: 16)
     }
 
     // MARK: - Interactive Swift Charts Analytics Card with Animated Reveal
@@ -452,7 +430,7 @@ struct OverviewView: View {
                     .interpolationMethod(.catmullRom)
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [ProspectraPalette.sky.opacity(0.38), ProspectraPalette.aqua.opacity(0.10), .clear],
+                            colors: [Color.white.opacity(0.26), Color.white.opacity(0.01)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -463,8 +441,8 @@ struct OverviewView: View {
                         y: .value("Count", pt.value)
                     )
                     .interpolationMethod(.catmullRom)
-                    .lineStyle(StrokeStyle(lineWidth: 2.8, lineCap: .round))
-                    .foregroundStyle(ProspectraPalette.oceanGradient)
+                    .lineStyle(StrokeStyle(lineWidth: 2.6, lineCap: .round))
+                    .foregroundStyle(ProspectraPalette.brandGradient)
 
                     PointMark(
                         x: .value("Stage", pt.stage),

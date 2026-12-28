@@ -160,14 +160,10 @@ struct LoginView: View {
                                         .font(.system(size: 14, weight: .bold))
                                 }
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 15)
-                            .background(
-                                Capsule()
-                                    .fill(ProspectraPalette.oceanGradient)
-                                    .shadow(color: ProspectraPalette.sky.opacity(0.35), radius: 14, x: 0, y: 8)
-                            )
+                            .background(Capsule().fill(Color.white))
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isLoading)

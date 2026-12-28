@@ -9,7 +9,6 @@ struct ProspectraApp: App {
     @State private var telemetryRoute: TelemetryRoute?
     @State private var queueBadge = 0
     @State private var inboxBadge = 0
-    @State private var showSplash = true
 
     private static let bgRefreshId = "com.mhide.prospectra.refresh"
 
@@ -77,12 +76,6 @@ struct ProspectraApp: App {
                 }
             }
             .animation(.spring(response: 0.45, dampingFraction: 0.85), value: api.isAuthenticated)
-            .overlay {
-                if showSplash {
-                    ProspectraSplashOverlay(isShowing: $showSplash)
-                        .transition(.opacity.combined(with: .scale(scale: 1.04)))
-                }
-            }
             .environmentObject(api)
             .preferredColorScheme(.dark)
             .tint(ProspectraPalette.cobalt)
