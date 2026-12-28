@@ -13,14 +13,23 @@ enum ProspectraPalette {
     static let hairlineTop  = Color.white.opacity(0.12)
     static let hairlineBot  = Color.white.opacity(0.03)
 
-    // Monochrome Primary + Restrained Apple System Status Colors
-    static let cobalt       = Color.white
-    static let sky          = Color.white
-    static let aqua         = Color(white: 0.82)
-    static let ice          = Color(white: 0.78)
-    static let emerald      = Color(red: 0.188, green: 0.820, blue: 0.345) // Apple System Green
-    static let amber        = Color(red: 1.000, green: 0.624, blue: 0.039) // Apple System Orange
-    static let coral        = Color(red: 1.000, green: 0.271, blue: 0.227) // Apple System Red
+    // Monochrome Primary + Refined Modern Green & Apple System Status Colors
+    static let cobalt          = Color.white
+    static let sky             = Color.white
+    static let aqua            = Color(white: 0.82)
+    static let ice             = Color(white: 0.78)
+    static let emerald         = Color(red: 0.133, green: 0.773, blue: 0.369) // Modern Emerald Green (#22C55E)
+    static let modernGreen     = Color(red: 0.133, green: 0.773, blue: 0.369) // #22C55E
+    static let modernGreenDeep = Color(red: 0.063, green: 0.725, blue: 0.506) // #10B981
+    static let modernGreenMint = Color(red: 0.204, green: 0.827, blue: 0.600) // #34D399
+    static let amber           = Color(red: 1.000, green: 0.624, blue: 0.039) // Apple System Orange
+    static let coral           = Color(red: 1.000, green: 0.271, blue: 0.227) // Apple System Red
+
+    static let modernGreenGradient = LinearGradient(
+        colors: [modernGreenMint, modernGreen, modernGreenDeep],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
 
     // Typography
     static let textPrimary   = Color.white
@@ -470,13 +479,13 @@ struct FloatingCapsuleDock: View {
     }
 }
 
-// MARK: - Crisp Pure White Circular Quota Ring Gauge with Breathing Silver Halo & Tip Orb
+// MARK: - Modern Emerald Green Circular Quota Ring Gauge with Breathing Halo & Tip Orb
 
 struct AnimatedRingGauge: View {
     let progress: Double
     var size: CGFloat = 58
     var lineWidth: CGFloat = 5.5
-    var accent: Color = .white
+    var accent: Color = ProspectraPalette.modernGreen
     @State private var animatedProgress: Double = 0
     @State private var glowPulse = false
 
@@ -487,34 +496,34 @@ struct AnimatedRingGauge: View {
         let livePercent = Int(round(min(animatedProgress, 1.0) * 100))
 
         ZStack {
-            // Subtle breathing white/silver ambient halo
+            // Subtle breathing modern green ambient halo
             Circle()
-                .stroke(accent.opacity(glowPulse ? 0.22 : 0.06), lineWidth: lineWidth + 4)
-                .scaleEffect(glowPulse ? 1.06 : 0.97)
+                .stroke(accent.opacity(glowPulse ? 0.28 : 0.08), lineWidth: lineWidth + 4.5)
+                .scaleEffect(glowPulse ? 1.08 : 0.96)
 
             // Track
             Circle()
-                .stroke(Color.white.opacity(0.12), lineWidth: lineWidth)
+                .stroke(Color.white.opacity(0.11), lineWidth: lineWidth)
 
-            // Active Pure White Arc
+            // Active Modern Green Arc
             Circle()
                 .trim(from: 0, to: clamped)
                 .stroke(
                     LinearGradient(
-                        colors: [accent.opacity(0.72), accent],
+                        colors: [ProspectraPalette.modernGreenDeep, accent, ProspectraPalette.modernGreenMint],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: accent.opacity(0.42), radius: 6, x: 0, y: 0)
+                .shadow(color: accent.opacity(0.45), radius: 7, x: 0, y: 0)
 
-            // Glowing Pure White Leading Tip Dot
+            // Glowing Leading Tip Dot
             Circle()
                 .fill(Color.white)
                 .frame(width: lineWidth + 1.8, height: lineWidth + 1.8)
-                .shadow(color: accent.opacity(0.85), radius: 5)
+                .shadow(color: accent, radius: 5.5)
                 .offset(
                     x: cos(tipAngle) * radius,
                     y: sin(tipAngle) * radius
@@ -523,7 +532,7 @@ struct AnimatedRingGauge: View {
 
             Text("\(livePercent)%")
                 .font(.system(size: size * 0.235, weight: .bold, design: .rounded))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(accent)
                 .contentTransition(.numericText(value: Double(livePercent)))
         }
         .frame(width: size, height: size)
@@ -934,25 +943,271 @@ struct InstantHuntLiveOverlay: View {
     }
 }
 
-// MARK: - Haptics
+// MARK: - Expanding Radar Sonar Ripples (Modern Green Accent)
+
+struct RadarRippleRings: View {
+    var color: Color = ProspectraPalette.modernGreen
+    var size: CGFloat = 46
+    @State private var rippleA = false
+    @State private var rippleB = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(color.opacity(rippleA ? 0.0 : 0.55), lineWidth: 1.5)
+                .frame(width: size, height: size)
+                .scaleEffect(rippleA ? 2.0 : 0.7)
+            Circle()
+                .stroke(color.opacity(rippleB ? 0.0 : 0.45), lineWidth: 1.2)
+                .frame(width: size, height: size)
+                .scaleEffect(rippleB ? 2.0 : 0.7)
+        }
+        .allowsHitTesting(false)
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.9).repeatForever(autoreverses: false)) {
+                rippleA = true
+            }
+            withAnimation(.easeOut(duration: 1.9).delay(0.95).repeatForever(autoreverses: false)) {
+                rippleB = true
+            }
+        }
+    }
+}
+
+// MARK: - Flying Paperplane Dispatch Animation (Triggered on Send Email)
+
+struct PaperplaneFlightOverlay: View {
+    let trigger: Int
+    @State private var progress: CGFloat = 0
+    @State private var visible = false
+
+    var body: some View {
+        ZStack {
+            if visible {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(ProspectraPalette.modernGreen)
+                    .shadow(color: ProspectraPalette.modernGreen.opacity(0.8), radius: 14)
+                    .scaleEffect(0.75 + 0.65 * sin(Double(progress) * .pi))
+                    .rotationEffect(.degrees(-12 + Double(progress) * -18))
+                    .offset(
+                        x: -140 + progress * 310,
+                        y: 120 - progress * 290
+                    )
+                    .opacity(Double(1.0 - max(0, progress - 0.65) / 0.35))
+            }
+        }
+        .allowsHitTesting(false)
+        .onChange(of: trigger) { _, _ in
+            progress = 0
+            visible = true
+            withAnimation(.easeInOut(duration: 0.72)) {
+                progress = 1.0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.78) {
+                visible = false
+            }
+        }
+    }
+}
+
+// MARK: - Reusable 1-Tap In-App Email Sender Sheet
+
+struct QuickSendEmailSheet: View {
+    @EnvironmentObject var api: APIClient
+    @Environment(\.dismiss) private var dismiss
+
+    let draft: QuickEmailDraft
+    let onSent: (String) -> Void
+
+    @State private var toEmail: String = ""
+    @State private var subject: String = ""
+    @State private var bodyText: String = ""
+    @State private var isSending = false
+    @State private var errorText: String?
+    @State private var sendFlight = 0
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                ProspectraBackdrop()
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 15) {
+                        HStack(spacing: 12) {
+                            BrandAvatarView(name: draft.businessName, size: 42)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Send Direct Email")
+                                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                Text("From mhide.dev@gmail.com → \(draft.businessName)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ProspectraPalette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .designerCard(radius: 18, padding: 14)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("TO")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .tracking(1.2)
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                            TextField("client@business.com", text: $toEmail)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundStyle(.white)
+                                .padding(13)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(ProspectraPalette.surfaceHigh)
+                                )
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("SUBJECT")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .tracking(1.2)
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                            TextField("Subject", text: $subject)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(13)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(ProspectraPalette.surfaceHigh)
+                                )
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("MESSAGE")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .tracking(1.2)
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                            TextEditor(text: $bodyText)
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(.white)
+                                .scrollContentBackground(.hidden)
+                                .frame(minHeight: 190)
+                                .padding(12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(ProspectraPalette.surfaceHigh)
+                                )
+                        }
+
+                        if let errorText {
+                            Text(errorText)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.coral)
+                        }
+
+                        Button {
+                            sendNow()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isSending {
+                                    ProgressView().tint(.black)
+                                } else {
+                                    Image(systemName: "paperplane.fill")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                }
+                                Text(isSending ? "Sending Email…" : "Send Email Now")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                            }
+                            .foregroundStyle(Color.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14.5)
+                            .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                            .metallicShimmer()
+                        }
+                        .buttonStyle(TactileButtonStyle())
+                        .disabled(isSending || toEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    .padding(18)
+                }
+
+                PaperplaneFlightOverlay(trigger: sendFlight)
+            }
+            .navigationTitle("Quick Send")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .onAppear {
+            toEmail = draft.initialTo
+            subject = draft.initialSubject
+            bodyText = draft.initialBody
+        }
+    }
+
+    private func sendNow() {
+        let cleanTo = toEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanTo.contains("@") else {
+            Haptics.error()
+            errorText = "Enter a valid email address first."
+            return
+        }
+        Haptics.send()
+        isSending = true
+        errorText = nil
+        Task {
+            do {
+                let res = try await api.quickSendEmail(
+                    leadId: draft.leadId,
+                    toEmail: cleanTo,
+                    subject: subject,
+                    body: bodyText
+                )
+                sendFlight += 1
+                Haptics.success()
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                onSent(res.sentTo)
+                dismiss()
+            } catch {
+                Haptics.error()
+                errorText = error.localizedDescription
+            }
+            isSending = false
+        }
+    }
+}
+
+// MARK: - Haptics + Synchronized Studio Sound Effects
 
 enum Haptics {
     static func tap() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task { @MainActor in SoundEngine.shared.tap() }
     }
     static func tick() {
         UISelectionFeedbackGenerator().selectionChanged()
+        Task { @MainActor in SoundEngine.shared.tap() }
     }
     static func impact() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task { @MainActor in SoundEngine.shared.tap() }
+    }
+    static func send() {
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        Task { @MainActor in SoundEngine.shared.send() }
     }
     static func success() {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+        Task { @MainActor in SoundEngine.shared.success() }
     }
     static func warning() {
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        Task { @MainActor in SoundEngine.shared.delete() }
     }
     static func error() {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
+        Task { @MainActor in SoundEngine.shared.error() }
     }
 }

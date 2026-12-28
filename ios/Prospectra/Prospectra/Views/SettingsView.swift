@@ -5,6 +5,7 @@ struct SettingsView: View {
     @State private var overview: OverviewResponse?
     @State private var suppressions: [SuppressionItem] = []
     @State private var newSuppressValue = ""
+    @State private var sfxEnabled = SoundEngine.shared.isEnabled
     @State private var isUpdating = false
     @State private var toast: String?
 
@@ -85,6 +86,21 @@ struct SettingsView: View {
                                     isOn: ov.status.reviewMode
                                 ) { val in
                                     patchRuntime(["review_mode": val], label: val ? "Review Gate ON" : "Auto-Send ON")
+                                }
+
+                                Divider().background(Color.white.opacity(0.06))
+
+                                switchRow(
+                                    title: "Sound Effects & Chimes",
+                                    subtitle: "Subtle UI clicks, send whoosh & notification bell",
+                                    icon: "speaker.wave.2.fill",
+                                    color: ProspectraPalette.modernGreen,
+                                    isOn: sfxEnabled
+                                ) { val in
+                                    sfxEnabled = val
+                                    SoundEngine.shared.isEnabled = val
+                                    if val { SoundEngine.shared.notify() }
+                                    showToast(val ? "Sound Effects ON" : "Sound Effects Muted")
                                 }
 
                                 Divider().background(Color.white.opacity(0.06))

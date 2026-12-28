@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 
 @MainActor
-final class NotificationManager {
+final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationManager()
 
     private let defaults = UserDefaults.standard
@@ -11,8 +11,24 @@ final class NotificationManager {
     private let kLastSent = "prospectra.lastSent"
     private let kLastBreaker = "prospectra.lastBreaker"
 
+    override init() {
+        super.init()
+        UNUserNotificationCenter.current().delegate = self
+    }
+
     func requestPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        Task { @MainActor in
+            SoundEngine.shared.notify()
+        }
+        completionHandler([.banner, .badge, .sound])
     }
 
     func processOverviewDelta(_ overview: OverviewResponse) {
@@ -68,10 +84,15 @@ final class NotificationManager {
     }
 
     private func schedule(id: String, title: String, body: String) {
+        SoundEngine.shared.notify()
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.sound = .default
+        if Bundle.main.url(forResource: "notify", withExtension: "wav") != nil {
+            content.sound = UNNotificationSound(named: UNNotificationSoundName("notify.wav"))
+        } else {
+            content.sound = .default
+        }
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
         let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(req)

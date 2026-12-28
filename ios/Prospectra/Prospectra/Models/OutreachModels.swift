@@ -166,6 +166,7 @@ struct LeadItem: Codable, Identifiable {
     let identityEvidence: [String]?
     let identityConflicts: [String]?
     let servicesFound: [String]?
+    let createdAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, city, phone, status
@@ -198,6 +199,7 @@ struct LeadItem: Codable, Identifiable {
         case identityEvidence = "identity_evidence"
         case identityConflicts = "identity_conflicts"
         case servicesFound = "services_found"
+        case createdAt = "created_at"
     }
 }
 
@@ -419,24 +421,51 @@ struct InstantHuntResponse: Codable {
     let ok: Bool
     let campaignId: Int?
     let campaignName: String
+    let huntedAt: String?
     let leadsFound: Int
     let hotOrUrgent: Int
     let whatsappVerified: Int
     let draftsCreated: Int
     let radarNew: Int
     let radarTotal: Int
+    let recentLeads: [LeadItem]?
 
     enum CodingKeys: String, CodingKey {
         case ok
         case campaignId = "campaign_id"
         case campaignName = "campaign_name"
+        case huntedAt = "hunted_at"
         case leadsFound = "leads_found"
         case hotOrUrgent = "hot_or_urgent"
         case whatsappVerified = "whatsapp_verified"
         case draftsCreated = "drafts_created"
         case radarNew = "radar_new"
         case radarTotal = "radar_total"
+        case recentLeads = "recent_leads"
     }
+}
+
+struct QuickSendEmailResponse: Codable {
+    let ok: Bool
+    let sentTo: String
+    let dryRun: Bool?
+    let sentAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case sentTo = "sent_to"
+        case dryRun = "dry_run"
+        case sentAt = "sent_at"
+    }
+}
+
+struct QuickEmailDraft: Identifiable {
+    let id = UUID()
+    let leadId: Int?
+    let businessName: String
+    let initialTo: String
+    let initialSubject: String
+    let initialBody: String
 }
 
 struct MissionWhatsAppItem: Codable, Identifiable {
@@ -444,6 +473,8 @@ struct MissionWhatsAppItem: Codable, Identifiable {
     let businessName: String
     let city: String
     let countryCode: String?
+    let primaryEmail: String?
+    let createdAt: String?
     let needScore: Int?
     let whatsappStatus: String?
     let whatsappSendUrl: String?
@@ -458,6 +489,8 @@ struct MissionWhatsAppItem: Codable, Identifiable {
         case leadId = "lead_id"
         case businessName = "business_name"
         case countryCode = "country_code"
+        case primaryEmail = "primary_email"
+        case createdAt = "created_at"
         case needScore = "need_score"
         case whatsappStatus = "whatsapp_status"
         case whatsappSendUrl = "whatsapp_send_url"
@@ -470,6 +503,8 @@ struct MissionSocialItem: Codable, Identifiable {
     let leadId: Int
     let businessName: String
     let city: String
+    let primaryEmail: String?
+    let createdAt: String?
     let channel: String
     let actionUrl: String?
     let auditUrl: String
@@ -482,9 +517,66 @@ struct MissionSocialItem: Codable, Identifiable {
         case city, channel, message
         case leadId = "lead_id"
         case businessName = "business_name"
+        case primaryEmail = "primary_email"
+        case createdAt = "created_at"
         case actionUrl = "action_url"
         case auditUrl = "audit_url"
         case auditViews = "audit_views"
+    }
+}
+
+// MARK: - Human-Readable Day & Time Formatter for Fetched Clients
+
+enum FetchedDateFormatter {
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let timeOnly: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "h:mm a"
+        return f
+    }()
+
+    private static let dayTime: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE, MMM d · h:mm a"
+        return f
+    }()
+
+    static func parse(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if let d = isoFrac.date(from: raw) { return d }
+        if let d = isoPlain.date(from: raw) { return d }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f.date(from: String(raw.prefix(19)))
+    }
+
+    static func label(for raw: String?) -> String {
+        guard let d = parse(raw) else { return "Recently fetched" }
+        let cal = Calendar.current
+        if cal.isDateInToday(d) {
+            return "Today · \(timeOnly.string(from: d))"
+        }
+        if cal.isDateInYesterday(d) {
+            return "Yesterday · \(timeOnly.string(from: d))"
+        }
+        return dayTime.string(from: d)
+    }
+
+    static func isToday(_ raw: String?) -> Bool {
+        guard let d = parse(raw) else { return false }
+        return Calendar.current.isDateInToday(d)
     }
 }
 

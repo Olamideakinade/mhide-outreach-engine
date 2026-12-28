@@ -97,6 +97,7 @@ def test_buyer_radar_scan_filters_for_hire_and_deduplicates(tmp_path) -> None:
 def test_public_audit_page_and_zero_cap_mission_endpoints(tmp_path, monkeypatch) -> None:
     db_path = tmp_path / "growth.db"
     monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DRY_RUN", "true")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("DASHBOARD_PASSWORD", "secret-pass")
     get_settings.cache_clear()
@@ -253,6 +254,7 @@ def test_urgent_broken_site_sniper_and_web_app_radar_category(tmp_path) -> None:
 def test_instant_hunt_endpoint(tmp_path, monkeypatch) -> None:
     db_path = tmp_path / "hunt.db"
     monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DRY_RUN", "true")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("DASHBOARD_PASSWORD", "")
     get_settings.cache_clear()
@@ -267,20 +269,75 @@ def test_instant_hunt_endpoint(tmp_path, monkeypatch) -> None:
             yield session
 
     app.dependency_overrides[get_db] = _override_db
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="London Clinics",
+            country_code="GB",
+            city="London",
+            timezone="Europe/London",
+            niche_key="clinic",
+            status="active",
+        )
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            source="overpass",
+            source_ref="node/555",
+            business_name="Thames Physio Studio",
+            normalized_name="thames physio studio",
+            niche_key="clinic",
+            city="London",
+            country_code="GB",
+            timezone="Europe/London",
+            need_score=82,
+            need_bucket="hot",
+            status="qualified",
+        )
+        db.add(lead)
+        db.commit()
+        lead_id = lead.id
+
     client = TestClient(app)
     r = client.post("/hunt/instant")
     assert r.status_code == 200
     data = r.json()
     assert data["ok"] is True
     assert "campaign_name" in data
+    assert "hunted_at" in data
     assert "radar_total" in data
     assert "drafts_created" in data
+    assert isinstance(data["recent_leads"], list)
+    assert len(data["recent_leads"]) == 1
+    assert data["recent_leads"][0]["business_name"] == "Thames Physio Studio"
+    assert data["recent_leads"][0]["created_at"] is not None
+
+    # Test GET /leads?sort=newest
+    r_newest = client.get("/leads?sort=newest&limit=10")
+    assert r_newest.status_code == 200
+    assert r_newest.json()[0]["business_name"] == "Thames Physio Studio"
+
+    # Test POST /email/quick-send (in test mode with dry_run=True)
+    r_send = client.post(
+        "/email/quick-send",
+        json={
+            "lead_id": lead_id,
+            "to_email": "hello@thamesphysio.co.uk",
+            "subject": "Quick idea for Thames Physio",
+            "body": "Hi team, quick heads-up on a simple booking improvement.",
+        },
+    )
+    assert r_send.status_code == 200
+    send_data = r_send.json()
+    assert send_data["ok"] is True
+    assert send_data["sent_to"] == "hello@thamesphysio.co.uk"
     get_settings.cache_clear()
 
 
 def test_bulk_suppress_and_delete_checked_mails_and_leads(tmp_path, monkeypatch) -> None:
     db_path = tmp_path / "suppress_bulk.db"
     monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DRY_RUN", "true")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("DASHBOARD_PASSWORD", "")
     get_settings.cache_clear()

@@ -12,6 +12,7 @@ struct QueueView: View {
     @State private var statusBanner: String?
     @State private var errorMessage: String?
     @State private var approveBurst = 0
+    @State private var sendFlight = 0
     @State private var pulseApprove = false
     @State private var topDragRatio: CGFloat = 0
     @State private var activeStepIndex: Int = 0
@@ -99,6 +100,7 @@ struct QueueView: View {
                 }
 
                 SparkleBurstOverlay(trigger: approveBurst)
+                PaperplaneFlightOverlay(trigger: sendFlight)
             }
             .navigationBarHidden(true)
             .overlay(alignment: .top) {
@@ -575,8 +577,9 @@ struct QueueView: View {
     }
 
     private func sendNow(_ draft: DraftSequenceItem) {
-        Haptics.impact()
+        Haptics.send()
         approveBurst += 1
+        sendFlight += 1
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
             drafts.removeAll { $0.id == draft.id }
         }

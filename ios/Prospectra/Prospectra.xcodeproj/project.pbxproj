@@ -20,6 +20,13 @@
 		AA0000110000000000000011 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000110000000000000011 /* InboxView.swift */; };
 		AA0000120000000000000012 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000012 /* SettingsView.swift */; };
 		AA0000150000000000000015 /* CampaignsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000150000000000000015 /* CampaignsView.swift */; };
+		AA0000160000000000000016 /* SoundEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000160000000000000016 /* SoundEngine.swift */; };
+		AA0000170000000000000017 /* tap.wav in Resources */ = {isa = PBXBuildFile; fileRef = BB0000170000000000000017 /* tap.wav */; };
+		AA0000180000000000000018 /* success.wav in Resources */ = {isa = PBXBuildFile; fileRef = BB0000180000000000000018 /* success.wav */; };
+		AA0000190000000000000019 /* send.wav in Resources */ = {isa = PBXBuildFile; fileRef = BB0000190000000000000019 /* send.wav */; };
+		AA0000200000000000000020 /* notify.wav in Resources */ = {isa = PBXBuildFile; fileRef = BB0000200000000000000020 /* notify.wav */; };
+		AA0000210000000000000021 /* delete.wav in Resources */ = {isa = PBXBuildFile; fileRef = BB0000210000000000000021 /* delete.wav */; };
+		AA0000220000000000000022 /* error.wav in Resources */ = {isa = PBXBuildFile; fileRef = BB0000220000000000000022 /* error.wav */; };
 		AA0000130000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000130000000000000013 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -38,6 +45,13 @@
 		BB0000110000000000000011 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
 		BB0000120000000000000012 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		BB0000150000000000000015 /* CampaignsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CampaignsView.swift; sourceTree = "<group>"; };
+		BB0000160000000000000016 /* SoundEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundEngine.swift; sourceTree = "<group>"; };
+		BB0000170000000000000017 /* tap.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = tap.wav; sourceTree = "<group>"; };
+		BB0000180000000000000018 /* success.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = success.wav; sourceTree = "<group>"; };
+		BB0000190000000000000019 /* send.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = send.wav; sourceTree = "<group>"; };
+		BB0000200000000000000020 /* notify.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = notify.wav; sourceTree = "<group>"; };
+		BB0000210000000000000021 /* delete.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = delete.wav; sourceTree = "<group>"; };
+		BB0000220000000000000022 /* error.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = error.wav; sourceTree = "<group>"; };
 		BB0000130000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB0000140000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -71,6 +85,7 @@
 				DD0000040000000000000004 /* Services */,
 				DD0000050000000000000005 /* Theme */,
 				DD0000060000000000000006 /* Views */,
+				DD0000070000000000000007 /* Sounds */,
 			);
 			path = Prospectra;
 			sourceTree = "<group>";
@@ -97,6 +112,7 @@
 				BB0000030000000000000003 /* KeychainStore.swift */,
 				BB0000040000000000000004 /* APIClient.swift */,
 				BB0000050000000000000005 /* NotificationManager.swift */,
+				BB0000160000000000000016 /* SoundEngine.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -121,6 +137,19 @@
 				BB0000150000000000000015 /* CampaignsView.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		DD0000070000000000000007 /* Sounds */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000170000000000000017 /* tap.wav */,
+				BB0000180000000000000018 /* success.wav */,
+				BB0000190000000000000019 /* send.wav */,
+				BB0000200000000000000020 /* notify.wav */,
+				BB0000210000000000000021 /* delete.wav */,
+				BB0000220000000000000022 /* error.wav */,
+			);
+			path = Sounds;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -177,6 +206,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000130000000000000013 /* Assets.xcassets in Resources */,
+				AA0000170000000000000017 /* tap.wav in Resources */,
+				AA0000180000000000000018 /* success.wav in Resources */,
+				AA0000190000000000000019 /* send.wav in Resources */,
+				AA0000200000000000000020 /* notify.wav in Resources */,
+				AA0000210000000000000021 /* delete.wav in Resources */,
+				AA0000220000000000000022 /* error.wav in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -200,6 +235,7 @@
 				AA0000110000000000000011 /* InboxView.swift in Sources */,
 				AA0000120000000000000012 /* SettingsView.swift in Sources */,
 				AA0000150000000000000015 /* CampaignsView.swift in Sources */,
+				AA0000160000000000000016 /* SoundEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

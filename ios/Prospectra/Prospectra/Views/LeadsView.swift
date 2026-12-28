@@ -327,6 +327,14 @@ struct LeadsView: View {
                             .lineLimit(1)
                     }
                 }
+
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(FetchedDateFormatter.label(for: lead.createdAt))
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .foregroundStyle(FetchedDateFormatter.isToday(lead.createdAt) ? ProspectraPalette.modernGreen : ProspectraPalette.textMuted)
             }
 
             Spacer()
@@ -450,6 +458,7 @@ private struct LeadDetailSheet: View {
     let onDelete: () -> Void
 
     @State private var dmScript: DMScriptResponse?
+    @State private var quickEmailDraft: QuickEmailDraft?
     @State private var busyAction: String?
     @State private var feedback: String?
 
@@ -487,6 +496,8 @@ private struct LeadDetailSheet: View {
                             infoRow(icon: "globe", label: "Website", value: lead.websiteUrl ?? lead.websiteStatus ?? "No website")
                             Divider().background(Color.white.opacity(0.06))
                             infoRow(icon: "message.fill", label: "WhatsApp", value: lead.whatsappStatus ?? (lead.whatsappCapable == true ? "Capable" : "Unverified"))
+                            Divider().background(Color.white.opacity(0.06))
+                            infoRow(icon: "clock.fill", label: "Fetched", value: FetchedDateFormatter.label(for: lead.createdAt))
                         }
                         .designerCard(radius: 22, padding: 16)
 
@@ -550,21 +561,43 @@ private struct LeadDetailSheet: View {
                                     .lineSpacing(4)
                                     .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.9))
 
-                                if let urlStr = dm.whatsappSendUrl, let url = URL(string: urlStr) {
+                                HStack(spacing: 8) {
                                     Button {
-                                        Haptics.impact()
-                                        openURL(url)
+                                        Haptics.tap()
+                                        quickEmailDraft = QuickEmailDraft(
+                                            leadId: lead.id,
+                                            businessName: lead.businessName,
+                                            initialTo: lead.primaryEmail ?? "",
+                                            initialSubject: "Quick idea for \(lead.businessName)",
+                                            initialBody: dm.script
+                                        )
                                     } label: {
-                                        Label("Open in WhatsApp", systemImage: "paperplane.fill")
-                                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                                        Label("Send Email", systemImage: "paperplane.fill")
+                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                             .foregroundStyle(Color.black)
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 12)
-                                            .background(Capsule().fill(ProspectraPalette.emerald))
+                                            .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                                            .metallicShimmer()
                                     }
                                     .buttonStyle(TactileButtonStyle())
-                                    .padding(.top, 4)
+
+                                    if let urlStr = dm.whatsappSendUrl, let url = URL(string: urlStr) {
+                                        Button {
+                                            Haptics.impact()
+                                            openURL(url)
+                                        } label: {
+                                            Label("WhatsApp", systemImage: "message.fill")
+                                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 16)
+                                                .padding(.vertical, 12)
+                                                .liquidGlassCapsule(interactive: true)
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
+                                    }
                                 }
+                                .padding(.top, 4)
                             }
                             .designerCard(radius: 22, padding: 16)
                         }
@@ -611,6 +644,12 @@ private struct LeadDetailSheet: View {
         }
         .task {
             dmScript = try? await api.fetchDMScript(leadId: lead.id)
+        }
+        .sheet(item: $quickEmailDraft) { qd in
+            QuickSendEmailSheet(draft: qd) { sentTo in
+                feedback = "Email sent to \(sentTo)!"
+                onUpdated()
+            }
         }
     }
 

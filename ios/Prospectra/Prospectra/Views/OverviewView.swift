@@ -21,6 +21,9 @@ struct OverviewView: View {
     @State private var isSyncingInbox = false
     @State private var isHuntingInstant = false
     @State private var lastHuntBanner: String? = nil
+    @State private var lastHuntedAt: String? = nil
+    @State private var recentHuntedLeads: [LeadItem] = []
+    @State private var showRecentHunted = false
     @State private var chartMode: Int = 0 // 0 = Curve, 1 = Bars
     @State private var selectedStage: String? = nil
     @State private var chartRevealed = false
@@ -138,6 +141,12 @@ struct OverviewView: View {
                 Task { await loadOverview(silent: true) }
             }
         }
+        .sheet(isPresented: $showRecentHunted) {
+            RecentHuntedClientsSheet(
+                initialLeads: recentHuntedLeads,
+                huntedAtLabel: FetchedDateFormatter.label(for: lastHuntedAt)
+            )
+        }
     }
 
     private var syncedAgoLabel: String {
@@ -174,7 +183,7 @@ struct OverviewView: View {
             } label: {
                 Image(systemName: "target")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ProspectraPalette.modernGreen)
                     .frame(width: 32, height: 32)
                     .liquidGlassCapsule(interactive: true)
             }
@@ -261,30 +270,31 @@ struct OverviewView: View {
                         progress: targetProgress,
                         size: 58,
                         lineWidth: 5.5,
-                        accent: .white
+                        accent: ProspectraPalette.modernGreen
                     )
                 }
 
-                // Crisp Pure White Animated Progress Slider with Shimmering Silver Sweep + Leading Tip
+                // Modern Emerald Green Animated Progress Slider with Silver Shimmer + Glowing Tip
                 GeometryReader { geo in
                     let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.white.opacity(0.14))
+                            .fill(Color.white.opacity(0.12))
                         Capsule()
                             .fill(
                                 LinearGradient(
-                                    colors: [Color(white: 0.78), Color.white],
+                                    colors: [ProspectraPalette.modernGreenDeep, ProspectraPalette.modernGreen, ProspectraPalette.modernGreenMint],
                                     startPoint: .leading,
                                     endPoint: .trailing
                                 )
                             )
                             .frame(width: fillW)
+                            .shadow(color: ProspectraPalette.modernGreen.opacity(0.35), radius: 5)
                             .overlay {
                                 Capsule()
                                     .fill(
                                         LinearGradient(
-                                            colors: [.clear, Color.white.opacity(0.92), .clear],
+                                            colors: [.clear, Color.white.opacity(0.72), .clear],
                                             startPoint: .leading,
                                             endPoint: .trailing
                                         )
@@ -297,7 +307,7 @@ struct OverviewView: View {
                                 Circle()
                                     .fill(Color.white)
                                     .frame(width: 7, height: 7)
-                                    .shadow(color: Color.white.opacity(0.9), radius: 5)
+                                    .shadow(color: ProspectraPalette.modernGreen, radius: 5.5)
                             }
                     }
                 }
@@ -326,6 +336,7 @@ struct OverviewView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(ProspectraPalette.modernGreenDeep)
                                 .symbolEffect(.bounce, value: burstTrigger)
                             Text(isRunningAction ? "Running…" : "Run Cycle")
                                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
@@ -460,24 +471,40 @@ struct OverviewView: View {
                         removal: .opacity
                     ))
             } else if let lastHuntBanner {
-                HStack(spacing: 7) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(ProspectraPalette.emerald)
-                    Text(lastHuntBanner)
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .lineLimit(1)
-                    Spacer()
+                Button {
+                    Haptics.impact()
+                    showRecentHunted = true
+                } label: {
+                    HStack(spacing: 8) {
+                        LivePulseDot(color: ProspectraPalette.modernGreen, size: 6.5)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(lastHuntBanner)
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text("Tap to view clients & fetch times (\(FetchedDateFormatter.label(for: lastHuntedAt)))")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.modernGreenMint)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(ProspectraPalette.modernGreen)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(ProspectraPalette.modernGreen.opacity(0.11))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(ProspectraPalette.modernGreen.opacity(0.32), lineWidth: 0.9)
+                            )
+                    )
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(Color.white.opacity(0.07))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
-                )
-                .transition(.scale(scale: 0.95).combined(with: .opacity))
+                .buttonStyle(TactileButtonStyle())
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
             }
 
             HStack(spacing: 9) {
@@ -493,8 +520,9 @@ struct OverviewView: View {
                     }
                     .foregroundStyle(Color.black)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Capsule().fill(Color.white))
+                    .padding(.vertical, 11.5)
+                    .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                    .shadow(color: ProspectraPalette.modernGreen.opacity(0.28), radius: 10, x: 0, y: 4)
                     .metallicShimmer()
                 }
                 .buttonStyle(TactileButtonStyle())
@@ -507,12 +535,13 @@ struct OverviewView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "scope")
                             .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.modernGreen)
                         Text("Radar & Mission")
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
+                    .padding(.vertical, 11.5)
                     .liquidGlassCapsule(interactive: true)
                 }
                 .buttonStyle(TactileButtonStyle())
@@ -533,7 +562,7 @@ struct OverviewView: View {
                         .frame(width: 40, height: 40)
                     Image(systemName: "target")
                         .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ProspectraPalette.modernGreen)
                         .symbolEffect(.bounce, value: ov.funnel.campaigns)
                 }
 
@@ -565,8 +594,9 @@ struct OverviewView: View {
                     }
                     .foregroundStyle(Color.black)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Capsule().fill(Color.white))
+                    .padding(.vertical, 11.5)
+                    .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                    .shadow(color: ProspectraPalette.modernGreen.opacity(0.28), radius: 10, x: 0, y: 4)
                     .metallicShimmer()
                 }
                 .buttonStyle(TactileButtonStyle())
@@ -579,6 +609,7 @@ struct OverviewView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "play.circle.fill")
                             .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.modernGreen)
                         Text("Manage & Run")
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     }
@@ -1113,29 +1144,309 @@ struct OverviewView: View {
                 Haptics.success()
                 burstTrigger += 1
                 await loadOverview()
-                let summary = "\(res.campaignName): +\(res.draftsCreated) drafts · \(res.hotOrUrgent) hot · \(res.radarTotal) live buyers"
+                let freshLeads = res.recentLeads ?? []
+                let summary = "\(res.campaignName): +\(res.draftsCreated) drafts · \(res.hotOrUrgent) hot · \(res.radarTotal) buyers"
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                    recentHuntedLeads = freshLeads
+                    lastHuntedAt = res.huntedAt ?? ISO8601DateFormatter().string(from: Date())
                     lastHuntBanner = summary
-                    toastMessage = "Client hunt complete!"
+                    toastMessage = "Hunt complete — tap banner to view!"
                 }
-                try? await Task.sleep(nanoseconds: 2_400_000_000)
+                try? await Task.sleep(nanoseconds: 2_600_000_000)
                 withAnimation { toastMessage = nil }
             } catch {
                 // Fallback gracefully to Autopilot + Radar scan if older cloud deploy is waking up
                 try? await api.triggerRadarScan()
                 try? await api.runAutopilotNow()
+                let fallbackLeads = (try? await api.fetchLeads(sort: "newest", limit: 20)) ?? []
                 Haptics.success()
                 burstTrigger += 1
                 await loadOverview()
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
-                    toastMessage = "Client sweep triggered!"
+                    recentHuntedLeads = fallbackLeads
+                    lastHuntedAt = ISO8601DateFormatter().string(from: Date())
+                    lastHuntBanner = "Sweep complete · \(fallbackLeads.count) recent client(s)"
+                    toastMessage = "Client sweep complete!"
                 }
-                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                try? await Task.sleep(nanoseconds: 2_400_000_000)
                 withAnimation { toastMessage = nil }
             }
             withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
                 isHuntingInstant = false
             }
+        }
+    }
+}
+
+// MARK: - Recent Hunted Clients Sheet (Exact Day & Time Fetched + 1-Tap Send Email)
+
+private struct RecentHuntedClientsSheet: View {
+    @EnvironmentObject var api: APIClient
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    let initialLeads: [LeadItem]
+    let huntedAtLabel: String
+
+    @State private var leads: [LeadItem] = []
+    @State private var filter = 0 // 0 = All Recent, 1 = Today, 2 = Hot/Urgent, 3 = App Fit, 4 = Email Ready
+    @State private var isLoading = false
+    @State private var quickEmailDraft: QuickEmailDraft?
+    @State private var sentLeadIds: Set<Int> = []
+    @State private var toast: String?
+    @Namespace private var recNS
+
+    private let filterLabels = ["All Recent", "Today", "Hot", "App Fit", "Email"]
+
+    private var filteredLeads: [LeadItem] {
+        switch filter {
+        case 1: return leads.filter { FetchedDateFormatter.isToday($0.createdAt) }
+        case 2: return leads.filter { $0.needBucket.lowercased() == "hot" }
+        case 3: return leads.filter { ($0.opportunityType ?? "").uppercased().contains("MOBILE_APP") }
+        case 4: return leads.filter { !($0.primaryEmail ?? "").isEmpty }
+        default: return leads
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                ProspectraBackdrop()
+
+                VStack(spacing: 14) {
+                    // Header Sonar Card
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RadarRippleRings(color: ProspectraPalette.modernGreen, size: 32)
+                            Circle()
+                                .fill(ProspectraPalette.modernGreen.opacity(0.2))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "bolt.horizontal.circle.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(ProspectraPalette.modernGreen)
+                        }
+                        .frame(width: 44, height: 44)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(leads.count) Recent Client(s)")
+                                .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .contentTransition(.numericText())
+                            Text("Last hunt: \(huntedAtLabel)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.modernGreenMint)
+                        }
+                        Spacer()
+                    }
+                    .designerCard(radius: 20, padding: 14)
+                    .padding(.horizontal, 18)
+
+                    // Sliding Filter Pills
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(0..<filterLabels.count, id: \.self) { idx in
+                                let active = filter == idx
+                                Button {
+                                    Haptics.tick()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) { filter = idx }
+                                } label: {
+                                    Text(filterLabels[idx])
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7.5)
+                                        .background {
+                                            if active {
+                                                Capsule()
+                                                    .fill(ProspectraPalette.modernGreenGradient)
+                                                    .matchedGeometryEffect(id: "recent_filter", in: recNS)
+                                            } else {
+                                                Capsule().fill(ProspectraPalette.surface)
+                                            }
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                    }
+
+                    if isLoading && leads.isEmpty {
+                        LuxuryPreloaderView()
+                        Spacer()
+                    } else if filteredLeads.isEmpty {
+                        Text("No clients match this filter yet — run another Hunt or switch to All Recent.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(ProspectraPalette.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .designerCard(radius: 22, padding: 24)
+                            .padding(.horizontal, 18)
+                        Spacer()
+                    } else {
+                        ScrollView(showsIndicators: false) {
+                            LazyVStack(spacing: 11) {
+                                ForEach(Array(filteredLeads.enumerated()), id: \.element.id) { idx, lead in
+                                    recentClientCard(lead)
+                                        .staggerEntrance(index: min(idx, 6))
+                                        .creativeScrollMotion()
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 32)
+                        }
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .navigationTitle("Recent Hunted Clients")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await refreshNewest() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+            }
+            .overlay(alignment: .top) {
+                if let toast {
+                    Text(toast)
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .sheet(item: $quickEmailDraft) { qd in
+                QuickSendEmailSheet(draft: qd) { sentTo in
+                    if let lid = qd.leadId { sentLeadIds.insert(lid) }
+                    showToast("Sent email to \(sentTo)!")
+                }
+            }
+        }
+        .task {
+            leads = initialLeads
+            if leads.isEmpty {
+                await refreshNewest()
+            }
+        }
+    }
+
+    private func recentClientCard(_ lead: LeadItem) -> some View {
+        let alreadySent = sentLeadIds.contains(lead.id) || lead.status.lowercased() == "sent"
+        let isToday = FetchedDateFormatter.isToday(lead.createdAt)
+        let isApp = (lead.opportunityType ?? "").uppercased().contains("MOBILE_APP")
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 11) {
+                BrandAvatarView(name: lead.businessName, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lead.businessName)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(lead.city), \(lead.countryCode) · \(lead.nicheKey.replacingOccurrences(of: "_", with: " ").capitalized)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if let sc = lead.needScore {
+                    MiniScoreRing(score: sc)
+                }
+            }
+
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.fill")
+                        .font(.system(size: 9.5))
+                    Text(FetchedDateFormatter.label(for: lead.createdAt))
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(isToday ? ProspectraPalette.modernGreen : ProspectraPalette.textMuted)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule().fill(isToday ? ProspectraPalette.modernGreen.opacity(0.14) : Color.white.opacity(0.06))
+                )
+
+                if isApp {
+                    PillTag(text: "APP FIT", color: .white)
+                } else if let ws = lead.websiteStatus, !ws.isEmpty {
+                    PillTag(text: ws.replacingOccurrences(of: "_", with: " "), color: ws.contains("OFFLINE") || ws.contains("SSL") ? ProspectraPalette.coral : ProspectraPalette.ice)
+                }
+                if alreadySent {
+                    PillTag(text: "SENT ✓", color: ProspectraPalette.modernGreen)
+                }
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.tap()
+                    let subj = isApp ? "Branded mobile app for \(lead.businessName)" : "Quick note on \(lead.businessName)'s site"
+                    let body = isApp
+                        ? "Hi \(lead.businessName) team,\n\nI'm Mhide, an independent web & mobile app developer. Your site in \(lead.city) already looks solid — have you thought about giving repeat clients a simple branded iOS & Android app for 1-tap booking?\n\nBest,\nMhide\nWeb & Mobile App Developer"
+                        : "Hi \(lead.businessName) team,\n\nI'm Mhide, an independent web & mobile app developer. While looking up \(lead.businessName) in \(lead.city), I spotted a quick improvement that could help more visitors get in touch easily.\n\nWould a brief written outline be useful?\n\nBest,\nMhide\nWeb & Mobile App Developer"
+                    quickEmailDraft = QuickEmailDraft(
+                        leadId: lead.id,
+                        businessName: lead.businessName,
+                        initialTo: lead.primaryEmail ?? "",
+                        initialSubject: subj,
+                        initialBody: body
+                    )
+                } label: {
+                    Label(alreadySent ? "Email Again" : "Send Email", systemImage: "paperplane.fill")
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                        .metallicShimmer()
+                }
+                .buttonStyle(TactileButtonStyle())
+
+                if let wa = lead.whatsappUrl, let url = URL(string: wa) {
+                    Button {
+                        Haptics.impact()
+                        openURL(url)
+                    } label: {
+                        Image(systemName: "message.fill")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(ProspectraPalette.modernGreen)
+                            .frame(width: 40, height: 38)
+                            .liquidGlassCapsule(interactive: true)
+                    }
+                    .buttonStyle(TactileButtonStyle())
+                }
+            }
+        }
+        .designerCard(radius: 20, padding: 15)
+    }
+
+    private func refreshNewest() async {
+        isLoading = true
+        if let list = try? await api.fetchLeads(sort: "newest", limit: 35) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                leads = list
+            }
+        }
+        isLoading = false
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { toast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            withAnimation { toast = nil }
         }
     }
 }
@@ -1151,6 +1462,7 @@ private struct MissionRadarHubSheet: View {
     @State private var tab = 0 // 0 = Hiring Radar, 1 = WhatsApp Blitz, 2 = Social & Follow-Up
     @State private var isLoading = true
     @State private var isScanning = false
+    @State private var quickEmailDraft: QuickEmailDraft?
     @State private var toast: String?
     @Namespace private var missionNS
 
@@ -1217,9 +1529,14 @@ private struct MissionRadarHubSheet: View {
                         .foregroundStyle(Color.black)
                         .padding(.horizontal, 15)
                         .padding(.vertical, 9)
-                        .background(Capsule().fill(Color.white))
+                        .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
                         .padding(.top, 6)
                         .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .sheet(item: $quickEmailDraft) { qd in
+                QuickSendEmailSheet(draft: qd) { sentTo in
+                    showToast("Email sent to \(sentTo)!")
                 }
             }
         }
@@ -1302,18 +1619,38 @@ private struct MissionRadarHubSheet: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            UIPasteboard.general.string = item.suggestedPitch
-                            Haptics.success()
-                            showToast("Tailored pitch copied! Opening post…")
-                            if let url = URL(string: item.url) { openURL(url) }
-                            Task { try? await api.markRadarStatus(id: item.id, status: "replied") }
+                            Haptics.tap()
+                            quickEmailDraft = QuickEmailDraft(
+                                leadId: nil,
+                                businessName: item.source,
+                                initialTo: "",
+                                initialSubject: "Re: \(item.title.prefix(60))",
+                                initialBody: item.suggestedPitch
+                            )
                         } label: {
-                            Label("Copy Pitch & Open Post", systemImage: "paperplane.fill")
-                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            Label("Send Email", systemImage: "paperplane.fill")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
                                 .foregroundStyle(Color.black)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
-                                .background(Capsule().fill(Color.white))
+                                .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                                .metallicShimmer()
+                        }
+                        .buttonStyle(TactileButtonStyle())
+
+                        Button {
+                            UIPasteboard.general.string = item.suggestedPitch
+                            Haptics.success()
+                            showToast("Pitch copied! Opening post…")
+                            if let url = URL(string: item.url) { openURL(url) }
+                            Task { try? await api.markRadarStatus(id: item.id, status: "replied") }
+                        } label: {
+                            Label("Copy & Open", systemImage: "arrow.up.right.square")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 10)
+                                .liquidGlassCapsule(interactive: true)
                         }
                         .buttonStyle(TactileButtonStyle())
                     }
@@ -1358,17 +1695,37 @@ private struct MissionRadarHubSheet: View {
                         .lineLimit(3)
 
                     HStack(spacing: 8) {
+                        Button {
+                            Haptics.tap()
+                            quickEmailDraft = QuickEmailDraft(
+                                leadId: item.leadId,
+                                businessName: item.businessName,
+                                initialTo: item.primaryEmail ?? "",
+                                initialSubject: "Quick note for \(item.businessName)",
+                                initialBody: item.message
+                            )
+                        } label: {
+                            Label("Email", systemImage: "paperplane.fill")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color.black)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                                .metallicShimmer()
+                        }
+                        .buttonStyle(TactileButtonStyle())
+
                         if let waStr = item.whatsappSendUrl, let url = URL(string: waStr) {
                             Button {
                                 Haptics.success()
                                 openURL(url)
                             } label: {
-                                Label("Send on WhatsApp", systemImage: "message.fill")
+                                Label("WhatsApp", systemImage: "message.fill")
                                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
-                                    .background(Capsule().fill(ProspectraPalette.emerald))
+                                    .liquidGlassCapsule(interactive: true)
                             }
                             .buttonStyle(TactileButtonStyle())
                         }
@@ -1378,11 +1735,11 @@ private struct MissionRadarHubSheet: View {
                                 openURL(auditURL)
                             } label: {
                                 Text("Audit")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(ProspectraPalette.ice)
-                                    .padding(.horizontal, 14)
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.modernGreen)
+                                    .padding(.horizontal, 12)
                                     .padding(.vertical, 10)
-                                    .background(Capsule().fill(ProspectraPalette.cobalt.opacity(0.18)))
+                                    .background(Capsule().fill(ProspectraPalette.modernGreen.opacity(0.14)))
                             }
                             .buttonStyle(TactileButtonStyle())
                         }
@@ -1425,20 +1782,42 @@ private struct MissionRadarHubSheet: View {
                         .foregroundStyle(ProspectraPalette.textSecondary)
                         .lineLimit(3)
 
-                    Button {
-                        UIPasteboard.general.string = item.message
-                        Haptics.success()
-                        showToast("Message + Audit link copied!")
-                        if let s = item.actionUrl, let url = URL(string: s) { openURL(url) }
-                    } label: {
-                        Label("Copy Message & Open \(item.channel)", systemImage: "arrow.up.right.square.fill")
-                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.black)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(Capsule().fill(Color.white))
+                    HStack(spacing: 8) {
+                        Button {
+                            Haptics.tap()
+                            quickEmailDraft = QuickEmailDraft(
+                                leadId: item.leadId,
+                                businessName: item.businessName,
+                                initialTo: item.primaryEmail ?? "",
+                                initialSubject: "Quick idea for \(item.businessName)",
+                                initialBody: item.message
+                            )
+                        } label: {
+                            Label("Send Email", systemImage: "paperplane.fill")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                                .metallicShimmer()
+                        }
+                        .buttonStyle(TactileButtonStyle())
+
+                        Button {
+                            UIPasteboard.general.string = item.message
+                            Haptics.success()
+                            showToast("Message + Audit link copied!")
+                            if let s = item.actionUrl, let url = URL(string: s) { openURL(url) }
+                        } label: {
+                            Label("Copy & Open", systemImage: "arrow.up.right.square")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 10)
+                                .liquidGlassCapsule(interactive: true)
+                        }
+                        .buttonStyle(TactileButtonStyle())
                     }
-                    .buttonStyle(TactileButtonStyle())
                 }
                 .designerCard(radius: 20, padding: 15)
                 .staggerEntrance(index: min(idx, 6))

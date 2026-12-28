@@ -182,7 +182,7 @@ struct CampaignsView: View {
                 .foregroundStyle(Color.black)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8.5)
-                .background(Capsule().fill(Color.white))
+                .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
                 .metallicShimmer()
             }
             .buttonStyle(TactileButtonStyle())
@@ -379,6 +379,7 @@ struct CampaignsView: View {
                     } else {
                         Image(systemName: "play.fill")
                             .font(.system(size: 11.5, weight: .black))
+                            .foregroundStyle(ProspectraPalette.modernGreenDeep)
                     }
                     Text(isThisRunning ? "Running Full Pipeline…" : "Run Full Pipeline (Generate All)")
                         .font(.system(size: 13, weight: .bold, design: .rounded))

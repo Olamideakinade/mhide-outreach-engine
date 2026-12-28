@@ -191,6 +191,7 @@ final class APIClient: ObservableObject {
         needBucket: String = "",
         whatsappOnly: Bool = false,
         telemetryFilter: String = "",
+        sort: String = "",
         limit: Int = 150
     ) async throws -> [LeadItem] {
         var items: [String] = ["limit=\(limit)"]
@@ -200,7 +201,23 @@ final class APIClient: ObservableObject {
         if !needBucket.isEmpty { items.append("need_bucket=\(needBucket)") }
         if whatsappOnly { items.append("whatsapp_only=true") }
         if !telemetryFilter.isEmpty { items.append("telemetry_filter=\(telemetryFilter)") }
+        if !sort.isEmpty { items.append("sort=\(sort)") }
         return try await request("GET", path: "/leads?\(items.joined(separator: "&"))")
+    }
+
+    func quickSendEmail(
+        leadId: Int?,
+        toEmail: String,
+        subject: String,
+        body: String
+    ) async throws -> QuickSendEmailResponse {
+        var payload: [String: Any] = [
+            "to_email": toEmail.trimmingCharacters(in: .whitespacesAndNewlines),
+            "subject": subject.trimmingCharacters(in: .whitespacesAndNewlines),
+            "body": body.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        if let leadId { payload["lead_id"] = leadId }
+        return try await request("POST", path: "/email/quick-send", body: payload, retries: 0)
     }
 
     func fetchDMScript(leadId: Int) async throws -> DMScriptResponse {

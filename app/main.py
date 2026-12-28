@@ -235,6 +235,15 @@ class AutopilotUpdateRequest(BaseModel):
     min_queue: int | None = Field(default=None, ge=1, le=50)
 
 
+class QuickSendEmailPayload(BaseModel):
+    """Payload to send a direct personalized email straight from the app."""
+
+    lead_id: int | None = None
+    to_email: str = ""
+    subject: str = ""
+    body: str = ""
+
+
 class LeadUpdateRequest(BaseModel):
     """Editable business contact fields from the Lead Audit Drawer."""
 
@@ -1181,6 +1190,7 @@ def create_app() -> FastAPI:
         status: str | None = Query(default=None),
         need_bucket: str | None = Query(default=None),
         telemetry_filter: str | None = Query(default=None),
+        sort: str | None = Query(default=None),
         q: str | None = Query(default=None),
         limit: int = Query(default=150, ge=1, le=500),
         db: Session = Depends(get_db),
@@ -1277,7 +1287,10 @@ def create_app() -> FastAPI:
                     Lead.id.in_(matching_lead_ids),
                 )
             )
-        stmt = stmt.order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc()).limit(limit)
+        if sort == "newest":
+            stmt = stmt.order_by(Lead.id.desc()).limit(limit)
+        else:
+            stmt = stmt.order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc()).limit(limit)
 
         leads = db.execute(stmt).scalars().all()
         lead_ids = [lead.id for lead in leads]
@@ -2387,6 +2400,7 @@ def create_app() -> FastAPI:
         has_email: bool | None = Query(default=None),
         status: str | None = Query(default=None),
         need_bucket: str | None = Query(default=None),
+        sort: str | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
@@ -2404,7 +2418,10 @@ def create_app() -> FastAPI:
             stmt = stmt.where(Lead.status == status)
         if need_bucket:
             stmt = stmt.where(Lead.need_bucket == need_bucket)
-        stmt = stmt.order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc()).limit(limit)
+        if sort == "newest":
+            stmt = stmt.order_by(Lead.id.desc()).limit(limit)
+        else:
+            stmt = stmt.order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc()).limit(limit)
 
         leads = db.execute(stmt).scalars().all()
         lead_ids = [lead.id for lead in leads]
@@ -4050,16 +4067,167 @@ def create_app() -> FastAPI:
                 or 0
             )
 
+        # Fetch the most recently discovered / updated leads so the user can inspect them immediately with exact timestamps
+        recent_rows = (
+            db.execute(
+                select(Lead)
+                .order_by(Lead.id.desc())
+                .limit(20)
+            )
+            .scalars()
+            .all()
+        )
+        recent_ids = [l.id for l in recent_rows]
+        recent_contacts: dict[int, Contact] = {}
+        if recent_ids:
+            for c in db.execute(
+                select(Contact).where(
+                    Contact.lead_id.in_(recent_ids),
+                    Contact.is_primary.is_(True),
+                )
+            ).scalars().all():
+                recent_contacts[c.lead_id] = c
+        recent_leads = [
+            _serialize_lead(
+                l,
+                primary_email=recent_contacts[l.id].email if l.id in recent_contacts else None,
+                primary_contact=recent_contacts.get(l.id),
+            )
+            for l in recent_rows
+        ]
+
         return {
             "ok": True,
             "campaign_id": camp_id,
             "campaign_name": camp_name,
+            "hunted_at": now_utc.isoformat(),
             "leads_found": leads_found,
             "hot_or_urgent": hot_or_urgent,
             "whatsapp_verified": wa_verified,
             "drafts_created": drafts_created,
             "radar_new": int(radar_res.get("new_found") or 0),
             "radar_total": int(radar_res.get("total_stored") or 0),
+            "recent_leads": recent_leads,
+        }
+
+    @app.post("/email/quick-send", tags=["outreach"])
+    def quick_send_email(
+        payload: QuickSendEmailPayload,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Send a personalized email straight from the app via the configured Gmail SMTP account."""
+        from datetime import datetime, timezone
+
+        cfg = get_settings()
+        lead: Lead | None = db.get(Lead, payload.lead_id) if payload.lead_id else None
+        to_email = (payload.to_email or "").strip().lower()
+        contact: Contact | None = None
+
+        if lead is not None:
+            contact = db.execute(
+                select(Contact)
+                .where(Contact.lead_id == lead.id, Contact.is_primary.is_(True))
+                .limit(1)
+            ).scalar_one_or_none()
+            if not to_email and contact is not None:
+                to_email = (contact.email or "").strip().lower()
+
+        if not to_email or "@" not in to_email:
+            raise HTTPException(
+                status_code=400,
+                detail="Please enter a valid recipient email address.",
+            )
+
+        # Respect global suppression list
+        email_domain = to_email.split("@", 1)[-1]
+        suppressed = db.execute(
+            select(SuppressionEntry).where(
+                or_(
+                    func.lower(SuppressionEntry.value) == to_email,
+                    func.lower(SuppressionEntry.value) == email_domain,
+                )
+            )
+        ).scalars().first()
+        if suppressed is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{to_email} is on your suppression list.",
+            )
+
+        subj = (payload.subject or "").strip()
+        if not subj:
+            subj = (
+                f"Quick note for {lead.business_name}"
+                if lead is not None
+                else "Quick idea for your website & app"
+            )
+        body_text = (payload.body or "").strip()
+        if not body_text:
+            raise HTTPException(status_code=400, detail="Email body cannot be empty.")
+
+        is_dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
+        adapter = GmailSMTPAdapter(settings=cfg)
+        result = adapter.send(
+            OutgoingEmail(
+                to_email=to_email,
+                subject=subj,
+                body=body_text,
+                from_email=cfg.sender_email,
+                from_name=cfg.sender_name,
+            ),
+            dry_run=is_dry_run,
+        )
+        if not result.success:
+            raise HTTPException(
+                status_code=502,
+                detail=result.error or "Email send failed.",
+            )
+
+        now_utc = datetime.now(timezone.utc)
+        if lead is not None:
+            db.add(
+                Message(
+                    lead_id=lead.id,
+                    contact_id=contact.id if contact else None,
+                    direction="out",
+                    channel="email",
+                    step=1,
+                    subject=subj,
+                    body=body_text,
+                    status="sent",
+                    dry_run=bool(result.dry_run),
+                    rfc_message_id=result.rfc_message_id,
+                    sent_at=now_utc,
+                )
+            )
+            if lead.status not in ("replied", "won"):
+                lead.status = "sent"
+            db.add(
+                SendLog(
+                    campaign_id=lead.campaign_id,
+                    lead_id=lead.id,
+                    log_date=now_utc.strftime("%Y-%m-%d"),
+                    event_type="quick_email_sent",
+                    detail=f"Sent directly from Prospectra to {to_email} ({subj[:60]})",
+                )
+            )
+        else:
+            # Record in activity log even for standalone Radar direct emails
+            first_lead = db.execute(select(Lead.id).limit(1)).scalar()
+            if first_lead is not None:
+                db.add(
+                    SendLog(
+                        log_date=now_utc.strftime("%Y-%m-%d"),
+                        event_type="quick_email_sent",
+                        detail=f"Direct Radar email sent to {to_email} ({subj[:60]})",
+                    )
+                )
+        db.commit()
+        return {
+            "ok": True,
+            "sent_to": to_email,
+            "dry_run": bool(result.dry_run),
+            "sent_at": now_utc.isoformat(),
         }
 
     @app.post("/radar/{opp_id}/status", tags=["growth"])
@@ -4105,6 +4273,18 @@ def create_app() -> FastAPI:
         social_and_form: list[dict[str, Any]] = []
         followup_escalations: list[dict[str, Any]] = []
         now_utc = datetime.now(timezone.utc)
+
+        # Preload primary email for mission leads so 1-tap Send Email inside Prospectra pre-fills instantly
+        hw_ids = [l.id for l in hot_warm_leads]
+        mission_email_map: dict[int, str] = {}
+        if hw_ids:
+            for lid, em in db.execute(
+                select(Contact.lead_id, Contact.email).where(
+                    Contact.lead_id.in_(hw_ids),
+                    Contact.is_primary.is_(True),
+                )
+            ).all():
+                mission_email_map[int(lid)] = em
 
         # Sort urgent broken/SSL-dead sites to the very top of today's mission
         sorted_leads = sorted(
@@ -4171,6 +4351,8 @@ def create_app() -> FastAPI:
                         "lead_id": lead.id,
                         "business_name": lead.business_name,
                         "city": lead.city,
+                        "primary_email": mission_email_map.get(lead.id),
+                        "created_at": lead.created_at.isoformat() if lead.created_at else None,
                         "channel": "whatsapp" if wa_info.get("whatsapp_capable") else "social",
                         "action_url": (
                             build_whatsapp_send_url(wa_info.get("whatsapp_e164"), nudge)
@@ -4187,6 +4369,8 @@ def create_app() -> FastAPI:
                     "business_name": lead.business_name,
                     "city": lead.city,
                     "country_code": lead.country_code,
+                    "primary_email": mission_email_map.get(lead.id),
+                    "created_at": lead.created_at.isoformat() if lead.created_at else None,
                     "need_score": lead.need_score,
                     "whatsapp_status": wa_info.get("whatsapp_status"),
                     "whatsapp_send_url": build_whatsapp_send_url(wa_info.get("whatsapp_e164"), opener),
@@ -4204,6 +4388,8 @@ def create_app() -> FastAPI:
                     "lead_id": lead.id,
                     "business_name": lead.business_name,
                     "city": lead.city,
+                    "primary_email": mission_email_map.get(lead.id),
+                    "created_at": lead.created_at.isoformat() if lead.created_at else None,
                     "channel": channel_label,
                     "action_url": target_url,
                     "audit_url": audit_url,
