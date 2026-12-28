@@ -10,9 +10,11 @@ struct QueueView: View {
     @State private var checkedIds: Set<Int> = []
     @State private var editingDraft: DraftSequenceItem?
     @State private var statusBanner: String?
+    @State private var errorMessage: String?
     @State private var approveBurst = 0
     @State private var pulseApprove = false
     @State private var topDragRatio: CGFloat = 0
+    @State private var activeStepIndex: Int = 0
     @Namespace private var queueNS
     @Namespace private var stateNS
 
@@ -35,6 +37,31 @@ struct QueueView: View {
 
                     if isLoading && drafts.isEmpty {
                         LuxuryPreloaderView()
+                        Spacer()
+                    } else if let errorMessage, drafts.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 28))
+                                .foregroundStyle(ProspectraPalette.amber)
+                            Text("Couldn't Load Queue")
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                            Text(errorMessage)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(ProspectraPalette.textSecondary)
+                                .multilineTextAlignment(.center)
+                            Button("Retry") {
+                                Task { await loadDrafts() }
+                            }
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(Color.white))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .designerCard(radius: 24, padding: 26)
+                        .padding(.horizontal, 18)
                         Spacer()
                     } else if drafts.isEmpty {
                         emptyQueueState
@@ -237,6 +264,7 @@ struct QueueView: View {
                         draft: draft,
                         isTop: idx == 0,
                         dragRatio: $topDragRatio,
+                        selectedStep: idx == 0 ? $activeStepIndex : .constant(0),
                         onApprove: { approve(draft) },
                         onDiscard: { discard(draft, deletePermanently: true) },
                         onEdit: { editingDraft = draft }
@@ -404,6 +432,18 @@ struct QueueView: View {
                                             .background(Capsule().fill(ProspectraPalette.emerald))
                                     }
                                     .buttonStyle(TactileButtonStyle())
+                                } else if draft.state == "approved" {
+                                    Button {
+                                        sendNow(draft)
+                                    } label: {
+                                        Label("Send Now", systemImage: "paperplane.fill")
+                                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(Color.black)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 9)
+                                            .background(Capsule().fill(Color.white))
+                                    }
+                                    .buttonStyle(TactileButtonStyle())
                                 }
 
                                 Button {
@@ -514,13 +554,32 @@ struct QueueView: View {
 
     private func loadDrafts() async {
         isLoading = drafts.isEmpty
-        if let list = try? await api.fetchDrafts(state: stateFilter, limit: 60) {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+        errorMessage = nil
+        do {
+            let list = try await api.fetchDrafts(state: stateFilter, limit: 60)
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                 self.drafts = list
                 self.checkedIds = self.checkedIds.intersection(Set(list.map(\.id)))
+                self.activeStepIndex = 0
+            }
+        } catch {
+            if drafts.isEmpty {
+                errorMessage = error.localizedDescription
             }
         }
         isLoading = false
+    }
+
+    private func sendNow(_ draft: DraftSequenceItem) {
+        Haptics.impact()
+        approveBurst += 1
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+            drafts.removeAll { $0.id == draft.id }
+        }
+        showBanner("Sending \(draft.businessName)…")
+        Task {
+            try? await api.sendSequenceNow(id: draft.sequenceId)
+        }
     }
 
     private func approve(_ draft: DraftSequenceItem) {
@@ -632,20 +691,24 @@ private struct SwipeableDraftCard: View {
     let draft: DraftSequenceItem
     let isTop: Bool
     @Binding var dragRatio: CGFloat
+    @Binding var selectedStep: Int
     let onApprove: () -> Void
     let onDiscard: () -> Void
     let onEdit: () -> Void
 
     @State private var offset: CGSize = .zero
+    @Namespace private var stepNS
 
     private var dragProgress: Double {
         min(max(Double(offset.width) / 110.0, -1.0), 1.0)
     }
 
     var body: some View {
-        let msg = draft.messages.first
+        let msgs = draft.messages
+        let safeIdx = min(max(selectedStep, 0), max(msgs.count - 1, 0))
+        let msg = msgs.isEmpty ? nil : msgs[safeIdx]
 
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 BrandAvatarView(name: draft.businessName, size: 46)
                 VStack(alignment: .leading, spacing: 3) {
@@ -658,31 +721,70 @@ private struct SwipeableDraftCard: View {
                         .foregroundStyle(ProspectraPalette.textSecondary)
                 }
                 Spacer()
-                if let score = msg?.qualityScore {
-                    PillTag(text: "\(score)% AI", color: score >= 85 ? ProspectraPalette.emerald : ProspectraPalette.amber)
+                if let score = draft.needScore ?? msg?.qualityScore {
+                    MiniScoreRing(score: score)
                 }
             }
 
-            HStack(spacing: 8) {
-                if let email = draft.recipientEmail, !email.isEmpty {
-                    PillTag(text: email, color: ProspectraPalette.ice)
+            // Email, Situation & Multi-Step Switcher
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    if let email = draft.recipientEmail, !email.isEmpty {
+                        PillTag(text: email, color: ProspectraPalette.ice)
+                    }
+                    if let sit = draft.situationLabel, !sit.isEmpty {
+                        PillTag(text: sit, color: ProspectraPalette.emerald)
+                    }
+                    if draft.hotOpener == true || (draft.emailOpens ?? 0) > 0 {
+                        PillTag(text: "🔥 \(draft.emailOpens ?? 1) opens", color: ProspectraPalette.coral)
+                    }
                 }
-                if let sit = draft.situationLabel, !sit.isEmpty {
-                    PillTag(text: sit, color: ProspectraPalette.emerald)
+            }
+
+            // Animated 3-Step Sequence Switcher (Step 1 · Step 2 · Step 3)
+            if msgs.count > 1 {
+                HStack(spacing: 4) {
+                    ForEach(Array(msgs.enumerated()), id: \.element.id) { sIdx, m in
+                        let active = safeIdx == sIdx
+                        Button {
+                            Haptics.tick()
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.76)) {
+                                selectedStep = sIdx
+                            }
+                        } label: {
+                            Text("Email \(m.step)")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background {
+                                    if active {
+                                        Capsule()
+                                            .fill(Color.white)
+                                            .matchedGeometryEffect(id: "card_step_\(draft.id)", in: stepNS)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(3)
+                .background(Capsule().fill(ProspectraPalette.surfaceHigh))
             }
 
             Divider().background(Color.white.opacity(0.07))
 
             if let subject = msg?.subject {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("SUBJECT")
+                    Text("SUBJECT · STEP \(msg?.step ?? 1)")
                         .font(.system(size: 9.5, weight: .bold, design: .rounded))
                         .tracking(1.2)
                         .foregroundStyle(ProspectraPalette.textMuted)
                     Text(subject)
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(ProspectraPalette.textPrimary)
+                        .id("subj_\(safeIdx)_\(draft.id)")
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                 }
             }
 
@@ -692,6 +794,8 @@ private struct SwipeableDraftCard: View {
                     .lineSpacing(5)
                     .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.88))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .id("body_\(safeIdx)_\(draft.id)")
+                    .transition(.opacity)
             }
 
             HStack {

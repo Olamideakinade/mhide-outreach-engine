@@ -269,27 +269,39 @@ struct DraftSequenceItem: Codable, Identifiable {
     let sequenceId: Int
     let leadId: Int
     let businessName: String
+    let nicheKey: String?
     let city: String
     let countryCode: String?
+    let websiteUrl: String?
     let recipientEmail: String?
     let state: String
     let currentStep: Int?
     let needScore: Int?
+    let qualificationLabel: String?
     let situationLabel: String?
+    let emailOpens: Int?
+    let hotOpener: Bool?
+    let auditReasons: [String]?
     let messages: [DraftMessageItem]
 
     var id: Int { sequenceId }
 
     enum CodingKeys: String, CodingKey {
         case city, state, messages
-        case sequenceId = "sequence_id"
+        case sequenceId = "id"
         case leadId = "lead_id"
         case businessName = "business_name"
+        case nicheKey = "niche_key"
         case countryCode = "country_code"
+        case websiteUrl = "website_url"
         case recipientEmail = "recipient_email"
         case currentStep = "current_step"
         case needScore = "need_score"
+        case qualificationLabel = "qualification_label"
         case situationLabel = "situation_label"
+        case emailOpens = "email_opens"
+        case hotOpener = "hot_opener"
+        case auditReasons = "audit_reasons"
     }
 }
 
