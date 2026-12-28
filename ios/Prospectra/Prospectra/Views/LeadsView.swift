@@ -233,11 +233,9 @@ struct LeadsView: View {
 
             Spacer()
 
-            VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 8) {
                 if let score = lead.needScore {
-                    Text("\(score)")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundStyle(score >= 70 ? ProspectraPalette.coral : ProspectraPalette.textPrimary)
+                    MiniScoreRing(score: score)
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))

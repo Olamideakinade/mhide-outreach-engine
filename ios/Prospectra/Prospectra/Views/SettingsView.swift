@@ -29,6 +29,33 @@ struct SettingsView: View {
                         }
 
                         if let ov = overview {
+                            // Animated Live Engine Status Banner
+                            HStack(spacing: 14) {
+                                ZStack {
+                                    OrbitalRadarRing(
+                                        size: 44,
+                                        color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald
+                                    )
+                                    LiveWaveformBars(
+                                        color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.ice,
+                                        height: 14
+                                    )
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(ov.status.globalPause ? "ENGINE PAUSED" : "24/7 ENGINE ARMED")
+                                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                        .tracking(0.8)
+                                        .foregroundStyle(ProspectraPalette.textPrimary)
+                                    Text(ov.status.dryRun ? "Simulation Mode · Safe Testing" : "Live Cloud Dispatch · \(ov.status.senderEmail)")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(ProspectraPalette.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .designerCard(radius: 22, padding: 15, accent: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald)
+                            .staggerEntrance(index: 0)
+
                             // Engine Switches Card
                             VStack(spacing: 0) {
                                 switchRow(

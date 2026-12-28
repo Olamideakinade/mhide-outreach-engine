@@ -839,6 +839,178 @@ struct DynamicIslandHUD: View {
     }
 }
 
+// MARK: - Apple-Intelligence Style Orbiting Rim Glow (Zero Blur, 60fps GPU)
+
+struct OrbitingRimGlow: View {
+    var cornerRadius: CGFloat = 26
+    var lineWidth: CGFloat = 1.6
+    @State private var angle: Double = 0
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .strokeBorder(
+                AngularGradient(
+                    gradient: Gradient(colors: [
+                        ProspectraPalette.cobalt.opacity(0.15),
+                        ProspectraPalette.ice.opacity(0.95),
+                        ProspectraPalette.emerald.opacity(0.75),
+                        ProspectraPalette.cobalt.opacity(0.25),
+                        Color.white.opacity(0.06),
+                        ProspectraPalette.cobalt.opacity(0.15)
+                    ]),
+                    center: .center,
+                    angle: .degrees(angle)
+                ),
+                lineWidth: lineWidth
+            )
+            .allowsHitTesting(false)
+            .onAppear {
+                withAnimation(.linear(duration: 4.2).repeatForever(autoreverses: false)) {
+                    angle = 360
+                }
+            }
+    }
+}
+
+// MARK: - Live Global Markets Ticker Marquee (Robinhood / Bloomberg Feel)
+
+struct LiveMarketsTicker: View {
+    let items: [String]
+    @State private var offsetX: CGFloat = 0
+
+    var body: some View {
+        let singleRow = HStack(spacing: 18) {
+            ForEach(items, id: \.self) { label in
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(ProspectraPalette.emerald)
+                        .frame(width: 5, height: 5)
+                    Text(label)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .tracking(1.0)
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                }
+            }
+        }
+
+        GeometryReader { geo in
+            HStack(spacing: 18) {
+                singleRow
+                singleRow
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .offset(x: offsetX)
+            .onAppear {
+                offsetX = 0
+                withAnimation(.linear(duration: 22).repeatForever(autoreverses: false)) {
+                    offsetX = -max(geo.size.width * 1.4, 520)
+                }
+            }
+        }
+        .frame(height: 24)
+        .clipped()
+        .padding(.horizontal, 12)
+        .background(
+            Capsule()
+                .fill(ProspectraPalette.surface.opacity(0.85))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.07), lineWidth: 0.8))
+        )
+    }
+}
+
+// MARK: - Cinematic Launch Splash Reveal
+
+struct ProspectraSplashOverlay: View {
+    @Binding var isShowing: Bool
+    @State private var expandRing = false
+    @State private var logoReady = false
+
+    var body: some View {
+        ZStack {
+            ProspectraPalette.canvas.ignoresSafeArea()
+
+            // Expanding luminous sapphire shockwave ring
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [ProspectraPalette.ice.opacity(0.85), ProspectraPalette.cobalt.opacity(0.1)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2
+                )
+                .frame(width: 110, height: 110)
+                .scaleEffect(expandRing ? 3.2 : 0.7)
+                .opacity(expandRing ? 0 : 0.9)
+
+            VStack(spacing: 16) {
+                BrandLogoView(size: 82)
+                    .scaleEffect(logoReady ? 1.0 : 0.65)
+                    .opacity(logoReady ? 1 : 0)
+
+                VStack(spacing: 5) {
+                    Text("PROSPECTRA")
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .tracking(4.0)
+                        .foregroundStyle(.white)
+                    Text("BY MHIDE")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .tracking(3.2)
+                        .foregroundStyle(ProspectraPalette.ice)
+                }
+                .offset(y: logoReady ? 0 : 12)
+                .opacity(logoReady ? 1 : 0)
+            }
+        }
+        .onAppear {
+            withAnimation(.spring(response: 0.55, dampingFraction: 0.72)) {
+                logoReady = true
+            }
+            withAnimation(.easeOut(duration: 0.95).delay(0.1)) {
+                expandRing = true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.05) {
+                withAnimation(.easeInOut(duration: 0.38)) {
+                    isShowing = false
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Mini Animated Score Ring (for Lead Rows)
+
+struct MiniScoreRing: View {
+    let score: Int
+    @State private var drawn = false
+
+    private var color: Color {
+        if score >= 75 { return ProspectraPalette.coral }
+        if score >= 55 { return ProspectraPalette.amber }
+        return ProspectraPalette.ice
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(color.opacity(0.16), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: drawn ? min(max(Double(score) / 100.0, 0.08), 1.0) : 0)
+                .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text("\(score)")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(ProspectraPalette.textPrimary)
+        }
+        .frame(width: 34, height: 34)
+        .onAppear {
+            withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
+                drawn = true
+            }
+        }
+    }
+}
+
 // MARK: - Haptics
 
 enum Haptics {

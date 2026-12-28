@@ -42,6 +42,18 @@ struct OverviewView: View {
                     VStack(spacing: 20) {
                         topBrandHeader
 
+                        // Live Global Markets & Radar Marquee Ticker
+                        LiveMarketsTicker(items: [
+                            "SHANGHAI CN · ACTIVE",
+                            "BERLIN DE · ACTIVE",
+                            "MADRID ES · ACTIVE",
+                            "DUBAI UAE · ACTIVE",
+                            "TOKYO JP · ACTIVE",
+                            "LIVE BUYER RADAR ON",
+                            "ZERO-CAP WHATSAPP READY"
+                        ])
+                        .staggerEntrance(index: 0)
+
                         if let ov = overview {
                             // 1. Revolut Metal / Apple Card Hero Pass with Sheen, Ring Gauge & 3D Lift
                             heroWalletCard(ov)
@@ -350,18 +362,8 @@ struct OverviewView: View {
             .padding(20)
         }
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.24), ProspectraPalette.cobalt.opacity(0.2)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-        )
-        .shadow(color: ProspectraPalette.cobalt.opacity(heroTilt ? 0.28 : 0.18), radius: 22, x: 0, y: 12)
+        .overlay(OrbitingRimGlow(cornerRadius: 26, lineWidth: 1.7))
+        .shadow(color: ProspectraPalette.cobalt.opacity(heroTilt ? 0.34 : 0.22), radius: 24, x: 0, y: 12)
         .rotation3DEffect(.degrees(heroTilt ? 2.5 : 0), axis: (x: 1, y: -0.6, z: 0))
         .onTapGesture {
             Haptics.tap()
