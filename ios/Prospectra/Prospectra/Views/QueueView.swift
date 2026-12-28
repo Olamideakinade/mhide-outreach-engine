@@ -111,12 +111,12 @@ struct QueueView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(active ? .white : ProspectraPalette.textSecondary)
+                .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
                 .frame(width: 34, height: 28)
                 .background {
                     if active {
                         Capsule()
-                            .fill(ProspectraPalette.cobalt)
+                            .fill(Color.white)
                             .matchedGeometryEffect(id: "queue_view_pill", in: queueNS)
                     }
                 }
@@ -332,10 +332,10 @@ struct QueueView: View {
             } label: {
                 Text("Refresh Queue")
                     .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.black)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 10)
-                    .background(Capsule().fill(ProspectraPalette.cobalt))
+                    .background(Capsule().fill(Color.white))
             }
             .buttonStyle(TactileButtonStyle())
             .padding(.top, 4)
@@ -646,10 +646,10 @@ private struct DraftEditorSheet: View {
                                 Text("Save & Approve")
                                     .font(.system(size: 15, weight: .semibold, design: .rounded))
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(Capsule().fill(ProspectraPalette.brandGradient))
+                            .background(Capsule().fill(Color.white))
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isSaving)

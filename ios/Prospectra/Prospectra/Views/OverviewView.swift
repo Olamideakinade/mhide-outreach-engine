@@ -42,18 +42,6 @@ struct OverviewView: View {
                     VStack(spacing: 20) {
                         topBrandHeader
 
-                        // Live Global Markets & Radar Marquee Ticker
-                        LiveMarketsTicker(items: [
-                            "SHANGHAI CN · ACTIVE",
-                            "BERLIN DE · ACTIVE",
-                            "MADRID ES · ACTIVE",
-                            "DUBAI UAE · ACTIVE",
-                            "TOKYO JP · ACTIVE",
-                            "LIVE BUYER RADAR ON",
-                            "ZERO-CAP WHATSAPP READY"
-                        ])
-                        .staggerEntrance(index: 0)
-
                         if let ov = overview {
                             // 1. Revolut Metal / Apple Card Hero Pass with Sheen, Ring Gauge & 3D Lift
                             heroWalletCard(ov)
@@ -161,29 +149,18 @@ struct OverviewView: View {
 
             if let ov = overview {
                 HStack(spacing: 7) {
-                    if api.isLiveSyncing {
-                        OrbitalRadarRing(size: 13, color: ProspectraPalette.ice)
-                    } else {
-                        LivePulseDot(
-                            color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald,
-                            size: 7
-                        )
-                    }
+                    LivePulseDot(
+                        color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald,
+                        size: 6.5
+                    )
                     Text(ov.status.globalPause ? "PAUSED" : syncedAgoLabel)
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .tracking(0.7)
-                        .foregroundStyle(ProspectraPalette.textPrimary)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .tracking(0.6)
+                        .foregroundStyle(.white)
                 }
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(
-                    Capsule()
-                        .fill(ProspectraPalette.surface)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(ProspectraPalette.borderGradient, lineWidth: 1)
-                        )
-                )
+                .liquidGlassCapsule(interactive: false)
             }
         }
         .padding(.top, 4)
@@ -196,58 +173,30 @@ struct OverviewView: View {
         let sent = ov.status.sentToday
         let targetProgress = min(Double(sent) / Double(cap), 1.0)
 
-        return ZStack {
-            // Luxury silk cobalt mesh backdrop
-            Image("HeroAurora")
-                .resizable()
-                .scaledToFill()
-                .opacity(0.58)
-                .overlay(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.05, green: 0.07, blue: 0.12).opacity(0.74),
-                            Color(red: 0.06, green: 0.09, blue: 0.18).opacity(0.32)
-                        ],
-                        startPoint: .bottomLeading,
-                        endPoint: .topTrailing
-                    )
-                )
-
-            // Animated Metallic Sheen sweep across the pass
-            MetallicSheenOverlay()
-
-            VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    HStack(spacing: 7) {
-                        if ov.autopilot.enabled {
-                            LiveWaveformBars(color: ProspectraPalette.ice, height: 11)
-                        } else {
-                            Image(systemName: "pause.circle.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(ProspectraPalette.amber)
-                        }
-                        Text(ov.autopilot.enabled ? "AUTOPILOT ACTIVE" : "MANUAL STANDBY")
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .tracking(1.1)
-                            .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.95))
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(ov.autopilot.enabled ? ProspectraPalette.emerald : ProspectraPalette.amber)
+                            .frame(width: 6.5, height: 6.5)
+                        Text(ov.autopilot.enabled ? "AUTOPILOT ACTIVE" : "STANDBY")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .tracking(1.0)
+                            .foregroundStyle(.white.opacity(0.9))
                     }
                     .padding(.horizontal, 11)
-                    .padding(.vertical, 5.5)
-                    .background(
-                        Capsule()
-                            .fill(Color.black.opacity(0.38))
-                            .overlay(Capsule().strokeBorder(ProspectraPalette.ice.opacity(0.3), lineWidth: 0.8))
-                    )
+                    .padding(.vertical, 5)
+                    .liquidGlassCapsule(interactive: false)
 
                     Spacer()
 
                     Text(ov.status.senderEmail)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.72))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
                         .lineLimit(1)
                 }
 
-                // Giant Revolut-style Balance Readout + Animated Circular Ring Gauge
+                // Clean Apple Wallet / Revolut Metal Balance Readout
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -257,52 +206,46 @@ struct OverviewView: View {
                                 .contentTransition(.numericText())
                             Text("/ \(cap)")
                                 .font(.system(size: 19, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.white.opacity(0.55))
+                                .foregroundStyle(Color.white.opacity(0.48))
                         }
                         Text("\(ov.funnel.sentTotal) TOTAL SENT ALL-TIME")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .tracking(1.1)
-                            .foregroundStyle(Color.white.opacity(0.62))
+                            .foregroundStyle(ProspectraPalette.textSecondary)
                     }
                     Spacer()
                     AnimatedRingGauge(
                         progress: targetProgress,
-                        size: 58,
-                        lineWidth: 5.5,
-                        accent: sent >= cap ? ProspectraPalette.emerald : ProspectraPalette.ice
+                        size: 56,
+                        lineWidth: 5,
+                        accent: sent >= cap ? ProspectraPalette.emerald : Color.white
                     )
                 }
 
-                // Animated illuminated progress bar with glowing tip
+                // Clean Animated Progress Track
                 GeometryReader { geo in
-                    let fillW = max(10, geo.size.width * progressAnimated)
+                    let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.white.opacity(0.14))
+                            .fill(Color.white.opacity(0.12))
                         Capsule()
-                            .fill(ProspectraPalette.brandGradient)
+                            .fill(Color.white)
                             .frame(width: fillW)
-                            .overlay(alignment: .trailing) {
-                                Circle()
-                                    .fill(.white)
-                                    .frame(width: 6, height: 6)
-                                    .shadow(color: ProspectraPalette.ice, radius: 5)
-                            }
                     }
                 }
-                .frame(height: 6)
+                .frame(height: 5)
                 .onAppear {
-                    withAnimation(.spring(response: 0.9, dampingFraction: 0.78).delay(0.15)) {
+                    withAnimation(.spring(response: 0.85, dampingFraction: 0.82).delay(0.12)) {
                         progressAnimated = targetProgress
                     }
                 }
                 .onChange(of: targetProgress) { _, newVal in
-                    withAnimation(.spring(response: 0.7, dampingFraction: 0.8)) {
+                    withAnimation(.spring(response: 0.65, dampingFraction: 0.82)) {
                         progressAnimated = newVal
                     }
                 }
 
-                // Crisp Action Buttons with Symbol Effects
+                // Crisp Monochrome + Liquid Glass Action Buttons
                 HStack(spacing: 10) {
                     Button {
                         runQuickAction("Autopilot cycle triggered", celebrate: true) {
@@ -314,16 +257,12 @@ struct OverviewView: View {
                                 .font(.system(size: 12, weight: .bold))
                                 .symbolEffect(.bounce, value: burstTrigger)
                             Text(isRunningAction ? "Running…" : "Run Cycle")
-                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         }
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.black)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(
-                            Capsule()
-                                .fill(ProspectraPalette.cobalt)
-                                .shadow(color: ProspectraPalette.cobalt.opacity(0.42), radius: 10, x: 0, y: 5)
-                        )
+                        .padding(.vertical, 11.5)
+                        .background(Capsule().fill(Color.white))
                     }
                     .buttonStyle(TactileButtonStyle())
                     .disabled(isRunningAction)
@@ -342,39 +281,30 @@ struct OverviewView: View {
                                     value: isSyncingInbox
                                 )
                             Text(isSyncingInbox ? "Syncing…" : "Sync Inbox")
-                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(
-                            Capsule()
-                                .fill(Color.white.opacity(0.12))
-                                .overlay(
-                                    Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                                )
-                        )
+                        .padding(.vertical, 11.5)
+                        .liquidGlassCapsule(interactive: true)
                     }
                     .buttonStyle(TactileButtonStyle())
                     .disabled(isSyncingInbox)
                 }
             }
             .padding(20)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(OrbitingRimGlow(cornerRadius: 26, lineWidth: 1.7))
-        .shadow(color: ProspectraPalette.cobalt.opacity(heroTilt ? 0.34 : 0.22), radius: 24, x: 0, y: 12)
-        .rotation3DEffect(.degrees(heroTilt ? 2.5 : 0), axis: (x: 1, y: -0.6, z: 0))
-        .onTapGesture {
-            Haptics.tap()
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) { heroTilt = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.7)) { heroTilt = false }
+            .liquidGlassCard(radius: 26)
+            .rotation3DEffect(.degrees(heroTilt ? 2.0 : 0), axis: (x: 1, y: -0.5, z: 0))
+            .onTapGesture {
+                Haptics.tap()
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) { heroTilt = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) { heroTilt = false }
+                }
             }
-        }
     }
 
-    // MARK: - 24/7 Active Client-Hunting & After-Cap Hustle Card
+    // MARK: - 24/7 Active Client-Hunting & After-Cap Hustle Card (Clean Monochrome)
 
     private func afterCapHustleCard(_ ov: OverviewResponse) -> some View {
         let capReached = ov.status.dailyCap > 0 && ov.status.sentToday >= ov.status.dailyCap
@@ -382,56 +312,50 @@ struct OverviewView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 ZStack {
-                    OrbitalRadarRing(
-                        size: 40,
-                        color: capReached ? ProspectraPalette.emerald : ProspectraPalette.ice
-                    )
-                    Image(systemName: capReached ? "bolt.shield.fill" : "antenna.radiowaves.left.and.right")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(capReached ? ProspectraPalette.emerald : ProspectraPalette.ice)
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: capReached ? "bolt.shield.fill" : "globe")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(capReached ? "After-Cap Hunting Mode" : "24/7 Autonomous Engine")
-                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(ProspectraPalette.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(capReached ? "After-Cap Hunting Mode" : "Global Client Engine")
+                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
                     Text(
                         capReached
-                            ? "Email cap hit — now verifying WhatsApp numbers, enriching hot leads & staging tomorrow's 8:30 AM wave."
-                            : "Live cloud sync every 15s · Auto-discovering, auditing websites & hunting WhatsApp + email clients."
+                            ? "Email cap hit — verifying WhatsApp numbers, hunting live buyers & staging tomorrow."
+                            : "Live cloud sync every 15s · Searching China, EU, US, UAE & live hiring boards."
                     )
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12))
                     .foregroundStyle(ProspectraPalette.textSecondary)
                     .lineLimit(2)
                 }
             }
 
-            // 1-Tap Zero-Cap Mission & Live Buyer Radar Hub!
             Button {
                 Haptics.impact()
                 showMissionHub = true
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "scope")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text("Open Live Hiring Radar & Zero-Cap Mission")
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
                     Spacer()
                     Image(systemName: "arrow.right")
                         .font(.system(size: 11.5, weight: .bold))
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
+                .foregroundStyle(Color.black)
+                .padding(.horizontal, 15)
                 .padding(.vertical, 11)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(ProspectraPalette.brandGradient)
-                        .shadow(color: ProspectraPalette.cobalt.opacity(0.35), radius: 10, x: 0, y: 5)
-                )
+                .background(Capsule().fill(Color.white))
             }
             .buttonStyle(TactileButtonStyle())
         }
-        .designerCard(radius: 22, padding: 16, accent: capReached ? ProspectraPalette.emerald : ProspectraPalette.cobalt)
+        .designerCard(radius: 22, padding: 16)
     }
 
     // MARK: - Interactive Swift Charts Analytics Card with Animated Reveal
@@ -553,13 +477,13 @@ struct OverviewView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .foregroundStyle(active ? .white : ProspectraPalette.textSecondary)
+                .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 5)
                 .background {
                     if active {
                         Capsule()
-                            .fill(ProspectraPalette.cobalt)
+                            .fill(Color.white)
                             .matchedGeometryEffect(id: "chart_mode_pill", in: chartNS)
                     }
                 }
@@ -659,15 +583,7 @@ struct OverviewView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RadialGradient(
-                    colors: [color.opacity(0.14), .clear],
-                    center: .topLeading,
-                    startRadius: 2,
-                    endRadius: 95
-                )
-            )
-            .designerCard(radius: 20, padding: 15, accent: color)
+            .designerCard(radius: 20, padding: 15)
         }
         .buttonStyle(TactileButtonStyle())
     }
@@ -790,10 +706,10 @@ struct OverviewView: View {
                 Task { await loadOverview() }
             }
             .font(.system(size: 13.5, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.black)
             .padding(.horizontal, 20)
             .padding(.vertical, 9)
-            .background(Capsule().fill(ProspectraPalette.cobalt))
+            .background(Capsule().fill(Color.white))
         }
         .frame(maxWidth: .infinity)
         .designerCard(radius: 24, padding: 28)
@@ -957,10 +873,10 @@ private struct MissionRadarHubSheet: View {
                 if let toast {
                     Text(toast)
                         .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.black)
                         .padding(.horizontal, 15)
                         .padding(.vertical, 9)
-                        .background(Capsule().fill(ProspectraPalette.cobalt))
+                        .background(Capsule().fill(Color.white))
                         .padding(.top, 6)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
@@ -977,13 +893,13 @@ private struct MissionRadarHubSheet: View {
         } label: {
             Text("\(title) (\(count))")
                 .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(active ? .white : ProspectraPalette.textSecondary)
+                .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background {
                     if active {
                         Capsule()
-                            .fill(ProspectraPalette.cobalt)
+                            .fill(Color.white)
                             .matchedGeometryEffect(id: "mission_seg", in: missionNS)
                     }
                 }
@@ -1005,10 +921,10 @@ private struct MissionRadarHubSheet: View {
                     .multilineTextAlignment(.center)
                 Button("Scan Live Buyers Now") { scanRadarNow() }
                     .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.black)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
-                    .background(Capsule().fill(ProspectraPalette.brandGradient))
+                    .background(Capsule().fill(Color.white))
             }
             .frame(maxWidth: .infinity)
             .designerCard(radius: 22, padding: 24)
@@ -1047,10 +963,10 @@ private struct MissionRadarHubSheet: View {
                         } label: {
                             Label("Copy Pitch & Open Post", systemImage: "paperplane.fill")
                                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.black)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
-                                .background(Capsule().fill(ProspectraPalette.brandGradient))
+                                .background(Capsule().fill(Color.white))
                         }
                         .buttonStyle(TactileButtonStyle())
                     }
@@ -1166,10 +1082,10 @@ private struct MissionRadarHubSheet: View {
                     } label: {
                         Label("Copy Message & Open \(item.channel)", systemImage: "arrow.up.right.square.fill")
                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(Capsule().fill(ProspectraPalette.cobalt))
+                            .background(Capsule().fill(Color.white))
                     }
                     .buttonStyle(TactileButtonStyle())
                 }

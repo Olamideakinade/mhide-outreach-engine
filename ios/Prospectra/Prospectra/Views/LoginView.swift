@@ -17,24 +17,6 @@ struct LoginView: View {
         ZStack {
             ProspectraBackdrop()
 
-            // Subtle luxury HeroAurora silk top bleed
-            Image("HeroAurora")
-                .resizable()
-                .scaledToFill()
-                .frame(height: 300)
-                .clipped()
-                .opacity(0.35)
-                .mask(
-                    LinearGradient(
-                        colors: [.white, .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .frame(maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 30) {
                     Spacer(minLength: 48)
@@ -178,15 +160,10 @@ struct LoginView: View {
                                         .font(.system(size: 14, weight: .bold))
                                 }
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 15)
-                            .background(
-                                Capsule()
-                                    .fill(ProspectraPalette.brandGradient)
-                                    .overlay(MetallicSheenOverlay().clipShape(Capsule()))
-                                    .shadow(color: ProspectraPalette.cobalt.opacity(0.45), radius: 14, x: 0, y: 8)
-                            )
+                            .background(Capsule().fill(Color.white))
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isLoading)
@@ -224,13 +201,13 @@ struct LoginView: View {
                 Text(title)
                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
             }
-            .foregroundStyle(active ? .white : ProspectraPalette.textSecondary)
+            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 9)
             .background {
                 if active {
                     Capsule()
-                        .fill(ProspectraPalette.cobalt)
+                        .fill(Color.white)
                         .matchedGeometryEffect(id: "login_mode", in: modeNS)
                 }
             }

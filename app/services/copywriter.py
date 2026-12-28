@@ -313,6 +313,10 @@ def build_copy_context(
         )
 
     effective_offer = normalize_offer_summary(offer_summary)
+    pain_signals = [str(p).strip() for p in (meta.get("review_pain_signals") or []) if str(p).strip()]
+    for pain in pain_signals[:2]:
+        if pain not in reasons:
+            reasons.append(pain)
 
     return CopyContext(
         business_name=lead.business_name,

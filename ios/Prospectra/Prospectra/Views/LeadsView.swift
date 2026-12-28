@@ -101,7 +101,7 @@ struct LeadsView: View {
                                     } label: {
                                         Text(title)
                                             .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(active ? .white : ProspectraPalette.textSecondary)
+                                            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
                                             .padding(.horizontal, 15)
                                             .padding(.vertical, 7)
                                             .background {
@@ -338,10 +338,10 @@ private struct LeadDetailSheet: View {
                             } label: {
                                 Label(busyAction == "site" ? "Auditing…" : "Audit Site", systemImage: "safari.fill")
                                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Color.black)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
-                                    .background(Capsule().fill(ProspectraPalette.cobalt))
+                                    .background(Capsule().fill(Color.white))
                             }
                             .buttonStyle(TactileButtonStyle())
                             .disabled(busyAction != nil)

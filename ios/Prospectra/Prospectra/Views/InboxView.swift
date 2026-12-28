@@ -39,10 +39,10 @@ struct InboxView: View {
                                 Text("Sync")
                                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.black)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(Capsule().fill(ProspectraPalette.cobalt))
+                            .background(Capsule().fill(Color.white))
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isPolling)
@@ -221,10 +221,10 @@ private struct ReplyComposerSheet: View {
                                 Text("Send Reply")
                                     .font(.system(size: 15, weight: .semibold, design: .rounded))
                             }
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.black)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(Capsule().fill(ProspectraPalette.brandGradient))
+                            .background(Capsule().fill(Color.white))
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isSending || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -29,31 +29,26 @@ struct SettingsView: View {
                         }
 
                         if let ov = overview {
-                            // Animated Live Engine Status Banner
+                            // Clean Monochrome Engine Status Banner
                             HStack(spacing: 14) {
-                                ZStack {
-                                    OrbitalRadarRing(
-                                        size: 44,
-                                        color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald
-                                    )
-                                    LiveWaveformBars(
-                                        color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.ice,
-                                        height: 14
-                                    )
-                                }
+                                LivePulseDot(
+                                    color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald,
+                                    size: 9
+                                )
+                                .padding(.leading, 4)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(ov.status.globalPause ? "ENGINE PAUSED" : "24/7 ENGINE ARMED")
+                                    Text(ov.status.globalPause ? "ENGINE PAUSED" : "24/7 ENGINE ACTIVE")
                                         .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                         .tracking(0.8)
-                                        .foregroundStyle(ProspectraPalette.textPrimary)
+                                        .foregroundStyle(.white)
                                     Text(ov.status.dryRun ? "Simulation Mode · Safe Testing" : "Live Cloud Dispatch · \(ov.status.senderEmail)")
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(.system(size: 12))
                                         .foregroundStyle(ProspectraPalette.textSecondary)
                                         .lineLimit(1)
                                 }
                                 Spacer()
                             }
-                            .designerCard(radius: 22, padding: 15, accent: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald)
+                            .designerCard(radius: 22, padding: 16)
                             .staggerEntrance(index: 0)
 
                             // Engine Switches Card
