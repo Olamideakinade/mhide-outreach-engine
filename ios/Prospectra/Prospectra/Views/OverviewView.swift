@@ -50,7 +50,7 @@ struct OverviewView: View {
                 ProspectraBackdrop()
 
                 ScrollView(showsIndicators: false) {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 14) {
                         topBrandHeader
 
                         if let ov = overview {
@@ -99,9 +99,9 @@ struct OverviewView: View {
                             emptyErrorCard
                         }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 10)
-                    .padding(.bottom, 104)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 118)
                 }
                 .refreshable {
                     Haptics.tap()
@@ -163,18 +163,21 @@ struct OverviewView: View {
         HStack(spacing: 12) {
             BrandLogoView(size: 38, animated: true)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("PROSPECTRA")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .tracking(1.4)
+                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                    .tracking(1.3)
                     .foregroundStyle(ProspectraPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Text("WEB & MOBILE APPS")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .tracking(1.6)
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .tracking(1.4)
                     .foregroundStyle(ProspectraPalette.textSecondary)
+                    .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 6)
 
             Button {
                 Haptics.impact()
@@ -182,7 +185,7 @@ struct OverviewView: View {
                 showCampaignStudio = true
             } label: {
                 Image(systemName: "target")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(ProspectraPalette.modernGreen)
                     .frame(width: 32, height: 32)
                     .liquidGlassCapsule(interactive: true)
@@ -190,24 +193,25 @@ struct OverviewView: View {
             .buttonStyle(TactileButtonStyle())
 
             if let ov = overview {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     if api.isLiveSyncing {
                         ProgressView()
-                            .scaleEffect(0.65)
+                            .scaleEffect(0.62)
                             .tint(ProspectraPalette.emerald)
                     } else {
                         LivePulseDot(
                             color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald,
-                            size: 6.5
+                            size: 6
                         )
                     }
                     Text(ov.status.globalPause ? "PAUSED" : syncedAgoLabel)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .tracking(0.6)
-                        .foregroundStyle(.white)
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .tracking(0.5)
+                        .foregroundStyle(.white.opacity(0.95))
+                        .lineLimit(1)
                         .contentTransition(.numericText())
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .liquidGlassCapsule(interactive: false)
                 .animation(.spring(response: 0.32, dampingFraction: 0.8), value: api.isLiveSyncing)
@@ -223,63 +227,74 @@ struct OverviewView: View {
         let sent = ov.status.sentToday
         let targetProgress = min(Double(sent) / Double(cap), 1.0)
 
-        return VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    HStack(spacing: 7) {
+        return VStack(alignment: .leading, spacing: 15) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 6.5) {
                         LivePulseDot(
                             color: ov.autopilot.enabled ? ProspectraPalette.emerald : ProspectraPalette.amber,
-                            size: 6.5
+                            size: 6
                         )
                         Text(ov.autopilot.enabled ? "AUTOPILOT ACTIVE" : "STANDBY")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                            .tracking(1.0)
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .tracking(0.9)
                             .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .liquidGlassCapsule(interactive: false)
 
-                    Spacer()
+                    Spacer(minLength: 6)
 
                     Text(ov.status.senderEmail)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(ProspectraPalette.textSecondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
 
-                // Clean Apple Wallet / Revolut Metal Balance Readout with Counting Roll-Up
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
+                // Clear Hierarchy: Daily Quota Metric vs Supporting Totals vs Ring Gauge
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("TODAY'S SEND QUOTA")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .tracking(1.1)
+                            .foregroundStyle(ProspectraPalette.textMuted)
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
                             AnimatedCountText(
                                 value: sent,
-                                font: .system(size: 50, weight: .bold, design: .rounded),
+                                font: .system(size: 44, weight: .bold, design: .rounded),
                                 color: .white
                             )
                             Text("/ \(cap)")
                                 .font(.system(size: 19, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Color.white.opacity(0.5))
+                                .foregroundStyle(Color.white.opacity(0.45))
                         }
-                        Text("\(ov.funnel.sentTotal) TOTAL SENT ALL-TIME")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .tracking(1.1)
+                        Text("\(ov.funnel.sentTotal) total sent all-time")
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(ProspectraPalette.textSecondary)
                     }
                     Spacer()
-                    AnimatedRingGauge(
-                        progress: targetProgress,
-                        size: 58,
-                        lineWidth: 5.5,
-                        accent: ProspectraPalette.modernGreen
-                    )
+                    VStack(spacing: 4) {
+                        AnimatedRingGauge(
+                            progress: targetProgress,
+                            size: 60,
+                            lineWidth: 5.5,
+                            accent: ProspectraPalette.modernGreen
+                        )
+                        Text("OF CAP")
+                            .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                            .tracking(0.9)
+                            .foregroundStyle(ProspectraPalette.textMuted)
+                    }
                 }
 
-                // Modern Emerald Green Animated Progress Slider with Silver Shimmer + Glowing Tip
+                // Refined Progress Bar
                 GeometryReader { geo in
                     let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.white.opacity(0.12))
+                            .fill(Color.white.opacity(0.11))
                         Capsule()
                             .fill(
                                 LinearGradient(
@@ -289,29 +304,29 @@ struct OverviewView: View {
                                 )
                             )
                             .frame(width: fillW)
-                            .shadow(color: ProspectraPalette.modernGreen.opacity(0.35), radius: 5)
+                            .shadow(color: ProspectraPalette.modernGreen.opacity(0.32), radius: 5)
                             .overlay {
                                 Capsule()
                                     .fill(
                                         LinearGradient(
-                                            colors: [.clear, Color.white.opacity(0.72), .clear],
+                                            colors: [.clear, Color.white.opacity(0.68), .clear],
                                             startPoint: .leading,
                                             endPoint: .trailing
                                         )
                                     )
-                                    .frame(width: 46)
+                                    .frame(width: 44)
                                     .offset(x: trackSweep * fillW)
                             }
                             .clipShape(Capsule())
                             .overlay(alignment: .trailing) {
                                 Circle()
                                     .fill(Color.white)
-                                    .frame(width: 7, height: 7)
-                                    .shadow(color: ProspectraPalette.modernGreen, radius: 5.5)
+                                    .frame(width: 6.5, height: 6.5)
+                                    .shadow(color: ProspectraPalette.modernGreen, radius: 4.5)
                             }
                     }
                 }
-                .frame(height: 5.5)
+                .frame(height: 6)
                 .onAppear {
                     withAnimation(.spring(response: 0.85, dampingFraction: 0.80).delay(0.12)) {
                         progressAnimated = targetProgress
@@ -431,26 +446,33 @@ struct OverviewView: View {
         let capReached = ov.status.dailyCap > 0 && ov.status.sentToday >= ov.status.dailyCap
 
         return VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 ZStack {
-                    Circle()
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.white.opacity(0.08))
                         .frame(width: 40, height: 40)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
+                        )
                     if isHuntingInstant {
-                        OrbitalRadarRing(size: 24, color: .white)
+                        OrbitalRadarRing(size: 22, color: .white)
                     } else {
                         Image(systemName: capReached ? "bolt.shield.fill" : "globe")
-                            .font(.system(size: 16.5, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
                             .symbolEffect(.pulse, value: api.syncPulseCount)
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(capReached ? "After-Cap Hunting Mode" : "Web & Mobile App Client Hunter")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(capReached ? "After-Cap Hunting" : "Web & Mobile App Hunter")
                             .font(.system(size: 14.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
                         PillTag(text: "WEB + APPS", color: .white)
                     }
                     Text(
@@ -458,9 +480,10 @@ struct OverviewView: View {
                             ? "Daily email cap hit — sniping 4★+ broken sites, WhatsApp leads & 24h app/web buyers."
                             : "Snipes 4★+ broken/SSL-dead sites, mobile app candidates & live 24h hiring posts."
                     )
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
+                    .lineSpacing(2)
                     .foregroundStyle(ProspectraPalette.textSecondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -554,29 +577,36 @@ struct OverviewView: View {
     // MARK: - Self-Serve Campaigns & Pipeline Generator Studio Card
 
     private func campaignStudioCard(_ ov: OverviewResponse) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .top, spacing: 12) {
                 ZStack {
-                    Circle()
-                        .fill(Color.white.opacity(0.08))
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(ProspectraPalette.modernGreen.opacity(0.14))
                         .frame(width: 40, height: 40)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(ProspectraPalette.modernGreen.opacity(0.28), lineWidth: 0.8)
+                        )
                     Image(systemName: "target")
                         .font(.system(size: 16.5, weight: .semibold))
                         .foregroundStyle(ProspectraPalette.modernGreen)
                         .symbolEffect(.bounce, value: ov.funnel.campaigns)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 8) {
                         Text("Campaign Studio")
                             .font(.system(size: 14.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
-                        PillTag(text: "\(ov.funnel.campaigns) ACTIVE", color: .white)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        PillTag(text: "\(ov.funnel.campaigns) ACTIVE", color: ProspectraPalette.modernGreen)
                     }
-                    Text("Create your own global Web & Mobile App campaigns & generate leads on demand.")
-                        .font(.system(size: 12))
+                    Text("Create your own global Web & Mobile App campaigns and generate leads on demand.")
+                        .font(.system(size: 12.5))
+                        .lineSpacing(2)
                         .foregroundStyle(ProspectraPalette.textSecondary)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

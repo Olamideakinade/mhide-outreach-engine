@@ -449,19 +449,19 @@ struct FloatingCapsuleDock: View {
                         }
 
                         Text(tab.title)
-                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.44))
+                            .font(.system(size: 10, weight: isSelected ? .semibold : .medium, design: .rounded))
+                            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.60))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 8.5)
                     .contentShape(Rectangle())
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(Color.white.opacity(0.15))
+                                .fill(Color.white.opacity(0.16))
                                 .overlay(
                                     Capsule()
-                                        .strokeBorder(Color.white.opacity(0.26), lineWidth: 0.8)
+                                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
                                 )
                                 .matchedGeometryEffect(id: "dock_glass_pill", in: dockNS)
                         }
@@ -470,11 +470,11 @@ struct FloatingCapsuleDock: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
         .liquidGlassCapsule(interactive: false)
-        .shadow(color: Color.black.opacity(0.5), radius: 20, x: 0, y: 10)
-        .padding(.horizontal, 18)
+        .shadow(color: Color.black.opacity(0.55), radius: 22, x: 0, y: 10)
+        .padding(.horizontal, 16)
         .padding(.bottom, 6)
     }
 }
