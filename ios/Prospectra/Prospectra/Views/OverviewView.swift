@@ -1334,7 +1334,7 @@ private struct MissionRadarHubSheet: View {
                 .frame(maxWidth: .infinity)
                 .designerCard(radius: 20, padding: 22)
         } else {
-            ForEach(items) { item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         BrandAvatarView(name: item.businessName, size: 38)
@@ -1404,7 +1404,7 @@ private struct MissionRadarHubSheet: View {
                 .frame(maxWidth: .infinity)
                 .designerCard(radius: 20, padding: 22)
         } else {
-            ForEach(items) { item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         BrandAvatarView(name: item.businessName, size: 38)
