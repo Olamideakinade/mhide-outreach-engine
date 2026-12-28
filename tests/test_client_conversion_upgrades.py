@@ -79,7 +79,7 @@ def test_generic_subject_linter_blocks_spammy_defaults() -> None:
         "Hi Dr. Patel,\n\n"
         "Apex Dental on Jumeirah Beach Road currently links straight to Instagram with no standalone site. "
         "I build clean, focused clinic websites so patients can browse treatments and enquire fast.\n\n"
-        "Okay if I send a quick 45-second walkthrough showing a 1-page homepage direction?\n\n"
+        "Would a brief written homepage outline tailored to Apex Dental be useful?\n\n"
         "Best,\nMhide\nWeb Developer\n\n"
         "If this isn't relevant, just reply 'no' and I won't reach out again."
     )
@@ -184,7 +184,7 @@ def test_auto_approve_high_intent_and_non_buyer_guards(tmp_path: Path) -> None:
         "Hi there,\n\n"
         "Noticed your Dubai clinic listing doesn't have a standalone site attached right now. "
         "I build clean, focused clinic websites so patients can check treatments and enquire easily.\n\n"
-        "Okay if I send a quick 45-second walkthrough showing a 1-page homepage direction?\n\n"
+        "Would a brief written homepage outline tailored to your clinic be useful?\n\n"
         "Best,\nMhide\nWeb Developer\n\n"
         "If this isn't relevant, just reply 'no' and I won't reach out again."
     )

@@ -111,7 +111,7 @@ def build_reply_suggestion(lead: Lead | None, inbound_msg: Message) -> dict[str,
             f"1. A fast, mobile-first homepage layout built to convert visitors into direct inquiries.\n"
             f"2. Clear trust signals, HTTPS security, and one prominent call-to-action above the fold.\n"
             f"{work_block}\n"
-            f"Would you prefer a quick 60-second video audit by email, or a brief 10-minute call this week?\n\n"
+            f"I can send a brief written outline of those priorities, or we can arrange a 10-minute call — whichever is more useful.\n\n"
             f"Best,\n{cfg.sender_name}\n{cfg.sender_title}"
         )
         return {"label": "Positive Reply — Offer Quick Audit / Call", "subject": subject, "body": body}

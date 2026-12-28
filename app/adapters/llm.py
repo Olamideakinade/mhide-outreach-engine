@@ -14,6 +14,11 @@ from app.adapters.base import CopyContext, CopywriterAdapter, DraftEmail
 from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+_PREMADE_OFFER_RE = re.compile(
+    r"\b(?:i|we)\s+(?:already\s+)?(?:have|prepared|put together|created|made)\s+"
+    r"(?:a|an|the)\s+(?:brief\s+)?(?:written\s+)?(?:outline|audit|mock[- ]?up|concept)\b",
+    re.IGNORECASE,
+)
 
 OPT_OUT_LINE = "If this isn't relevant, just reply 'no' and I won't reach out again."
 
@@ -155,12 +160,12 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
 
         if is_social:
             if style == 0:
-                # Structure: Transparent role -> concrete gap -> low-friction walkthrough offer
+                # Structure: Transparent role -> concrete gap -> low-friction written offer
                 subject_1 = f"{brand} — standalone website"
                 body_1 = (
                     f"{greeting}\n\n"
                     f"I build websites for local businesses. Your listing for {brand} in {city} currently links out to social media rather than a site of your own.\n\n"
-                    f"I can record a quick 45-second walkthrough showing a simple 1-page layout for {brand} where clients can {customer_action}. Okay if I send it over?\n\n"
+                    f"A simple site could give clients one place to {customer_action}. Would a brief written homepage outline for {brand} be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 1:
@@ -168,8 +173,8 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 subject_1 = f"Website for {brand}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"{brand}'s online link goes straight to social right now. I'm a web developer and build clean, dedicated sites for businesses like yours — gives new people in {city} one clear place to {customer_action}.\n\n"
-                    f"Happy to send a quick 1-page homepage direction if you'd like a look.\n\n"
+                    f"{brand}'s online link goes straight to social right now. I'm a web developer and build clean, dedicated sites for businesses like yours. A site gives potential clients in {city} one clear place to {customer_action}.\n\n"
+                    f"Would a short written homepage outline for {brand} be helpful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 2:
@@ -178,7 +183,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Someone looking up a {noun} in {city} and clicking {brand} ends up on a social profile, which makes it harder to quickly {customer_action}.\n\n"
-                    f"I put together clean sites that fix that exact gap. Want me to send a quick 45-second walkthrough of how a dedicated page for {brand} could look?\n\n"
+                    f"I build dedicated websites for businesses like yours. Would a brief written homepage outline for {brand} help you see what that could look like?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
@@ -187,7 +192,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Have you thought about moving {brand} beyond social media with a dedicated website? I'm a freelance web developer and work on clean, focused sites that make it easier for local clients to {customer_action}.\n\n"
-                    f"If you'd like, I can share a short 1-page direction tailored to {brand}.\n\n"
+                    f"Would a brief written homepage outline tailored to {brand} be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
@@ -202,8 +207,8 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 subject_1 = f"Building a site for {brand}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"I'm a freelance web developer working with independent businesses. Your {city} map listing for {brand} doesn't have a website attached, so new clients have to rely on phone calls or word of mouth to learn what you do.\n\n"
-                    f"Okay if I send a quick 45-second walkthrough showing a simple homepage direction where people can {customer_action}?\n\n"
+                    f"I'm a freelance web developer working with independent businesses. Your {city} listing for {brand} doesn't include a website, so a dedicated page could give potential clients one place to {customer_action}.\n\n"
+                    f"Would a brief written homepage outline tailored to {brand} be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 1:
@@ -211,7 +216,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Reaching out because {brand} in {city} doesn't have a website listed online. I build clean, easy-to-manage websites that help a {noun} let new visitors {customer_action}.\n\n"
-                    f"Reply if you'd like me to share a quick 1-page homepage direction for {brand}.\n\n"
+                    f"Would a brief written homepage outline for {brand} be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             elif style == 2:
@@ -219,15 +224,15 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"When people in {city} search for a {noun}, having your own page gives them an instant way to {customer_action}. I build those sites directly for small teams without agency overhead.\n\n"
-                    f"Want me to send a quick 45-second walkthrough of a rough homepage idea for {brand}?\n\n"
+                    f"Would a short written homepage outline for {brand} be helpful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
                 subject_1 = f"{brand} — web presence in {city}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Is putting a website live for {brand} something you've planned? I develop clean sites for local businesses — giving clients in {city} a straightforward place to {customer_action}.\n\n"
-                    f"Happy to send a short 1-page outline whenever you'd like to see it.\n\n"
+                    f"I develop clean websites for independent businesses, giving clients in {city} a straightforward place to {customer_action}.\n\n"
+                    f"Would a short written homepage outline for {brand} be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
@@ -248,7 +253,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
         body_1 = (
             f"{greeting}\n\n"
             f"{detail} I build and maintain business websites, so I wanted to flag it in case it wasn't intentional.\n\n"
-            f"If you're planning a replacement or need help getting it back up cleanly, reply here and I'm glad to take a look.\n\n"
+            f"Would a quick written outline of the steps to get it back online be useful?\n\n"
             f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
         )
         body_2 = (
@@ -265,7 +270,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Your website loads over HTTP right now, so Chrome displays a 'Not Secure' warning to visitors. I'm a web developer and help businesses fix security issues and modernize older sites.\n\n"
-                    f"Usually HTTPS is a straightforward host fix, and if you're also planning a wider refresh I can show you how a cleaner layout for {brand} could work.\n\n"
+                    f"If resolving the HTTPS issue is on your list, would a short written outline of the steps be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
@@ -273,7 +278,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Flagging a quick issue on {brand}'s website: browsers mark it as not secure because it lacks HTTPS. Owners rarely see that on cached devices.\n\n"
-                    f"I handle site fixes and redesigns directly — reply if you'd like details on getting it resolved.\n\n"
+                    f"I handle website fixes directly. Would a brief outline of the HTTPS fix be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
         elif ctx.mobile_pagespeed_score is not None and ctx.mobile_pagespeed_score < 65:
@@ -281,7 +286,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
             body_1 = (
                 f"{greeting}\n\n"
                 f"I ran a speed check on {brand}'s site and mobile performance came back at {ctx.mobile_pagespeed_score}/100. I'm a web developer and focus on fast, clear sites that load cleanly on phones.\n\n"
-                f"If improving mobile performance is something you want to tackle, I can send over the main bottlenecks I saw.\n\n"
+                f"Would a short written list of the main mobile bottlenecks be useful?\n\n"
                 f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
             )
         elif "viewport" in joined:
@@ -289,7 +294,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
             body_1 = (
                 f"{greeting}\n\n"
                 f"{brand}'s site doesn't appear to adapt properly for phone screens, which makes it harder for mobile visitors to {customer_action}.\n\n"
-                f"I redesign sites so they read cleanly on desktop and mobile alike. Reply if you'd like a brief overview of what I'd update.\n\n"
+                f"I redesign sites so they read cleanly on desktop and mobile alike. Would a brief outline of the mobile updates be useful?\n\n"
                 f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
             )
         else:
@@ -298,7 +303,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"I'm a web developer who works on service-business sites. On {brand}'s homepage, the main path for someone to {customer_action} isn't very prominent right now.\n\n"
-                    f"Tightening that layout so visitors know where to go immediately makes a real difference. Happy to share a quick layout sketch for that top section if useful.\n\n"
+                    f"Tightening that layout would make the main action easier to find. Would a short written outline of that section be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:
@@ -306,7 +311,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"Opening {brand}'s site, it takes a bit of hunting to figure out how to {customer_action}. I rebuild business homepages to make those core actions immediate and clear.\n\n"
-                    f"Reply if you'd like to see a quick suggestion for reorganizing the page.\n\n"
+                    f"Would a brief written outline for reorganizing the page be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
 
@@ -324,7 +329,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
         body_1 = (
             f"{greeting}\n\n"
             f"I'm a freelance web developer. {brand}'s website looks like it hasn't been refreshed in a while{yr}.\n\n"
-            f"If a modern update is on your list so the site reflects where the business is today, I can send over a homepage concept tailored to {brand}.\n\n"
+            f"Would a brief written homepage outline tailored to {brand} be useful if you decide to refresh the site?\n\n"
             f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
         )
         body_2 = (
@@ -339,7 +344,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
         body_1 = (
             f"{greeting}\n\n"
             f"I'm an independent web developer working with businesses in {city}. Since {brand}'s site is already up and running, I won't invent problems with it.\n\n"
-            f"If you're planning any upcoming updates, landing pages, or new booking features and need a reliable developer, reply here and we can talk scope.\n\n"
+            f"Are you planning any site updates, landing pages, or booking features where a developer could help?\n\n"
             f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
         )
         body_2 = (
@@ -436,6 +441,11 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
         lint = lint_draft(d.step, d.subject, d.body)
         if not lint.passed:
             problems.extend(f"Step {d.step}: {iss}" for iss in lint.issues)
+        if d.step == 1:
+            if ctx.business_name.casefold() not in d.body.casefold():
+                problems.append("Step 1 must mention this business by name in the body.")
+            if _PREMADE_OFFER_RE.search(d.body):
+                problems.append("Do not claim an audit, outline, mock-up, or concept is already prepared.")
         low_body = f"{d.subject} {d.body}".lower()
         for bad_noun in forbidden_cross_nouns:
             if re.search(rf"\b{re.escape(bad_noun)}\b", low_body):
@@ -479,6 +489,10 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
     return (
         "You are Mhide, an observant, senior independent web developer writing a personal 1-to-1 "
         "email sequence to a real business owner after studying their actual business and online setup.\n\n"
+        "Write in polished, natural English with short, clear sentences, unless the business primarily operates in another language; "
+        "then use natural, idiomatic phrasing in that language. "
+        "Avoid awkward literal translations, generic filler, and clumsy descriptions of the business or its location. "
+        "Be specific and commercially clear without promising results.\n\n"
         f"VERIFIED DOSSIER ON THIS BUSINESS (ground EVERY single word in these facts — invent NOTHING):\n"
         f"{json.dumps(facts, indent=2)}\n\n"
         "PHASE 1 — DEEP BUSINESS INTELLIGENCE & QUALIFICATION:\n"
@@ -497,8 +511,9 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "- Focus on ONE genuine verified gap (discontinued `.business.site` 404 link, expired/down site, social-only with no standalone site, "
         "no website listed, HTTP 'Not Secure' warning, or specific mobile/booking friction).\n"
         "- EMAIL 1 ZERO-COMMITMENT CTA: Do NOT pitch pricing, flat quotes, retainers, or timelines in Email 1! "
-        "Instead offer ONE tiny, zero-commitment next step — e.g. sending a quick 45-second walkthrough showing 2 specific fixes "
-        "or a simple 1-page homepage direction (still 0 links in Email 1).\n"
+        "Offer one useful written next step, such as preparing a brief homepage outline or a short list of the two most relevant improvements if they reply yes. "
+        "Ask one clear, natural question that invites a reply. Never imply that an outline, audit, mock-up, or concept is already prepared. "
+        "Never offer, mention, or propose making/sending a video, walkthrough, recording, or video audit (still 0 links in Email 1).\n"
         "- In Step 2 (Day 4), weave in ONE practical specialty-specific feature idea PLUS a brief plain-text nod to `relevant_past_project_proof_plain_text` (mention the project name in plain words WITHOUT any `.com` or URL!) so they see real proof.\n"
         "- STRICT BANS (automatic rejection if violated):\n"
         "  * NEVER use generic subjects like 'your website', 'your website error', 'your website access', 'quick question', or 'Digital presence for ...'. Always name their business or street in the subject!\n"
@@ -510,7 +525,8 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "  * WEBSITE CONDITION STRATEGY: If no website -> explain practical value of a simple site without implying failure. If weak/outdated site -> mention 1–2 real verified issues without assuming a full redesign. If site is strong -> SKIP.\n"
         "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.za`, `.ng`) in ANY of the 3 emails. Use natural local phrasing if the business operates primarily in a non-English language (French, Spanish, German, Arabic, etc.) rather than literal word-for-word translation.\n\n"
         "PHASE 3 — 3-STEP SEQUENCE SPECS:\n"
-        "- Step 1 (Day 0): 45–80 words. Specific 2–5 word subject naming their business or street (NO 'Re:', NO hype, NO generic 'your website'). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
+        "- Step 1 (Day 0): 45–65 words. Mention the exact business name in the body, then one verified detail, one practical benefit, and one clear reply question. "
+        "Specific 2–5 word subject naming their business or street (NO 'Re:', NO hype, NO generic 'your website'). Sign off:\nBest,\nMhide\nWeb Developer\n\n"
         f"And end Step 1 with: \"{OPT_OUT_LINE}\"\n"
         "- Step 2 (Day 4): 28–55 words. Subject starts with 'Re: '. 1 concrete feature idea + plain-text mention of the matching past project + easy reply question.\n"
         "- Step 3 (Day 9): 18–32 words. Subject starts with 'Re: '. Respectful, zero-pressure close-out.\n\n"
@@ -583,6 +599,7 @@ class GeminiCopywriter(CopywriterAdapter):
     FALLBACK_MODELS: tuple[str, ...] = (
         "gemini-3-flash-preview",
         "gemini-3.1-flash-lite",
+        "gemini-2.5-flash",
         "gemini-flash-latest",
     )
 
@@ -600,11 +617,16 @@ class GeminiCopywriter(CopywriterAdapter):
         self._transport = transport
         self._fallback = TemplateCopywriter()
         self.last_brief: dict[str, str] | None = None
+        self.last_model_used: str | None = None
+        self.last_fallback_reason: str | None = None
 
     async def generate_sequence(self, ctx: CopyContext) -> list[DraftEmail]:
         self.last_brief = None
+        self.last_model_used = None
+        self.last_fallback_reason = None
         if not self.api_key.strip():
             self.last_brief = build_factual_brief(ctx)
+            self.last_fallback_reason = "Gemini API key is missing."
             return await self._fallback.generate_sequence(ctx)
 
         models_to_try: list[str] = [self.model]
@@ -631,7 +653,7 @@ class GeminiCopywriter(CopywriterAdapter):
                 )
                 try:
                     resp = await client.post(
-                        url, params={"key": self.api_key}, json=payload
+                        url, headers={"x-goog-api-key": self.api_key}, json=payload
                     )
                     resp.raise_for_status()
                     data = resp.json()
@@ -650,7 +672,7 @@ class GeminiCopywriter(CopywriterAdapter):
                         )
                         rep_resp = await client.post(
                             url,
-                            params={"key": self.api_key},
+                            headers={"x-goog-api-key": self.api_key},
                             json={
                                 "contents": [{"parts": [{"text": repair_prompt}]}],
                                 "generationConfig": {
@@ -668,13 +690,23 @@ class GeminiCopywriter(CopywriterAdapter):
                                 brief = brief_rep
 
                     self.last_brief = brief or build_factual_brief(ctx)
+                    self.last_model_used = model_name
                     return drafts
                 except Exception as exc:
                     last_exc = exc
-                    logger.info("Gemini model '%s' failed (%s); trying next.", model_name, exc)
+                    error = str(exc).replace(self.api_key, "[redacted]")[:240]
+                    logger.info("Gemini model '%s' failed (%s); trying next.", model_name, error)
                     continue
 
-        logger.warning("Gemini copywriter failed (%s); falling back to template.", last_exc)
+        self.last_fallback_reason = (
+            str(last_exc).replace(self.api_key, "[redacted]")[:240]
+            if last_exc
+            else "All configured Gemini models failed."
+        )
+        logger.warning(
+            "Gemini copywriter failed (%s); falling back to template.",
+            self.last_fallback_reason,
+        )
         self.last_brief = build_factual_brief(ctx)
         return await self._fallback.generate_sequence(ctx)
 
@@ -762,7 +794,11 @@ async def test_gemini_api_key(
     }
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds, transport=transport) as client:
-            resp = await client.post(url, params={"key": clean_key}, json=payload)
+            resp = await client.post(
+                url,
+                headers={"x-goog-api-key": clean_key},
+                json=payload,
+            )
             if resp.status_code != 200:
                 detail = resp.text[:240]
                 return {

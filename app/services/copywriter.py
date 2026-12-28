@@ -31,6 +31,8 @@ _PLACEHOLDER_RE = re.compile(
 )
 
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_UNWANTED_MEDIA_RE = re.compile(r"\b(?:videos?|walk[\s-]?throughs?|recording)\b", re.IGNORECASE)
+DEFAULT_OFFER_SUMMARY = "a brief written outline of two practical website improvements"
 
 _GENERIC_SUBJECT_RE = re.compile(
     r"^(?:your website(?: error| access| is down| link)?|website(?: idea| redesign| update)?|"
@@ -111,7 +113,7 @@ class DraftGenerationSummary:
 
 
 def lint_draft(step: int, subject: str, body: str) -> LintResult:
-    """Block placeholders, spam phrasing, link overload, and out-of-range length."""
+    """Block placeholders, spam phrasing, video offers, link overload, and bad length."""
     issues: list[str] = []
     subj = (subject or "").strip()
     text = (body or "").strip()
@@ -136,6 +138,9 @@ def lint_draft(step: int, subject: str, body: str) -> LintResult:
     spam_hits = _SPAM_PHRASES_RE.findall(combined)
     if spam_hits:
         issues.append(f"Spam-trigger phrase detected: '{spam_hits[0]}'")
+
+    if _UNWANTED_MEDIA_RE.search(combined):
+        issues.append("Offer a brief written outline instead of a video or walkthrough")
 
     if "!!" in combined or combined.count("!") > 2:
         issues.append("Too many exclamation marks (keep plain and conversational)")
@@ -171,6 +176,8 @@ def lint_draft(step: int, subject: str, body: str) -> LintResult:
         low_text = text.lower()
         if not any(kw in low_text for kw in ("reply 'no'", 'reply "no"', "won't reach out", "unsubscribe", "opt out")):
             issues.append("Step 1 should include a polite opt-out line")
+        if "?" not in text:
+            issues.append("Step 1 should include one clear question inviting a reply")
 
     return LintResult(
         passed=len(issues) == 0,
@@ -264,6 +271,14 @@ def _clean_page_excerpt(raw: str | None, max_chars: int = 1600) -> str | None:
     return cleaned[:max_chars] if cleaned else None
 
 
+def normalize_offer_summary(offer_summary: str | None) -> str:
+    """Ignore saved offers that ask the copywriter to propose a video or walkthrough."""
+    candidate = (offer_summary or "").strip()
+    if not candidate or _UNWANTED_MEDIA_RE.search(candidate):
+        return DEFAULT_OFFER_SUMMARY
+    return candidate
+
+
 def build_copy_context(
     lead: Lead,
     *,
@@ -297,10 +312,7 @@ def build_copy_context(
             text_blobs=[lead.brand_summary, excerpt],
         )
 
-    effective_offer = (
-        (offer_summary or "").strip()
-        or "a quick 45-second walkthrough video showing 2 specific fixes (or a simple 1-page homepage direction)"
-    )
+    effective_offer = normalize_offer_summary(offer_summary)
 
     return CopyContext(
         business_name=lead.business_name,
@@ -380,7 +392,15 @@ async def generate_drafts_for_lead(
     writer = copywriter or get_copywriter()
     ctx = build_copy_context(lead, primary_email=primary.email, offer_summary=offer_note)
     drafts = await writer.generate_sequence(ctx)
-    used_fallback = False
+    fallback_reason = getattr(writer, "last_fallback_reason", None)
+    used_fallback = bool(fallback_reason)
+    if fallback_reason:
+        logger.warning(
+            "Copywriter '%s' used template fallback for lead %s: %s",
+            writer.name,
+            lead.id,
+            fallback_reason,
+        )
     brief = getattr(writer, "last_brief", None) or build_factual_brief(ctx)
 
     # Validate every draft through our strict linter; if an LLM draft fails lint,

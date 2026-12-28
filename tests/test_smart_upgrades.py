@@ -166,7 +166,7 @@ def test_draft_counts_and_auto_approve_send_now(tmp_path: Path, monkeypatch) -> 
                     "I'm a freelance web developer working with independent clinics. "
                     "Your Cape Town map listing doesn't have a website attached, so new patients "
                     "don't have one place to check treatments and book.\n\n"
-                    "If you'd like, I can put together a simple homepage layout for you to look at.\n\n"
+                    "Would you be open to looking at a simple homepage layout for the practice?\n\n"
                     "Best,\nMhide\nWeb Developer\n\n"
                     "If this isn't relevant, just reply 'no' and I won't reach out again."
                 ),
@@ -766,7 +766,7 @@ def test_stale_claim_recovery_and_auto_approve_clean_drafts(tmp_path: Path) -> N
         "Hi Harbor Dental team,\n\n"
         "I'm an independent web developer and tried opening your clinic site, but it returned an error page on my end. "
         "I wanted to flag it in case you weren't aware.\n\n"
-        "If you'd like help getting a simple replacement up, let me know.\n\n"
+        "Would you be open to discussing a simple replacement?\n\n"
         "Best,\nMhide\nWeb Developer\n\n"
         "If this isn't relevant, just reply 'no' and I won't reach out again."
     )

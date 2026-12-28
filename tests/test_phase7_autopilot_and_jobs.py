@@ -157,7 +157,7 @@ def test_assistant_dm_reply_and_warmup_helpers() -> None:
     )
     sug = build_reply_suggestion(lead, pos_msg)
     assert sug["subject"].startswith("Re:")
-    assert "60-second" in sug["body"]
+    assert "written outline" in sug["body"]
 
     w1 = get_warmup_recommendation(20, is_gmail=True)
     assert w1["recommended_cap"] == 15

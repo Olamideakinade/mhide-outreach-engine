@@ -23,10 +23,13 @@ from app.config import Settings, get_settings
 from app.db import create_db_engine, init_db
 from app.models import Campaign, Contact, Lead, Message, Sequence, WebsiteAudit
 from app.services.copywriter import (
+    DEFAULT_OFFER_SUMMARY,
     approve_sequence,
     discard_sequence,
     generate_drafts_for_campaign,
+    generate_drafts_for_lead,
     lint_draft,
+    normalize_offer_summary,
     update_draft_message,
 )
 from app.services.email_finder import MXOnlyVerifier
@@ -79,9 +82,18 @@ def test_template_copywriter_is_grounded_and_passes_lint() -> None:
             check = lint_draft(d.step, d.subject, d.body)
             assert check.passed is True, f"Step {d.step} failed lint: {check.issues}"
             assert check.link_count == 0
+            if d.step == 1:
+                assert "?" in d.body
+            assert not any(
+                term in d.body.lower()
+                for term in ("video", "walkthrough", "walk-through", "recording")
+            )
 
 
 def test_linter_blocks_placeholders_spam_links_and_length() -> None:
+    assert normalize_offer_summary("a 45-second video walkthrough") == DEFAULT_OFFER_SUMMARY
+    assert normalize_offer_summary("a short written homepage outline") == "a short written homepage outline"
+
     # Placeholder caught
     bad_ph = lint_draft(
         1,
@@ -104,6 +116,26 @@ def test_linter_blocks_placeholders_spam_links_and_length() -> None:
     assert bad_spam.passed is False
     assert any("spam" in i.lower() for i in bad_spam.issues)
     assert any("exclamation" in i.lower() for i in bad_spam.issues)
+
+    bad_media = lint_draft(
+        1,
+        "Apex Dental homepage",
+        "Hi Dr. Patel, I build websites for dental practices and noticed your listing has no standalone site. "
+        "I can record a short video walkthrough with two homepage ideas if that would help. "
+        "If this isn't relevant, just reply 'no' and I won't reach out again.",
+    )
+    assert bad_media.passed is False
+    assert any("written outline" in i.lower() for i in bad_media.issues)
+
+    no_reply_question = lint_draft(
+        1,
+        "Apex Dental mobile site",
+        "Hi Dr. Patel, Apex Dental's site currently loads over HTTP, and I help dental practices "
+        "make their websites clearer and easier to use on phones. I could send a short written "
+        "outline of the changes I'd prioritize. If this isn't relevant, just reply 'no' and I won't reach out again.",
+    )
+    assert no_reply_question.passed is False
+    assert any("question" in i.lower() for i in no_reply_question.issues)
 
     # Link in step 1 blocked for Gmail deliverability
     bad_link = lint_draft(
@@ -153,7 +185,7 @@ def test_gemini_and_openai_copywriters_parse_and_fallback() -> None:
             "body": (
                 "Hi Oakwood Dental team,\n\nJust following up on my note above. Most Austin "
                 "patients check dental sites on their phone first, so HTTPS and fast mobile load "
-                "times build instant trust.\n\nHappy to share a quick walkthrough.\n\nBest,\nMhide"
+                "times build instant trust.\n\nHappy to send a short written outline of the updates I'd prioritize.\n\nBest,\nMhide"
             ),
         },
         {
@@ -166,7 +198,12 @@ def test_gemini_and_openai_copywriters_parse_and_fallback() -> None:
         },
     ])
 
-    def gemini_ok(_req: httpx.Request) -> httpx.Response:
+    def gemini_ok(req: httpx.Request) -> httpx.Response:
+        assert req.headers["x-goog-api-key"] == "fake-key"
+        assert "key" not in req.url.params
+        prompt = json.loads(req.content)["contents"][0]["parts"][0]["text"]
+        assert "45–65 words" in prompt
+        assert "Never imply that an outline" in prompt
         return httpx.Response(
             200,
             json={"candidates": [{"content": {"parts": [{"text": good_json}]}}]},
@@ -176,6 +213,41 @@ def test_gemini_and_openai_copywriters_parse_and_fallback() -> None:
     gem_drafts = asyncio.run(gem.generate_sequence(_sample_ctx()))
     assert len(gem_drafts) == 3
     assert gem_drafts[0].subject == "Oakwood Dental mobile note"
+    assert gem.last_model_used == gem.model
+    assert gem.last_fallback_reason is None
+
+    def gemini_stable_model(req: httpx.Request) -> httpx.Response:
+        assert req.headers["x-goog-api-key"] == "fake-key"
+        if "gemini-2.5-flash:generateContent" in req.url.path:
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": good_json}]}}]},
+            )
+        return httpx.Response(503, text="temporarily unavailable")
+
+    stable_fallback = GeminiCopywriter(
+        api_key="fake-key",
+        model="unavailable-model",
+        transport=httpx.MockTransport(gemini_stable_model),
+    )
+    asyncio.run(stable_fallback.generate_sequence(_sample_ctx()))
+    assert stable_fallback.last_model_used == "gemini-2.5-flash"
+    assert stable_fallback.last_fallback_reason is None
+
+    def gemini_unavailable(req: httpx.Request) -> httpx.Response:
+        assert req.headers["x-goog-api-key"] == "fake-key"
+        assert "key" not in req.url.params
+        return httpx.Response(503, text="temporarily unavailable")
+
+    failed_gem = GeminiCopywriter(
+        api_key="fake-key",
+        transport=httpx.MockTransport(gemini_unavailable),
+    )
+    fallback_drafts = asyncio.run(failed_gem.generate_sequence(_sample_ctx()))
+    assert len(fallback_drafts) == 3
+    assert failed_gem.last_model_used is None
+    assert failed_gem.last_fallback_reason
+    assert "fake-key" not in failed_gem.last_fallback_reason
 
     def openai_fail(_req: httpx.Request) -> httpx.Response:
         return httpx.Response(500, text="server error")
@@ -275,6 +347,20 @@ def test_campaign_draft_generation_fallback_idempotency_and_approval(tmp_path: P
         assert summary.skipped_no_primary_email == 1
         assert summary.fallback_used == 1
         assert summary.lint_warnings == 0
+
+        def gemini_unavailable(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text="temporarily unavailable")
+
+        failed_gem = GeminiCopywriter(
+            api_key="fake-key",
+            transport=httpx.MockTransport(gemini_unavailable),
+        )
+        _seq, outcome, warnings, used_fallback = asyncio.run(
+            generate_drafts_for_lead(db, lead, copywriter=failed_gem, regenerate=True)
+        )
+        assert outcome == "regenerated"
+        assert warnings == 0
+        assert used_fallback is True
 
         # Idempotent re-run skips existing sequence
         summary2 = asyncio.run(generate_drafts_for_campaign(db, camp.id))

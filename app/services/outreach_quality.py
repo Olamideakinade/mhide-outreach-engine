@@ -480,7 +480,7 @@ def generate_channel_message(
             )
             ctas = (
                 "Okay if I share a quick 1-page idea?",
-                "Want me to send a 45-second overview?",
+                "Want me to send a short written outline?",
                 "Is updating that on your list this month?",
             )
             body = f"{openers[v]} {ctas[v]}"

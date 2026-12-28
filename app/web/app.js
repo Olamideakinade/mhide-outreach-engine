@@ -1769,7 +1769,7 @@ async function loadSettings() {
     if (llmOut) {
       llmOut.textContent =
         st.llm_provider === "gemini" && st.gemini_configured
-          ? `✅ Gemini Active (${st.llm_model || "gemini-2.5-flash"}). Every new draft is custom-written by Gemini.`
+          ? `✅ Gemini selected (${st.llm_model || "gemini-3-flash-preview"}). Drafts use Gemini when available; failed or unsafe output falls back to a grounded template.`
           : `Current engine: ${(st.llm_provider || "template").toUpperCase()}. Paste your Google AI Studio API key above to activate Gemini.`;
     }
     const placesOut = document.getElementById("places-status-out");

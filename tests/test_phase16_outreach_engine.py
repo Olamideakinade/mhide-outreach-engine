@@ -78,7 +78,7 @@ def test_copied_website_text_and_duplicate_outreach_are_flagged() -> None:
     copied_email = (
         "Hi Apex team,\n\n"
         "I saw your promise of delivering bespoke luxury restorative dentistry across downtown Dubai "
-        "with world leading digital smile design specialists. Would you like a quick walkthrough?\n\n"
+        "with world-leading digital smile design specialists. Would you like a brief written outline of a homepage idea?\n\n"
         "Best,\nMhide\nWeb Developer"
     )
     orig = check_message_originality(
@@ -154,7 +154,7 @@ def test_quality_scorer_blocks_unverified_identity_and_well_built_redesign_pitch
             "Hi Marina Glow team,\n\n"
             "Your Dubai listing links straight to Instagram right now, so new clients have to scroll posts to check treatments. "
             "I build clean, focused websites that put services and enquiries in one place.\n\n"
-            "Okay if I share a quick 45-second walkthrough showing a 1-page direction?\n\n"
+            "Would a short written homepage outline be useful?\n\n"
             "Best,\nMhide\nWeb Developer"
         ),
         business_name="Marina Glow",
