@@ -261,6 +261,8 @@ function openLeadsPreset(preset) {
   document.getElementById("filter-lead-bucket").value = "";
   document.getElementById("filter-lead-status").value = "";
   document.getElementById("filter-lead-email").value = "";
+  state.leadTelemetryFilter = "";
+  state.leadTelemetryLabel = "";
   state.leadWhatsappOnly = preset === "whatsapp";
   state.leadOpenedOnly = preset === "opened";
   if (preset === "hot") document.getElementById("filter-lead-bucket").value = "hot";
@@ -271,6 +273,27 @@ function openLeadsPreset(preset) {
   if (preset === "sent") document.getElementById("filter-lead-status").value = "sent";
   if (preset === "replied") document.getElementById("filter-lead-status").value = "replied";
   if (preset === "won") document.getElementById("filter-lead-status").value = "won";
+  loadLeads();
+}
+
+function openTelemetryFilter(filterKey, label) {
+  state.leadTelemetryFilter = filterKey;
+  state.leadTelemetryLabel = label || filterKey;
+  state.leadWhatsappOnly = false;
+  state.leadOpenedOnly = false;
+  switchView("leads");
+  document.querySelectorAll("#lead-quick-pills button").forEach((b) => b.classList.remove("active"));
+  document.getElementById("filter-lead-bucket").value = "";
+  document.getElementById("filter-lead-status").value = "";
+  document.getElementById("filter-lead-email").value = "";
+  document.getElementById("filter-lead-campaign").value = "";
+  document.getElementById("filter-lead-q").value = "";
+  loadLeads();
+}
+
+function clearTelemetryFilter() {
+  state.leadTelemetryFilter = "";
+  state.leadTelemetryLabel = "";
   loadLeads();
 }
 
@@ -671,23 +694,23 @@ async function loadOverview() {
     const accGrid = document.getElementById("accuracy-telemetry-grid");
     if (accGrid) {
       const accItems = [
-        ["Verified Businesses", acc.verified_businesses ?? 0, "ok"],
-        ["Working Sites", acc.sites_working ?? 0, "ok"],
-        ["Temp Unavailable / Timeout", acc.sites_temp_unavailable ?? 0, "warn"],
-        ["Confirmed Offline", acc.sites_confirmed_offline ?? 0, "danger"],
-        ["No Website Found", acc.sites_no_website ?? 0, "info"],
-        ["Verified Public Emails", acc.verified_public_emails ?? 0, "ok"],
-        ["MX / Unverified Emails", acc.unverified_emails ?? 0, "warn"],
-        ["HOT Leads", acc.qual_hot ?? 0, "hot"],
-        ["WARM Leads", acc.qual_warm ?? 0, "warm"],
-        ["COLD Leads", acc.qual_cold ?? 0, "info"],
-        ["REJECTED", acc.qual_rejected ?? 0, "danger"],
-        ["NEEDS REVIEW", acc.qual_needs_review ?? 0, "warn"],
+        ["Verified Businesses", acc.verified_businesses ?? 0, "ok", "verified_businesses"],
+        ["Working Sites", acc.sites_working ?? 0, "ok", "sites_working"],
+        ["Temp Unavailable / Timeout", acc.sites_temp_unavailable ?? 0, "warn", "sites_temp_unavailable"],
+        ["Confirmed Offline", acc.sites_confirmed_offline ?? 0, "danger", "sites_confirmed_offline"],
+        ["No Website Found", acc.sites_no_website ?? 0, "info", "sites_no_website"],
+        ["Verified Public Emails", acc.verified_public_emails ?? 0, "ok", "verified_public_emails"],
+        ["MX / Unverified Emails", acc.unverified_emails ?? 0, "warn", "unverified_emails"],
+        ["HOT Leads", acc.qual_hot ?? 0, "hot", "qual_hot"],
+        ["WARM Leads", acc.qual_warm ?? 0, "warm", "qual_warm"],
+        ["COLD Leads", acc.qual_cold ?? 0, "info", "qual_cold"],
+        ["REJECTED", acc.qual_rejected ?? 0, "danger", "qual_rejected"],
+        ["NEEDS REVIEW", acc.qual_needs_review ?? 0, "warn", "qual_needs_review"],
       ];
       accGrid.innerHTML = accItems
         .map(
-          ([lbl, val, tone]) =>
-            `<div style="padding:10px 12px;border-radius:10px;background:rgba(20,29,49,0.72);border:1px solid var(--border);">
+          ([lbl, val, tone, key]) =>
+            `<div class="stat-card clickable" role="button" tabindex="0" onclick="openTelemetryFilter('${key}', '${lbl.replace(/'/g, "\\'")}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openTelemetryFilter('${key}', '${lbl.replace(/'/g, "\\'")}');}" title="Click to view ${esc(lbl)} in Leads Explorer" style="padding:10px 12px;border-radius:10px;background:rgba(20,29,49,0.72);border:1px solid var(--border);cursor:pointer;">
               <div class="muted" style="font-size:11px;">${esc(lbl)}</div>
               <div style="margin-top:4px;font-size:20px;font-weight:750;"><span class="badge ${esc(tone)}" style="font-size:13px;">${esc(val)}</span></div>
             </div>`
@@ -1017,7 +1040,26 @@ async function loadLeads() {
   if (hasEmail) params.set("has_email", hasEmail);
   if (state.leadWhatsappOnly) params.set("whatsapp_only", "true");
   if (state.leadOpenedOnly) params.set("opened_only", "true");
-  if (!status && !state.leadOpenedOnly && bucket !== "skip") params.set("hide_contacted", "true");
+  if (state.leadTelemetryFilter) {
+    params.set("telemetry_filter", state.leadTelemetryFilter);
+    params.set("limit", "300");
+  }
+  if (!status && !state.leadOpenedOnly && !state.leadTelemetryFilter && bucket !== "skip") params.set("hide_contacted", "true");
+
+  const pillsBar = document.getElementById("lead-quick-pills");
+  if (pillsBar) {
+    const oldChip = document.getElementById("active-telemetry-chip");
+    if (oldChip) oldChip.remove();
+    if (state.leadTelemetryFilter) {
+      const chip = document.createElement("button");
+      chip.id = "active-telemetry-chip";
+      chip.type = "button";
+      chip.className = "btn btn-sm btn-primary";
+      chip.textContent = `Filter: ${state.leadTelemetryLabel || state.leadTelemetryFilter} ✕`;
+      chip.onclick = clearTelemetryFilter;
+      pillsBar.appendChild(chip);
+    }
+  }
 
   try {
     const leads = await api(`/leads?${params.toString()}`);

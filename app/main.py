@@ -1179,6 +1179,7 @@ def create_app() -> FastAPI:
         hide_contacted: bool = Query(default=False),
         status: str | None = Query(default=None),
         need_bucket: str | None = Query(default=None),
+        telemetry_filter: str | None = Query(default=None),
         q: str | None = Query(default=None),
         limit: int = Query(default=150, ge=1, le=500),
         db: Session = Depends(get_db),
@@ -1190,12 +1191,76 @@ def create_app() -> FastAPI:
             stmt = stmt.where(Lead.call_dm_only.is_(call_dm_only))
         if status:
             stmt = stmt.where(Lead.status == status)
-        elif hide_contacted and not opened_only:
+        elif hide_contacted and not opened_only and not telemetry_filter:
             stmt = stmt.where(
                 Lead.status.not_in(("sent", "replied", "won", "bounced", "suppressed"))
             )
         if need_bucket:
             stmt = stmt.where(Lead.need_bucket == need_bucket)
+        if telemetry_filter:
+            tf = telemetry_filter.strip().lower()
+            if tf == "verified_businesses":
+                stmt = stmt.where(Lead.identity_status.in_(("VERIFIED", "LIKELY_MATCH")))
+            elif tf == "sites_working":
+                stmt = stmt.where(
+                    Lead.id.in_(
+                        select(WebsiteAudit.lead_id).where(
+                            WebsiteAudit.website_status.in_(("WORKING", "WORKING_WITH_REDIRECT"))
+                        )
+                    )
+                )
+            elif tf == "sites_temp_unavailable":
+                stmt = stmt.where(
+                    Lead.id.in_(
+                        select(WebsiteAudit.lead_id).where(
+                            WebsiteAudit.website_status.in_(("TEMPORARILY_UNAVAILABLE", "CONNECTION_TIMEOUT"))
+                        )
+                    )
+                )
+            elif tf == "sites_confirmed_offline":
+                stmt = stmt.where(
+                    Lead.id.in_(
+                        select(WebsiteAudit.lead_id).where(
+                            WebsiteAudit.website_status == "CONFIRMED_OFFLINE"
+                        )
+                    )
+                )
+            elif tf == "sites_no_website":
+                stmt = stmt.where(
+                    Lead.id.in_(
+                        select(WebsiteAudit.lead_id).where(
+                            WebsiteAudit.website_status == "NO_WEBSITE_FOUND"
+                        )
+                    )
+                )
+            elif tf == "verified_public_emails":
+                stmt = stmt.where(
+                    Lead.id.in_(
+                        select(Contact.lead_id).where(
+                            Contact.is_primary.is_(True),
+                            Contact.email_status == "VERIFIED_PUBLIC_BUSINESS_EMAIL",
+                        )
+                    )
+                )
+            elif tf == "unverified_emails":
+                stmt = stmt.where(
+                    Lead.id.in_(
+                        select(Contact.lead_id).where(
+                            Contact.is_primary.is_(True),
+                            Contact.email_status.in_(("UNVERIFIED", "MX_AVAILABLE_UNCONFIRMED_MAILBOX")),
+                        )
+                    )
+                )
+            elif tf == "qual_hot":
+                stmt = stmt.where(Lead.qualification_label == "HOT")
+            elif tf == "qual_warm":
+                stmt = stmt.where(Lead.qualification_label == "WARM")
+            elif tf == "qual_cold":
+                stmt = stmt.where(Lead.qualification_label == "COLD")
+            elif tf == "qual_rejected":
+                stmt = stmt.where(Lead.qualification_label == "REJECTED")
+            elif tf == "qual_needs_review":
+                stmt = stmt.where(Lead.qualification_label == "NEEDS_REVIEW")
         if q and q.strip():
             needle = f"%{q.strip().lower()}%"
             matching_lead_ids = select(Contact.lead_id).where(
