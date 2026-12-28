@@ -103,6 +103,28 @@ struct SettingsView: View {
                                     showToast(val ? "Sound Effects ON" : "Sound Effects Muted")
                                 }
 
+                                Button {
+                                    Haptics.impact()
+                                    NotificationManager.shared.requestPermission()
+                                    NotificationManager.shared.sendTestNotification()
+                                    showToast("Test alert & chime fired!")
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "bell.badge.fill")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(ProspectraPalette.modernGreen)
+                                        Text("Test Notification & Sound")
+                                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(ProspectraPalette.textMuted)
+                                    }
+                                    .padding(.vertical, 8)
+                                }
+                                .buttonStyle(TactileButtonStyle())
+
                                 Divider().background(Color.white.opacity(0.06))
 
                                 switchRow(

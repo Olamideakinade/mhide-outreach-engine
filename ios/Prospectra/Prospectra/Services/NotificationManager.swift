@@ -83,6 +83,14 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().setBadgeCount(drafts)
     }
 
+    func sendTestNotification() {
+        schedule(
+            id: "test-\(UUID().uuidString)",
+            title: "Prospectra Alerts Active",
+            body: "Sound effects and push alerts are working cleanly on your iPhone."
+        )
+    }
+
     private func schedule(id: String, title: String, body: String) {
         SoundEngine.shared.notify()
         let content = UNMutableNotificationContent()

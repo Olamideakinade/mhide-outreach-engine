@@ -443,8 +443,10 @@ struct FloatingCapsuleDock: View {
                             if badge > 0 {
                                 Circle()
                                     .fill(ProspectraPalette.coral)
-                                    .frame(width: 6.5, height: 6.5)
+                                    .frame(width: 7, height: 7)
+                                    .shadow(color: ProspectraPalette.coral.opacity(0.65), radius: 3)
                                     .offset(x: 5, y: -3)
+                                    .transition(.scale.combined(with: .opacity))
                             }
                         }
 
