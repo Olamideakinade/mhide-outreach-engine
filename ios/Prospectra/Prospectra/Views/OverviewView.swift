@@ -137,7 +137,7 @@ struct OverviewView: View {
 
     private var topBrandHeader: some View {
         HStack(spacing: 12) {
-            BrandLogoView(size: 38)
+            BrandLogoView(size: 38, animated: true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("PROSPECTRA")
@@ -154,18 +154,26 @@ struct OverviewView: View {
 
             if let ov = overview {
                 HStack(spacing: 7) {
-                    LivePulseDot(
-                        color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald,
-                        size: 6.5
-                    )
+                    if api.isLiveSyncing {
+                        ProgressView()
+                            .scaleEffect(0.65)
+                            .tint(ProspectraPalette.emerald)
+                    } else {
+                        LivePulseDot(
+                            color: ov.status.globalPause ? ProspectraPalette.amber : ProspectraPalette.emerald,
+                            size: 6.5
+                        )
+                    }
                     Text(ov.status.globalPause ? "PAUSED" : syncedAgoLabel)
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .tracking(0.6)
                         .foregroundStyle(.white)
+                        .contentTransition(.numericText())
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .liquidGlassCapsule(interactive: false)
+                .animation(.spring(response: 0.32, dampingFraction: 0.8), value: api.isLiveSyncing)
             }
         }
         .padding(.top, 4)
@@ -180,14 +188,15 @@ struct OverviewView: View {
 
         return VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(ov.autopilot.enabled ? ProspectraPalette.emerald : ProspectraPalette.amber)
-                            .frame(width: 6.5, height: 6.5)
+                    HStack(spacing: 7) {
+                        LivePulseDot(
+                            color: ov.autopilot.enabled ? ProspectraPalette.emerald : ProspectraPalette.amber,
+                            size: 6.5
+                        )
                         Text(ov.autopilot.enabled ? "AUTOPILOT ACTIVE" : "STANDBY")
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .tracking(1.0)
-                            .foregroundStyle(.white.opacity(0.9))
+                            .foregroundStyle(.white.opacity(0.92))
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5)
@@ -675,6 +684,7 @@ struct OverviewView: View {
                         Image(systemName: icon)
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(color)
+                            .symbolEffect(.bounce, value: api.syncPulseCount)
                     }
                     Spacer()
                     Image(systemName: "chevron.right")
@@ -727,7 +737,7 @@ struct OverviewView: View {
             }
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(items, id: \.0) { item in
+                ForEach(Array(items.enumerated()), id: \.element.0) { idx, item in
                     Button {
                         Haptics.tap()
                         telemetryRoute = TelemetryRoute(key: item.0, title: item.1)
@@ -735,13 +745,18 @@ struct OverviewView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Circle().fill(item.3).frame(width: 6, height: 6)
+                                if idx == 0 {
+                                    LivePulseDot(color: item.3, size: 6)
+                                } else {
+                                    Circle().fill(item.3).frame(width: 6, height: 6)
+                                }
                                 Spacer()
                             }
-                            Text("\(item.2)")
-                                .font(.system(size: 20, weight: .bold, design: .rounded))
-                                .foregroundStyle(ProspectraPalette.textPrimary)
-                                .contentTransition(.numericText())
+                            AnimatedCountText(
+                                value: item.2,
+                                font: .system(size: 20, weight: .bold, design: .rounded),
+                                color: ProspectraPalette.textPrimary
+                            )
                             Text(item.1)
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(ProspectraPalette.textSecondary)
@@ -750,7 +765,8 @@ struct OverviewView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .designerCard(radius: 16, padding: 12)
                     }
-                    .buttonStyle(TactileButtonStyle())
+                    .buttonStyle(TactileButtonStyle(scale: 0.94))
+                    .staggerEntrance(index: idx)
                 }
             }
         }
@@ -769,17 +785,23 @@ struct OverviewView: View {
                     HStack(spacing: 12) {
                         ZStack {
                             Circle()
-                                .fill(ProspectraPalette.cobalt.opacity(0.14))
+                                .fill((idx == 0 ? ProspectraPalette.emerald : Color.white).opacity(0.12))
                                 .frame(width: 34, height: 34)
                             Image(systemName: iconForEvent(log.eventType))
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(ProspectraPalette.ice)
+                                .foregroundStyle(idx == 0 ? ProspectraPalette.emerald : .white)
+                                .symbolEffect(.pulse, value: idx == 0 ? api.syncPulseCount : 0)
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(log.eventType.replacingOccurrences(of: "_", with: " ").capitalized)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(ProspectraPalette.textPrimary)
+                            HStack(spacing: 6) {
+                                Text(log.eventType.replacingOccurrences(of: "_", with: " ").capitalized)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(ProspectraPalette.textPrimary)
+                                if idx == 0 {
+                                    LivePulseDot(color: ProspectraPalette.emerald, size: 5.5)
+                                }
+                            }
                             if let detail = log.detail, !detail.isEmpty {
                                 Text(detail)
                                     .font(.system(size: 11.5))
@@ -791,6 +813,7 @@ struct OverviewView: View {
                         Spacer()
                     }
                     .padding(.vertical, 10)
+                    .staggerEntrance(index: idx)
 
                     if idx < logs.count - 1 {
                         Divider().background(Color.white.opacity(0.06))
