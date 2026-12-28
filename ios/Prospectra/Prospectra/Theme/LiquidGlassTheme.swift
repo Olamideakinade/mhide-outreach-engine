@@ -532,6 +532,299 @@ struct ShimmerCard: View {
     }
 }
 
+// MARK: - Live Animated 4-Bar Engine Waveform (Dynamic Island Signature)
+
+struct LiveWaveformBars: View {
+    var color: Color = ProspectraPalette.ice
+    var height: CGFloat = 14
+    @State private var animate = false
+
+    private let factors: [CGFloat] = [0.42, 0.95, 0.62, 0.84]
+    private let altFactors: [CGFloat] = [0.88, 0.36, 0.96, 0.48]
+
+    var body: some View {
+        HStack(spacing: 2.2) {
+            ForEach(0..<4, id: \.self) { idx in
+                Capsule()
+                    .fill(idx % 2 == 0 ? color : ProspectraPalette.cobalt)
+                    .frame(
+                        width: 2.6,
+                        height: max(4, height * (animate ? altFactors[idx] : factors[idx]))
+                    )
+                    .animation(
+                        .easeInOut(duration: 0.55 + Double(idx) * 0.14).repeatForever(autoreverses: true),
+                        value: animate
+                    )
+            }
+        }
+        .frame(height: height)
+        .onAppear { animate = true }
+    }
+}
+
+// MARK: - Spectacular Interactive Morphing Dynamic Island HUD
+
+struct DynamicIslandHUD: View {
+    @EnvironmentObject var api: APIClient
+    @Binding var selectedTab: Int
+    @State private var expanded = false
+    @State private var tickerIndex = 0
+    @State private var busyBtn: String?
+
+    private let tickerTimer = Timer.publish(every: 3.4, on: .main, in: .common).autoconnect()
+
+    private var sentToday: Int { api.latestOverview?.status.sentToday ?? 0 }
+    private var dailyCap: Int { max(api.latestOverview?.status.dailyCap ?? 15, 1) }
+    private var capReached: Bool { sentToday >= dailyCap }
+    private var isPaused: Bool { api.latestOverview?.status.globalPause ?? false }
+
+    private var tickerMessages: [String] {
+        if let alert = api.islandAlert { return [alert] }
+        if isPaused { return ["ENGINE PAUSED"] }
+        if capReached {
+            return [
+                "TURBO GLOBAL SEARCH",
+                "CN · DE · ES · JP · UAE",
+                "WHATSAPP & RADAR LIVE"
+            ]
+        }
+        return [
+            "AUTOPILOT HUNTING 24/7",
+            "GLOBAL · CN · DE · ES · US",
+            "LIVE CLOUD SYNC ON"
+        ]
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                if expanded {
+                    expandedIsland
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.72, anchor: .top).combined(with: .opacity),
+                            removal: .scale(scale: 0.78, anchor: .top).combined(with: .opacity)
+                        ))
+                } else {
+                    compactIsland
+                        .transition(.scale(scale: 0.9, anchor: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.42, dampingFraction: 0.74), value: expanded)
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: api.islandAlert)
+        }
+        .onReceive(tickerTimer) { _ in
+            guard !expanded else { return }
+            withAnimation(.easeInOut(duration: 0.35)) {
+                tickerIndex = (tickerIndex + 1) % max(tickerMessages.count, 1)
+            }
+        }
+    }
+
+    // Compact Morphing Pill right beneath the iPhone Dynamic Island
+    private var compactIsland: some View {
+        let accent: Color = api.islandAlert != nil
+            ? ProspectraPalette.emerald
+            : (isPaused ? ProspectraPalette.amber : (capReached ? ProspectraPalette.emerald : ProspectraPalette.ice))
+
+        return Button {
+            Haptics.impact()
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+                expanded = true
+            }
+        } label: {
+            HStack(spacing: 10) {
+                if api.isLiveSyncing {
+                    OrbitalRadarRing(size: 16, color: ProspectraPalette.ice)
+                } else {
+                    LiveWaveformBars(color: accent, height: 13)
+                }
+
+                Text(tickerMessages[tickerIndex % max(tickerMessages.count, 1)])
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .tracking(0.8)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    Text("\(sentToday)/\(dailyCap)")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(accent)
+                        .contentTransition(.numericText())
+                    LivePulseDot(color: accent, size: 6)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(maxWidth: api.islandAlert != nil ? 310 : 262)
+            .background(
+                Capsule()
+                    .fill(Color.black.opacity(0.95))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [accent.opacity(0.65), ProspectraPalette.cobalt.opacity(0.25)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                lineWidth: 1.1
+                            )
+                    )
+                    .shadow(color: accent.opacity(0.28), radius: 14, x: 0, y: 6)
+            )
+        }
+        .buttonStyle(TactileButtonStyle(scale: 0.96))
+    }
+
+    // Expanded Live Dynamic Island Control Center
+    private var expandedIsland: some View {
+        let ov = api.latestOverview
+        let accent: Color = isPaused ? ProspectraPalette.amber : (capReached ? ProspectraPalette.emerald : ProspectraPalette.ice)
+
+        return VStack(spacing: 14) {
+            // Top bar
+            HStack(spacing: 10) {
+                ZStack {
+                    OrbitalRadarRing(size: 32, color: accent)
+                    LiveWaveformBars(color: accent, height: 12)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PROSPECTRA DYNAMIC ENGINE")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .tracking(1.1)
+                        .foregroundStyle(.white)
+                    Text(capReached ? "Turbo After-Cap Global Deep Search ON" : "Hunting Worldwide · CN · DE · ES · FR · JP · US")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    Haptics.tap()
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                        expanded = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color.white.opacity(0.1)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Live 4-Metric Mini Telemetry Bar
+            HStack(spacing: 8) {
+                islandStat(label: "SENT", value: "\(sentToday)/\(dailyCap)", color: accent)
+                islandStat(label: "HOT", value: "\(ov?.funnel.hot ?? 0)", color: ProspectraPalette.coral)
+                islandStat(label: "QUEUE", value: "\(ov?.funnel.draftsWaiting ?? 0)", color: ProspectraPalette.amber)
+                islandStat(label: "REPLIES", value: "\(ov?.funnel.replied ?? 0)", color: ProspectraPalette.emerald)
+            }
+
+            // 3 Quick Island Actions
+            HStack(spacing: 8) {
+                islandActionBtn(title: "Run Cycle", icon: "bolt.fill", color: ProspectraPalette.cobalt, key: "cycle") {
+                    try await api.runAutopilotNow()
+                    _ = try? await api.fetchOverview()
+                    api.flashIsland("⚡ AUTOPILOT CYCLE FIRED")
+                }
+
+                islandActionBtn(title: "Scan Buyers", icon: "scope", color: ProspectraPalette.emerald, key: "radar") {
+                    try await api.triggerRadarScan()
+                    api.flashIsland("🎯 GLOBAL BUYER RADAR UPDATED")
+                }
+
+                islandActionBtn(title: "Sync", icon: "arrow.triangle.2.circlepath", color: ProspectraPalette.surfaceHigh, key: "sync") {
+                    _ = try await api.fetchOverview()
+                    api.flashIsland("✓ LIVE CLOUD SYNCED")
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(Color(red: 0.04, green: 0.045, blue: 0.068).opacity(0.98))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 30, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [accent.opacity(0.6), ProspectraPalette.cobalt.opacity(0.22)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.2
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.75), radius: 28, x: 0, y: 14)
+        )
+        .padding(.horizontal, 14)
+    }
+
+    private func islandStat(label: String, value: String, color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .foregroundStyle(color)
+                .contentTransition(.numericText())
+            Text(label)
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .tracking(0.8)
+                .foregroundStyle(ProspectraPalette.textMuted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.05))
+        )
+    }
+
+    private func islandActionBtn(
+        title: String,
+        icon: String,
+        color: Color,
+        key: String,
+        work: @escaping () async throws -> Void
+    ) -> some View {
+        Button {
+            Haptics.impact()
+            busyBtn = key
+            Task {
+                try? await work()
+                Haptics.success()
+                busyBtn = nil
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
+                    expanded = false
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if busyBtn == key {
+                    ProgressView().scaleEffect(0.7).tint(.white)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .bold))
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(Capsule().fill(color))
+        }
+        .buttonStyle(TactileButtonStyle())
+        .disabled(busyBtn != nil)
+    }
+}
+
 // MARK: - Haptics
 
 enum Haptics {

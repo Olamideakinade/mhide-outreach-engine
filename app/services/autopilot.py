@@ -126,37 +126,48 @@ def _count_ready_sequences(db: Session, campaign_id: int) -> int:
 
 
 _PRIORITY_AUTO_CITY_KEYS: tuple[str, ...] = (
-    # Active year-round high-ticket markets (no Dec 24–Jan 4 shutdown) first
+    # Truly global rotation: Europe, Asia/China/Japan/Korea, Middle East, LATAM, Africa, North America & Oceania
+    "de_berlin",
+    "es_madrid",
+    "cn_shanghai",
     "ae_dubai",
-    "ae_abudhabi",
-    "sg_singapore",
-    "qa_doha",
-    "sa_riyadh",
-    "hk_hongkong",
+    "fr_paris",
     "us_austin",
-    "us_miami",
-    "us_dallas",
-    "us_chicago",
-    "us_denver",
-    "us_atlanta",
-    "us_boston",
-    "us_seattle",
-    "us_los_angeles",
+    "jp_tokyo",
+    "br_sao_paulo",
     "gb_london",
-    "gb_manchester",
-    "gb_edinburgh",
-    "gb_bristol",
-    "ca_toronto",
-    "ca_vancouver",
-    "ca_calgary",
-    "au_sydney",
-    "au_melbourne",
-    "au_brisbane",
-    "au_perth",
-    "ie_dublin",
-    "nz_auckland",
+    "de_munich",
+    "it_milan",
+    "cn_shenzhen",
+    "sg_singapore",
+    "es_barcelona",
+    "kr_seoul",
     "nl_amsterdam",
     "ch_zurich",
+    "mx_mexico_city",
+    "ae_abudhabi",
+    "tr_istanbul",
+    "pl_warsaw",
+    "za_cape_town",
+    "ca_toronto",
+    "au_sydney",
+    "cn_beijing",
+    "de_hamburg",
+    "it_rome",
+    "us_miami",
+    "gb_manchester",
+    "sa_riyadh",
+    "qa_doha",
+    "hk_hong_kong",
+    "tw_taipei",
+    "cn_guangzhou",
+    "de_frankfurt",
+    "us_chicago",
+    "us_los_angeles",
+    "ca_vancouver",
+    "au_melbourne",
+    "nz_auckland",
+    "ie_dublin",
 )
 
 _PRIORITY_AUTO_NICHE_KEYS: tuple[str, ...] = (
@@ -562,8 +573,10 @@ async def run_autopilot_cycle(
             )
         )
         replenished_this_cycle = 0
+        max_campaigns_this_cycle = 4 if cap_reached else 2
+        per_camp_limit = 30 if cap_reached else 20
         for camp in active_campaigns:
-            if not force_replenish and replenished_this_cycle >= 2:
+            if not force_replenish and replenished_this_cycle >= max_campaigns_this_cycle:
                 break
             camp_id = int(camp.id)
             ready = _count_ready_sequences(db, camp_id)
@@ -575,11 +588,11 @@ async def run_autopilot_cycle(
             if not force_replenish and last_scan is not None and last_scan > cooldown_cutoff:
                 continue
             try:
-                d_sum = await run_discovery(db, camp_id, limit=20, use_cache=True)
-                await run_campaign_scan(db, camp_id, limit=20, use_pagespeed=False)
-                await run_campaign_places_enrichment(db, camp_id, limit=15, settings=cfg)
-                await run_email_finding(db, camp_id, limit=20)
-                c_sum = await generate_drafts_for_campaign(db, camp_id, limit=20)
+                d_sum = await run_discovery(db, camp_id, limit=per_camp_limit, use_cache=True)
+                await run_campaign_scan(db, camp_id, limit=per_camp_limit, use_pagespeed=False)
+                await run_campaign_places_enrichment(db, camp_id, limit=20 if cap_reached else 15, settings=cfg)
+                await run_email_finding(db, camp_id, limit=per_camp_limit)
+                c_sum = await generate_drafts_for_campaign(db, camp_id, limit=per_camp_limit)
                 result.campaigns_replenished += 1
                 result.leads_discovered += d_sum.inserted
                 result.drafts_created += c_sum.sequences_created
@@ -667,8 +680,8 @@ async def run_autopilot_cycle(
             result.drafts_auto_approved += newly_approved
 
         # Also gently enrich up to 3 existing no_email hot leads per cycle using Brave/Clearbit
-        # (5 leads when in after-cap client-hunting mode!)
-        no_email_limit = 5 if cap_reached else 3
+        # (8 leads when in Turbo After-Cap deep-search mode!)
+        no_email_limit = 8 if cap_reached else 3
         no_email_hot = (
             db.execute(
                 select(Lead)
@@ -703,7 +716,7 @@ async def run_autopilot_cycle(
                 .scalars()
                 .all()
             )
-            wa_limit = 5 if cap_reached else 2
+            wa_limit = 8 if cap_reached else 2
             probed = 0
             for lead in wa_candidates:
                 if probed >= wa_limit:

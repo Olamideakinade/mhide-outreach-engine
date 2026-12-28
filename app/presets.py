@@ -84,6 +84,11 @@ INTERNATIONAL_CITIES: dict[str, CityPreset] = {
     "nz_auckland": CityPreset("nz_auckland", "Auckland", "Auckland", "NZ", "New Zealand", "Pacific/Auckland", (-36.93, 174.69, -36.80, 174.86)),
     "nz_wellington": CityPreset("nz_wellington", "Wellington", "Wellington", "NZ", "New Zealand", "Pacific/Auckland", (-41.33, 174.73, -41.25, 174.82)),
     "hk_hong_kong": CityPreset("hk_hong_kong", "Hong Kong", "Hong Kong", "HK", "Hong Kong", "Asia/Hong_Kong", (22.25, 114.12, 22.34, 114.23)),
+    "cn_shanghai": CityPreset("cn_shanghai", "Shanghai", "Shanghai", "CN", "China", "Asia/Shanghai", (31.14, 121.38, 31.30, 121.56)),
+    "cn_beijing": CityPreset("cn_beijing", "Beijing", "Beijing", "CN", "China", "Asia/Shanghai", (39.84, 116.30, 39.99, 116.49)),
+    "cn_shenzhen": CityPreset("cn_shenzhen", "Shenzhen", "Guangdong", "CN", "China", "Asia/Shanghai", (22.49, 113.90, 22.60, 114.12)),
+    "cn_guangzhou": CityPreset("cn_guangzhou", "Guangzhou", "Guangdong", "CN", "China", "Asia/Shanghai", (23.08, 113.22, 23.18, 113.38)),
+    "tw_taipei": CityPreset("tw_taipei", "Taipei", "Taipei", "TW", "Taiwan", "Asia/Taipei", (25.00, 121.48, 25.09, 121.59)),
     "jp_tokyo": CityPreset("jp_tokyo", "Tokyo", "Tokyo", "JP", "Japan", "Asia/Tokyo", (35.62, 139.65, 35.74, 139.81)),
     "kr_seoul": CityPreset("kr_seoul", "Seoul", "Seoul", "KR", "South Korea", "Asia/Seoul", (37.49, 126.92, 37.59, 127.08)),
     # More North America & UK

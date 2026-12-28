@@ -41,6 +41,35 @@ def get_search_provider_health() -> dict[str, Any]:
 _EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
 _PHONE_SNIPPET_RE = re.compile(r"(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{3,4}")
 
+# Native-language niche search terms so global non-English markets yield rich local businesses
+_COUNTRY_LANG_MAP: dict[str, str] = {
+    "DE": "de", "AT": "de", "CH": "de",
+    "ES": "es", "MX": "es", "CO": "es", "CL": "es", "AR": "es",
+    "FR": "fr", "BE": "fr",
+    "IT": "it",
+    "BR": "pt", "PT": "pt",
+    "CN": "zh", "TW": "zh", "HK": "zh",
+    "JP": "ja",
+    "KR": "ko",
+    "NL": "nl",
+    "TR": "tr",
+    "PL": "pl",
+}
+
+_LOCALIZED_NICHE_TERMS: dict[str, dict[str, str]] = {
+    "de": {"dentist": "Zahnarzt", "med_spa": "Kosmetikstudio", "law_firm": "Rechtsanwalt", "accountant": "Steuerberater", "roofer_contractor": "Dachdecker", "plumber": "Klempner", "salon_spa": "Friseur", "interior_design": "Innenarchitekt", "boutique_hotel": "Boutique Hotel", "restaurant": "Restaurant", "gym_fitness": "Fitnessstudio"},
+    "es": {"dentist": "clínica dental", "med_spa": "clínica estética", "law_firm": "abogados", "accountant": "contabilidad", "roofer_contractor": "reformas construcción", "plumber": "fontanero", "salon_spa": "peluquería spa", "interior_design": "diseño de interiores", "boutique_hotel": "hotel boutique", "restaurant": "restaurante", "gym_fitness": "gimnasio pilates"},
+    "fr": {"dentist": "cabinet dentaire", "med_spa": "institut esthétique", "law_firm": "cabinet avocat", "accountant": "expert comptable", "salon_spa": "salon coiffure spa", "interior_design": "architecte intérieur", "boutique_hotel": "hôtel boutique", "restaurant": "restaurant"},
+    "it": {"dentist": "studio dentistico", "med_spa": "centro estetico", "law_firm": "studio legale", "accountant": "commercialista", "salon_spa": "parrucchiere spa", "interior_design": "interior design", "boutique_hotel": "boutique hotel", "restaurant": "ristorante"},
+    "pt": {"dentist": "clínica odontológica", "med_spa": "clínica estética", "law_firm": "escritório advocacia", "accountant": "contabilidade", "salon_spa": "salão de beleza", "interior_design": "design de interiores", "boutique_hotel": "hotel boutique", "restaurant": "restaurante"},
+    "zh": {"dentist": "牙科诊所", "med_spa": "医美诊所", "law_firm": "律师事务所", "accountant": "会计师事务所", "interior_design": "室内设计公司", "boutique_hotel": "精品酒店", "restaurant": "餐厅", "gym_fitness": "健身房"},
+    "ja": {"dentist": "歯科クリニック", "med_spa": "美容クリニック", "law_firm": "法律事務所", "interior_design": "インテリアデザイン", "boutique_hotel": "ブティックホテル"},
+    "ko": {"dentist": "치과", "med_spa": "피부과 에스테틱", "law_firm": "법률사무소", "interior_design": "인테리어 디자인", "salon_spa": "미용실"},
+    "nl": {"dentist": "tandarts", "med_spa": "schoonheidssalon", "law_firm": "advocatenkantoor", "accountant": "accountantskantoor", "interior_design": "interieurontwerper"},
+    "tr": {"dentist": "diş kliniği", "med_spa": "estetik kliniği", "law_firm": "hukuk bürosu", "interior_design": "iç mimarlık"},
+    "pl": {"dentist": "dentysta klinika", "med_spa": "klinika medycyny estetycznej", "law_firm": "kancelaria prawna", "interior_design": "projektowanie wnętrz"},
+}
+
 # Directory, booking marketplace, review, and aggregator domains never treated as a brand's own website.
 _DIRECTORY_SKIP = {
     "yelp.com",
@@ -479,11 +508,16 @@ class SearchAPIAdapter(LeadSourceAdapter):
         )
 
         niche_term = niche_key.replace("_", " ")
-        # Multi-angle pain-first search: independent local businesses + contact pages + social-only businesses
-        queries = [
-            f'{niche_term} {city} "contact" -yelp -tripadvisor -yellowpages'.strip(),
-            f"{niche_term} {city} {country_code}".strip(),
-        ]
+        cc = (country_code or "").strip().upper()
+        lang_code = _COUNTRY_LANG_MAP.get(cc)
+        local_term = (_LOCALIZED_NICHE_TERMS.get(lang_code or "") or {}).get(niche_key)
+
+        # Multi-angle global pain-first search: native local-language query + independent contact pages + broad local
+        queries: list[str] = []
+        if local_term:
+            queries.append(f"{local_term} {city} -yelp -tripadvisor".strip())
+        queries.append(f'{niche_term} {city} "contact" -yelp -tripadvisor -yellowpages'.strip())
+        queries.append(f"{niche_term} {city} {cc}".strip())
         per_query = min(max(limit, 10), 20)
         raw_items: list[dict[str, str]] = []
         seen_urls: set[str] = set()

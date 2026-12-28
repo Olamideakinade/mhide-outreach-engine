@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftUI
 
 enum APIError: LocalizedError {
     case invalidURL
@@ -32,6 +33,8 @@ final class APIClient: ObservableObject {
     @Published var lastSyncedAt: Date? = nil
     @Published var isLiveSyncing: Bool = false
     @Published var syncPulseCount: Int = 0
+    @Published var latestOverview: OverviewResponse? = nil
+    @Published var islandAlert: String? = nil
 
     private var passcode: String {
         KeychainStore.load(key: "dashboard_passcode") ?? ""
@@ -163,9 +166,24 @@ final class APIClient: ObservableObject {
         isLiveSyncing = true
         defer { isLiveSyncing = false }
         let ov: OverviewResponse = try await request("GET", path: "/overview")
+        latestOverview = ov
         lastSyncedAt = Date()
         syncPulseCount += 1
         return ov
+    }
+
+    func flashIsland(_ message: String) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.74)) {
+            islandAlert = message
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                if islandAlert == message {
+                    islandAlert = nil
+                }
+            }
+        }
     }
 
     func fetchLeads(
