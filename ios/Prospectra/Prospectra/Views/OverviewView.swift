@@ -27,6 +27,7 @@ struct OverviewView: View {
     @State private var progressAnimated: Double = 0
     @State private var heroDrag: CGSize = .zero
     @State private var burstTrigger = 0
+    @State private var trackSweep: CGFloat = -0.35
     @State private var toastMessage: String?
     @State private var nowTick = Date()
     @State private var showMissionHub = false
@@ -237,7 +238,7 @@ struct OverviewView: View {
                     )
                 }
 
-                // Crisp Animated Progress Bar with Emerald Glowing Leading Tip
+                // Crisp Animated Progress Bar with Shimmering Emerald Sweep + Leading Tip
                 GeometryReader { geo in
                     let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
@@ -252,6 +253,19 @@ struct OverviewView: View {
                                 )
                             )
                             .frame(width: fillW)
+                            .overlay {
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [.clear, Color.white.opacity(0.65), .clear],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: 44)
+                                    .offset(x: trackSweep * fillW)
+                            }
+                            .clipShape(Capsule())
                             .overlay(alignment: .trailing) {
                                 Circle()
                                     .fill(ProspectraPalette.emerald)
@@ -260,10 +274,13 @@ struct OverviewView: View {
                             }
                     }
                 }
-                .frame(height: 5)
+                .frame(height: 5.5)
                 .onAppear {
                     withAnimation(.spring(response: 0.85, dampingFraction: 0.80).delay(0.12)) {
                         progressAnimated = targetProgress
+                    }
+                    withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: false)) {
+                        trackSweep = 1.25
                     }
                 }
                 .onChange(of: targetProgress) { _, newVal in
