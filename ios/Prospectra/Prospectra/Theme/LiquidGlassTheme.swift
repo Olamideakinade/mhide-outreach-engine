@@ -519,38 +519,138 @@ struct SparkleBurstOverlay: View {
     }
 }
 
-// MARK: - Sleek Minimal Line Skeleton (Replaces Ugly Grey Box Loader)
+// MARK: - Luxury Monochrome Orbital Liquid-Glass Preloader (Replaces Ugly Grey Boxes)
+
+struct LuxuryPreloaderView: View {
+    var subtitle: String = "SYNCING CLOUD ENGINE"
+    @State private var spinOuter = false
+    @State private var spinInner = false
+    @State private var breathe = false
+    @State private var sweep: CGFloat = -0.7
+    @State private var stepIndex = 0
+
+    private let phases = [
+        "SYNCING CLOUD ENGINE",
+        "STREAMING LIVE PIPELINE",
+        "VERIFYING TELEMETRY"
+    ]
+
+    private let phaseTimer = Timer.publish(every: 1.6, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(spacing: 24) {
+            ZStack {
+                // Soft ambient monochrome halo ring
+                Circle()
+                    .stroke(Color.white.opacity(breathe ? 0.05 : 0.14), lineWidth: 1)
+                    .frame(width: 112, height: 112)
+                    .scaleEffect(breathe ? 1.16 : 0.94)
+
+                // Outer precision silver arc
+                Circle()
+                    .trim(from: 0.0, to: 0.62)
+                    .stroke(
+                        AngularGradient(
+                            colors: [.clear, Color.white.opacity(0.25), Color.white],
+                            center: .center
+                        ),
+                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                    )
+                    .frame(width: 88, height: 88)
+                    .rotationEffect(.degrees(spinOuter ? 360 : 0))
+
+                // Counter-rotating inner precision arc
+                Circle()
+                    .trim(from: 0.08, to: 0.48)
+                    .stroke(
+                        AngularGradient(
+                            colors: [.clear, Color.white.opacity(0.75)],
+                            center: .center
+                        ),
+                        style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
+                    )
+                    .frame(width: 68, height: 68)
+                    .rotationEffect(.degrees(spinInner ? -360 : 0))
+
+                // Liquid Glass center orb + breathing paperplane
+                ZStack {
+                    if #available(iOS 26.0, *) {
+                        Circle()
+                            .fill(Color.white.opacity(0.04))
+                            .frame(width: 48, height: 48)
+                            .glassEffect(.regular, in: Circle())
+                    } else {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 48, height: 48)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8))
+                    }
+
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .rotationEffect(.degrees(breathe ? -4 : -12))
+                        .scaleEffect(breathe ? 1.08 : 0.94)
+                }
+            }
+
+            VStack(spacing: 10) {
+                Text(phases[stepIndex % phases.count])
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .tracking(2.2)
+                    .foregroundStyle(Color.white.opacity(0.82))
+                    .contentTransition(.numericText())
+
+                // Ultra-slim monochrome silver laser sweep bar
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.08))
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, .white, .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: geo.size.width * 0.45)
+                            .offset(x: sweep * geo.size.width)
+                    }
+                }
+                .frame(width: 140, height: 2.5)
+                .clipShape(Capsule())
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+        .onAppear {
+            withAnimation(.linear(duration: 1.55).repeatForever(autoreverses: false)) {
+                spinOuter = true
+            }
+            withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) {
+                spinInner = true
+            }
+            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                breathe = true
+            }
+            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                sweep = 0.85
+            }
+        }
+        .onReceive(phaseTimer) { _ in
+            withAnimation(.easeInOut(duration: 0.35)) {
+                stepIndex += 1
+            }
+        }
+    }
+}
 
 struct ShimmerCard: View {
     var height: CGFloat = 104
-    @State private var shimmer = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Capsule()
-                .fill(Color.white.opacity(shimmer ? 0.14 : 0.06))
-                .frame(width: 110, height: 10)
-            Capsule()
-                .fill(Color.white.opacity(shimmer ? 0.10 : 0.04))
-                .frame(maxWidth: .infinity)
-                .frame(height: 10)
-            Spacer(minLength: 0)
-        }
-        .padding(18)
-        .frame(height: height)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(ProspectraPalette.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.8)
-                )
-        )
-        .onAppear {
-            withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
-                shimmer = true
-            }
-        }
+        LuxuryPreloaderView()
     }
 }
 

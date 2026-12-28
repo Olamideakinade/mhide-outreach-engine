@@ -50,11 +50,7 @@ struct InboxView: View {
                     .padding(.horizontal, 18)
 
                     if isLoading && messages.isEmpty {
-                        VStack(spacing: 10) {
-                            ShimmerCard(height: 86)
-                            ShimmerCard(height: 86)
-                        }
-                        .padding(.horizontal, 18)
+                        LuxuryPreloaderView()
                         Spacer()
                     } else if messages.isEmpty {
                         VStack(spacing: 14) {

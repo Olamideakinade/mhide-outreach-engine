@@ -23,7 +23,7 @@ struct OverviewView: View {
     @State private var selectedStage: String? = nil
     @State private var chartRevealed = false
     @State private var progressAnimated: Double = 0
-    @State private var heroTilt = false
+    @State private var heroDrag: CGSize = .zero
     @State private var burstTrigger = 0
     @State private var toastMessage: String?
     @State private var nowTick = Date()
@@ -78,12 +78,8 @@ struct OverviewView: View {
                                     .creativeScrollMotion()
                             }
                         } else if isLoading {
-                            ShimmerCard(height: 196)
-                            ShimmerCard(height: 220)
-                            HStack(spacing: 12) {
-                                ShimmerCard(height: 98)
-                                ShimmerCard(height: 98)
-                            }
+                            LuxuryPreloaderView()
+                                .padding(.top, 44)
                         } else {
                             emptyErrorCard
                         }
@@ -301,16 +297,53 @@ struct OverviewView: View {
                 }
             }
             .padding(20)
-            .liquidGlassCard(radius: 26)
-            .scaleEffect(heroTilt ? 0.985 : 1.0)
-            .rotation3DEffect(.degrees(heroTilt ? 2.5 : 0), axis: (x: 1, y: -0.6, z: 0))
-            .onTapGesture {
-                Haptics.tap()
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.58)) { heroTilt = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-                    withAnimation(.spring(response: 0.48, dampingFraction: 0.68)) { heroTilt = false }
-                }
+            .overlay {
+                // Subtle interactive Apple-Card silver specular reflection when tilting with finger
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color.white.opacity(heroDrag == .zero ? 0.0 : 0.14),
+                                .clear
+                            ],
+                            center: UnitPoint(
+                                x: min(max(0.5 + heroDrag.width / 220.0, 0.1), 0.9),
+                                y: min(max(0.5 + heroDrag.height / 180.0, 0.1), 0.9)
+                            ),
+                            startRadius: 5,
+                            endRadius: 190
+                        )
+                    )
+                    .allowsHitTesting(false)
             }
+            .liquidGlassCard(radius: 26)
+            .scaleEffect(heroDrag == .zero ? 1.0 : 0.985)
+            .rotation3DEffect(
+                .degrees(Double(-heroDrag.height / 14.0)),
+                axis: (x: 1, y: 0, z: 0),
+                perspective: 0.6
+            )
+            .rotation3DEffect(
+                .degrees(Double(heroDrag.width / 14.0)),
+                axis: (x: 0, y: 1, z: 0),
+                perspective: 0.6
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { val in
+                        withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.7)) {
+                            heroDrag = CGSize(
+                                width: min(max(val.translation.width, -70), 70),
+                                height: min(max(val.translation.height, -50), 50)
+                            )
+                        }
+                    }
+                    .onEnded { _ in
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.62)) {
+                            heroDrag = .zero
+                        }
+                    }
+            )
     }
 
     // MARK: - 24/7 Active Client-Hunting & After-Cap Hustle Card (Clean Monochrome)
@@ -861,11 +894,7 @@ private struct MissionRadarHubSheet: View {
                     .padding(.horizontal, 18)
 
                     if isLoading && mission == nil {
-                        VStack(spacing: 12) {
-                            ShimmerCard(height: 120)
-                            ShimmerCard(height: 120)
-                        }
-                        .padding(.horizontal, 18)
+                        LuxuryPreloaderView()
                         Spacer()
                     } else if let m = mission {
                         ScrollView(showsIndicators: false) {

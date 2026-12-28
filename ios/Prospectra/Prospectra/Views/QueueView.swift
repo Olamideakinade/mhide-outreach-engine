@@ -23,10 +23,7 @@ struct QueueView: View {
                     headerBar
 
                     if isLoading && drafts.isEmpty {
-                        VStack(spacing: 14) {
-                            ShimmerCard(height: 390)
-                        }
-                        .padding(.horizontal, 18)
+                        LuxuryPreloaderView()
                         Spacer()
                     } else if drafts.isEmpty {
                         emptyQueueState

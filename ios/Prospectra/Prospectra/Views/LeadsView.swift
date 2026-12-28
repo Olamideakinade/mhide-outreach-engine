@@ -128,12 +128,7 @@ struct LeadsView: View {
 
                     // Leads List (Revolut / Mercury clean rows)
                     if isLoading && leads.isEmpty {
-                        VStack(spacing: 10) {
-                            ShimmerCard(height: 76)
-                            ShimmerCard(height: 76)
-                            ShimmerCard(height: 76)
-                        }
-                        .padding(.horizontal, 18)
+                        LuxuryPreloaderView()
                         Spacer()
                     } else if leads.isEmpty {
                         VStack(spacing: 10) {
