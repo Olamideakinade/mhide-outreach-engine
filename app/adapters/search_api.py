@@ -287,6 +287,8 @@ class SearchAPIAdapter(LeadSourceAdapter):
             return bool(self.api_key)
         if self.provider == "google_cse":
             return bool(self.api_key and self.search_engine_id)
+        if self.provider == "ddgs":
+            return True
         return False
 
     async def search_with_status(
@@ -307,6 +309,11 @@ class SearchAPIAdapter(LeadSourceAdapter):
                 "detail": f"Search provider '{self.provider}' is not configured.",
                 "updated_at": time.time(),
             }
+            if self._transport is None:
+                results = await self._ddgs_fallback(clean_q, safe_count)
+                if results:
+                    _SEARCH_CACHE[cache_key] = (time.time(), results)
+                    return results, "ok", "ddgs_fallback"
             return [], "disabled", f"Search provider '{self.provider}' is not configured."
 
         safe_count = max(1, min(count, 20))
@@ -317,13 +324,17 @@ class SearchAPIAdapter(LeadSourceAdapter):
             if cached and (time.time() - cached[0]) < _SEARCH_CACHE_TTL_SECONDS:
                 res = cached[1]
                 return res, ("ok" if res else "empty"), "cached"
-            if time.time() < _SEARCH_QUOTA_COOL_UNTIL:
+            if time.time() < _SEARCH_QUOTA_COOL_UNTIL and self.provider != "ddgs":
                 rem = int(_SEARCH_QUOTA_COOL_UNTIL - time.time())
                 _LAST_PROVIDER_STATUS[self.provider] = {
                     "status": "quota_exhausted",
                     "detail": f"Quota cooldown active ({rem}s remaining).",
                     "updated_at": time.time(),
                 }
+                results = await self._ddgs_fallback(clean_q, safe_count)
+                if results:
+                    _SEARCH_CACHE[cache_key] = (time.time(), results)
+                    return results, "ok", "ddgs_fallback"
                 return [], "quota_exhausted", f"Quota cooldown active ({rem}s remaining)."
 
         results: list[dict[str, str]] = []
@@ -348,12 +359,12 @@ class SearchAPIAdapter(LeadSourceAdapter):
                                 "detail": "HTTP 401 Unauthorized",
                                 "updated_at": time.time(),
                             }
-                            return [], "auth_error", "HTTP 401 Unauthorized"
+                            break
                         if resp.status_code in (402, 403):
                             if self._transport is None:
                                 _SEARCH_QUOTA_COOL_UNTIL = time.time() + 6 * 3600
                                 logger.warning(
-                                    "Brave Search API quota exhausted (HTTP %s); pausing Search API calls for 6h.",
+                                    "Brave Search API quota exhausted (HTTP %s); pausing Search API calls for 6h and falling back to free DDGS.",
                                     resp.status_code,
                                 )
                             _LAST_PROVIDER_STATUS[self.provider] = {
@@ -361,7 +372,7 @@ class SearchAPIAdapter(LeadSourceAdapter):
                                 "detail": f"HTTP {resp.status_code}",
                                 "updated_at": time.time(),
                             }
-                            return [], "quota_exhausted", f"HTTP {resp.status_code}"
+                            break
                         if resp.status_code == 429:
                             if attempt + 1 < max_attempts:
                                 await asyncio.sleep(0.6 * (attempt + 1))
@@ -470,6 +481,9 @@ class SearchAPIAdapter(LeadSourceAdapter):
                     }
                     return [], "error", str(exc)[:120]
 
+        if not results and self._transport is None:
+            results = await self._ddgs_fallback(clean_q, safe_count)
+
         if self._transport is None:
             _SEARCH_CACHE[cache_key] = (time.time(), results)
         status = "ok" if results else "empty"
@@ -479,6 +493,25 @@ class SearchAPIAdapter(LeadSourceAdapter):
             "updated_at": time.time(),
         }
         return results, status, None
+
+    async def _ddgs_fallback(self, query: str, max_results: int) -> list[dict[str, str]]:
+        """Free zero-API-key metasearch fallback via ddgs."""
+        out: list[dict[str, str]] = []
+        try:
+            from ddgs import DDGS
+
+            raw_ddgs = await asyncio.to_thread(
+                lambda: DDGS().text(query, max_results=max_results) or []
+            )
+            for item in raw_ddgs:
+                u = str(item.get("href") or item.get("url") or "").strip()
+                t = str(item.get("title") or "").strip()
+                s = str(item.get("body") or item.get("description") or "").strip()
+                if u and t:
+                    out.append({"title": t, "url": u, "snippet": s})
+        except Exception as exc:
+            logger.debug("DDGS fallback failed in SearchAPIAdapter: %s", exc)
+        return out
 
     async def _search_raw(self, query: str, *, count: int = 10) -> list[dict[str, str]]:
         results, _status, _err = await self.search_with_status(query, count=count)

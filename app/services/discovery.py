@@ -416,28 +416,31 @@ async def run_discovery(
             summary.errors.append(f"nominatim: {exc}")
 
     # Secondary cloud fallback: if OSM sources still returned insufficient fresh results,
-    # try configured SearchAPIAdapter (Brave / Google CSE) even if not originally listed.
+    # try configured SearchAPIAdapter (Brave / Google CSE) or free DDGS even if not originally listed.
     if (
         adapters is None
         and _estimate_fresh_candidates(raw_batch) < min_fresh_target
         and not any(a.name == "search_api" for a in active_adapters)
     ):
         search_fallback = SearchAPIAdapter()
-        if search_fallback.is_configured:
-            try:
-                found = await search_fallback.discover(
-                    city=campaign.city,
-                    country_code=campaign.country_code,
-                    timezone=campaign.timezone,
-                    niche_key=campaign.niche_key,
-                    bbox=bbox,
-                    limit=fetch_limit,
-                )
-                raw_batch.extend(found)
-                summary.sources_used.append("search_api (fallback)")
-            except Exception as exc:
-                logger.exception("Fallback Search API failed for campaign %s", campaign.id)
-                summary.errors.append(f"search_api: {exc}")
+        if not search_fallback.is_configured:
+            search_fallback = SearchAPIAdapter(provider="ddgs")
+        try:
+            found = await search_fallback.discover(
+                city=campaign.city,
+                country_code=campaign.country_code,
+                timezone=campaign.timezone,
+                niche_key=campaign.niche_key,
+                bbox=bbox,
+                limit=fetch_limit,
+            )
+            raw_batch.extend(found)
+            summary.sources_used.append(
+                f"{search_fallback.provider} (fallback)"
+            )
+        except Exception as exc:
+            logger.exception("Fallback Search API failed for campaign %s", campaign.id)
+            summary.errors.append(f"search_api: {exc}")
 
     # Sort raw leads so businesses WITH a website or email are processed first
     raw_batch.sort(
