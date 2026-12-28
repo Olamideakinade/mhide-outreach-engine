@@ -333,3 +333,33 @@ def test_conversion_analytics_uses_only_actual_recorded_outcomes(tmp_path: Path)
         assert stats["by_language"]["en"]["positive_replies"] == 1
         assert stats["by_channel"]["whatsapp"]["sent"] == 1
         assert stats["by_website_condition"]["NO_WEBSITE"]["won"] == 1
+
+
+def test_second_pass_validator_catches_wall_of_text_stiff_opener_and_no_site_mismatch() -> None:
+    from app.adapters.base import DraftEmail
+    from app.adapters.llm import OPT_OUT_LINE, _check_drafts_consistency
+
+    ctx_no_site = _ctx(
+        "Kabayan Men Salon",
+        "Hair Salons & Day Spas",
+        "Abu Dhabi",
+        "AE",
+        ["No website listed"],
+        site=None,
+    )
+    bad_draft = DraftEmail(
+        step=1,
+        subject="Kabayan Men Salon",
+        body=(
+            "I am writing to you regarding Kabayan Men Salon in Abu Dhabi. "
+            "Since you do not have a website, I can share two practical website improvements. "
+            f"{OPT_OUT_LINE}"
+        ),
+    )
+    problems = _check_drafts_consistency([bad_draft], ctx_no_site)
+    joined = " | ".join(problems).lower()
+    assert "wall of text" in joined
+    assert "greeting" in joined
+    assert "stiff formal" in joined
+    assert "no standalone website" in joined
+

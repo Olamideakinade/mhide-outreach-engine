@@ -446,6 +446,20 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
                 problems.append("Step 1 must mention this business by name in the body.")
             if _PREMADE_OFFER_RE.search(d.body):
                 problems.append("Do not claim an audit, outline, mock-up, or concept is already prepared.")
+            if "\n\n" not in d.body.strip():
+                problems.append("Step 1 must use short readable paragraphs separated by blank lines (never one wall of text).")
+            if not re.match(r"^(?:hi|hello|hey|dear|bonjour|hola|hallo|ciao|olá|مرحباً)\b", d.body.strip(), re.IGNORECASE):
+                problems.append("Step 1 must begin with a brief, natural greeting (e.g. 'Hi <Name>,' or 'Hi <Business> team,').")
+            if re.search(r"\bi am writing (?:to you )?(?:regarding|about|to)\b", d.body, re.IGNORECASE):
+                problems.append("Avoid stiff formal openers like 'I am writing to you regarding...' — write like a real human.")
+            if classify_situation(ctx) == "A" and re.search(
+                r"\b(?:website improvements?|practical improvements?|improve your (?:current )?website)\b",
+                d.body,
+                re.IGNORECASE,
+            ):
+                problems.append(
+                    "This business has NO standalone website — never offer 'website improvements'; offer a simple first website/homepage outline instead."
+                )
         low_body = f"{d.subject} {d.body}".lower()
         for bad_noun in forbidden_cross_nouns:
             if re.search(rf"\b{re.escape(bad_noun)}\b", low_body):
@@ -455,9 +469,21 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
     return problems
 
 
+def _situation_offer_hint(situation: str, raw_offer: str | None) -> str:
+    """Adapt the offer direction to the prospect's actual website condition (never 'website improvements' for no-site leads)."""
+    if situation == "A":
+        return "a simple 1-page homepage outline showing how services, hours, and enquiries could sit in one clear place"
+    if situation == "D":
+        return "a quick written note on what's breaking the link and how to get a clean page live again"
+    if raw_offer and raw_offer.strip():
+        return raw_offer.strip()
+    return "a short 2-bullet note on the exact fix worth tackling first"
+
+
 def _build_llm_prompt(ctx: CopyContext) -> str:
     usable_reasons = _filter_usable_reasons(ctx.audit_reasons)
     situation = classify_situation(ctx)
+    adaptive_offer = _situation_offer_hint(situation, ctx.offer_summary)
     facts = {
         "business_name": ctx.business_name,
         "verified_business_type": ctx.inferred_specialty or ctx.niche_label,
@@ -481,7 +507,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "google_review_count": ctx.google_review_count,
         "verified_audit_findings": usable_reasons,
         "situation_classification": situation,
-        "concrete_offer_package": ctx.offer_summary,
+        "suggested_offer_angle_paraphrase_do_not_copy": adaptive_offer,
         "relevant_past_project_proof_plain_text": ctx.matching_project_proof,
         "sender_name": ctx.sender_name,
         "sender_title": ctx.sender_title,
@@ -499,19 +525,15 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "1. STRICT BUSINESS TYPE CONSISTENCY: Use `verified_business_type` consistently across ALL 3 emails! "
         "(If `verified_business_type` is 'hair and beauty salon', NEVER call it a 'clinic' or 'med-spa' in any step; "
         "if it is a 'dental practice' or 'medical clinic', NEVER call it a 'salon' or 'shop'.)\n"
-        "2. PERSONAL GREETING: If `verified_decision_maker_name` is present (e.g. 'Frank' or 'Dr. Patel'), "
-        "greet them naturally by name (`Hi Frank,`). If null, start directly or use a natural greeting — NEVER guess a name.\n"
-        "3. REAL SPECIFIC DETAIL IN SENTENCE 1: Reference 1 unmistakable detail from their dossier — a specific service "
-        "in `website_visible_text_excerpt` / `brand_title_and_meta`, their street in `street_or_area_address`, their "
-        "`opening_hours`, or their `google_rating` & `google_review_count` (e.g. '4.8 stars across 90+ reviews'). "
-        "NEVER open with 'I came across your business while researching...' or 'As a web developer...'.\n"
+        "2. PERSONAL GREETING & CLEAN PARAGRAPHS: Always start Step 1 with a short, natural greeting (`Hi Dr. Patel,` if `verified_decision_maker_name` is set, otherwise `Hi <Business> team,` or `Hi there,`), followed by a blank line. Break the body into 2–3 short readable paragraphs using `\\n\\n` (NEVER one dense wall of text). Use natural contractions (`don't`, `doesn't`, `I'm`, `I'd`) and NEVER start with stiff lines like 'I am writing to you regarding...'.\n"
+        "3. CLEAR ROLE & SPECIFIC DETAIL: Mention one unmistakable detail from their dossier (street, hours, review count, or specific site finding) and weave in naturally that you're Mhide, an independent web developer, so the recipient immediately knows why you're reaching out.\n"
         "4. STRICT SKIP GATE: Set `recommendation` to 'SKIP' immediately if they are a B2B wholesale supplier, "
         "government/university/conference page, franchise, OR `verified_audit_findings` is empty on an active site.\n\n"
         "PHASE 2 — SPECIFIC OFFER, PAST PROOF & STRICT BANS:\n"
         "- Focus on ONE genuine verified gap (discontinued `.business.site` 404 link, expired/down site, social-only with no standalone site, "
         "no website listed, HTTP 'Not Secure' warning, or specific mobile/booking friction).\n"
         "- EMAIL 1 ZERO-COMMITMENT CTA: Do NOT pitch pricing, flat quotes, retainers, or timelines in Email 1! "
-        "Offer one useful written next step, such as preparing a brief homepage outline or a short list of the two most relevant improvements if they reply yes. "
+        "Adapt your CTA to `situation_classification` in fresh, natural wording (NEVER copy `suggested_offer_angle_paraphrase_do_not_copy` word-for-word, and NEVER offer 'website improvements' to a business with NO website!). "
         "Ask one clear, natural question that invites a reply. Never imply that an outline, audit, mock-up, or concept is already prepared. "
         "Never offer, mention, or propose making/sending a video, walkthrough, recording, or video audit (still 0 links in Email 1).\n"
         "- In Step 2 (Day 4), weave in ONE practical specialty-specific feature idea PLUS a brief plain-text nod to `relevant_past_project_proof_plain_text` (mention the project name in plain words WITHOUT any `.com` or URL!) so they see real proof.\n"
