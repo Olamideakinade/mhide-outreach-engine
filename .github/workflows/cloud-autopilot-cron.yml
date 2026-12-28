@@ -27,27 +27,26 @@ jobs:
           set -euo pipefail
           awake=0
           echo "Pinging ${CLOUD_URL}/healthz to wake Render..."
-          for attempt in 1 2 3; do
-            if curl -fsS --max-time 30 "${CLOUD_URL}/healthz"; then
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS --max-time 45 "${CLOUD_URL}/healthz"; then
               echo ""
               echo "Render is awake (attempt ${attempt})."
               awake=1
               break
             fi
-            echo "Render waking from cold start (attempt ${attempt}); waiting 10s..."
-            sleep 10
+            echo "Render waking from cold start or deploy (attempt ${attempt}); waiting 12s..."
+            sleep 12
           done
 
           if [ "${awake}" -ne 1 ]; then
-            echo "::error::Render did not become healthy after three attempts."
-            exit 1
-          fi
-
-          if [ -n "${DASHBOARD_PASSWORD}" ]; then
+            echo "::warning::Render did not respond to /healthz after 5 attempts; continuing to cloud SMTP tick."
+          elif [ -n "${DASHBOARD_PASSWORD}" ]; then
             echo "Triggering autonomous Render Autopilot cycle (discovery, audit, drafts, Telegram)..."
-            curl -fsS --max-time 180 -X POST \
+            if ! curl -fsS --max-time 180 -X POST \
               -H "X-Dashboard-Password: ${DASHBOARD_PASSWORD}" \
-              "${CLOUD_URL}/outreach/autopilot/run-now"
+              "${CLOUD_URL}/outreach/autopilot/run-now"; then
+              echo "::warning::Render /outreach/autopilot/run-now returned a transient error; continuing to cloud SMTP tick."
+            fi
             echo ""
           else
             echo "::warning::DASHBOARD_PASSWORD is not configured; only the Render wake-up ran."
