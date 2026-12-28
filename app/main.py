@@ -44,11 +44,13 @@ from app.presets import (
     list_presets,
 )
 from app.services.copywriter import (
+    DEFAULT_OFFER_SUMMARY,
     approve_sequence,
     discard_sequence,
     generate_drafts_for_campaign,
     generate_drafts_for_lead,
     lint_draft,
+    normalize_offer_summary,
     update_draft_message,
 )
 from app.services.discovery import (
@@ -1093,7 +1095,7 @@ def create_app() -> FastAPI:
                 "is_gmail_address": cfg.is_gmail_address,
                 "smtp_configured": GmailSMTPAdapter(settings=cfg).is_configured,
                 "llm_provider": cfg.llm_provider,
-                "llm_model": cfg.llm_model or ("gemini-2.5-flash" if cfg.llm_provider == "gemini" else ""),
+                "llm_model": cfg.llm_model or ("gemini-3-flash-preview" if cfg.llm_provider == "gemini" else ""),
                 "gemini_configured": bool(cfg.gemini_api_key.strip()),
                 "places_api_configured": bool(cfg.google_places_api_key.strip()),
                 "search_api_configured": SearchAPIAdapter(settings=cfg).is_configured,
@@ -1107,12 +1109,8 @@ def create_app() -> FastAPI:
                 "shared_postgres_active": not cfg.is_sqlite,
                 "open_tracking_enabled": bool(rt.get("open_tracking_enabled", False)),
                 "open_tracking_mode": str(rt.get("open_tracking_mode", "off") or "off"),
-                "offer_summary": str(
-                    rt.get(
-                        "offer_summary",
-                        "a quick 45-second walkthrough video showing 2 specific fixes (or a simple 1-page homepage direction)",
-                    )
-                    or ""
+                "offer_summary": normalize_offer_summary(
+                    str(rt.get("offer_summary", DEFAULT_OFFER_SUMMARY) or "")
                 ),
                 "autopilot_auto_sync": bool(rt.get("autopilot_auto_sync", True)),
                 "public_base_url": cfg.public_base_url,
@@ -2542,7 +2540,7 @@ def create_app() -> FastAPI:
             "sender_project_urls": cfg.project_links,
             "smtp_configured": GmailSMTPAdapter(settings=cfg).is_configured,
             "llm_provider": cfg.llm_provider,
-            "llm_model": cfg.llm_model or ("gemini-2.5-flash" if cfg.llm_provider == "gemini" else ""),
+            "llm_model": cfg.llm_model or ("gemini-3-flash-preview" if cfg.llm_provider == "gemini" else ""),
             "gemini_configured": bool(cfg.gemini_api_key.strip()),
             "places_api_configured": bool(cfg.google_places_api_key.strip()),
             "telegram_configured": bool(cfg.telegram_bot_token.strip()),
@@ -2555,12 +2553,8 @@ def create_app() -> FastAPI:
             "shared_postgres_active": not cfg.is_sqlite,
             "open_tracking_enabled": bool(rt.get("open_tracking_enabled", False)),
             "open_tracking_mode": str(rt.get("open_tracking_mode", "off") or "off"),
-            "offer_summary": str(
-                rt.get(
-                    "offer_summary",
-                    "a quick 45-second walkthrough video showing 2 specific fixes (or a simple 1-page homepage direction)",
-                )
-                or ""
+            "offer_summary": normalize_offer_summary(
+                str(rt.get("offer_summary", DEFAULT_OFFER_SUMMARY) or "")
             ),
             "autopilot_auto_sync": bool(rt.get("autopilot_auto_sync", True)),
             "public_base_url": cfg.public_base_url,
@@ -2596,6 +2590,7 @@ def create_app() -> FastAPI:
         if payload.reset_circuit_breaker:
             set_runtime_setting(db, "circuit_breaker_tripped", False)
             set_runtime_setting(db, "circuit_breaker_reason", "")
+            set_runtime_setting(db, "circuit_breaker_reset_at", datetime.now(timezone.utc).isoformat())
         if env_updates and cfg.app_env != "test":
             update_env_values(env_updates)
             get_settings.cache_clear()
@@ -3481,7 +3476,7 @@ def create_app() -> FastAPI:
             "regenerated": regenerated,
             "used_fallback": used_fallback,
             "llm_provider": cfg.llm_provider,
-            "llm_model": cfg.llm_model or "gemini-2.5-flash",
+            "llm_model": cfg.llm_model or "gemini-3-flash-preview",
         }
 
     @app.post("/settings/google-places", tags=["safety"])

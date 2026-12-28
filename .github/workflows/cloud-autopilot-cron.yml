@@ -66,7 +66,7 @@ jobs:
 
       - name: Install dependencies
         if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
-        run: pip install --no-cache-dir -r requirements.txt
+        run: pip install -r requirements.txt
 
       - name: Run 24/7 Gmail SMTP Send & IMAP Reply Tick (bypasses Render SMTP firewall)
         if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}

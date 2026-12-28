@@ -16,7 +16,7 @@ from app.adapters.gmail_smtp import GmailSMTPAdapter
 from app.config import Settings, get_settings
 from app.models import Contact, Lead, Message, SendLog, Sequence, SuppressionEntry
 from app.services.normalization import normalize_email
-from app.services.scheduler import set_runtime_setting
+from app.services.scheduler import get_runtime_setting, set_runtime_setting
 from app.services.telegram_notifier import format_reply_alert, send_telegram_alert
 
 logger = logging.getLogger(__name__)
@@ -181,6 +181,16 @@ def evaluate_bounce_circuit_breaker(
     """Trip global pause if rolling real-send bounce rate exceeds configured threshold."""
     cfg = settings or get_settings()
     cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
+    raw_reset = str(get_runtime_setting(db, "circuit_breaker_reset_at", "") or "").strip()
+    if raw_reset:
+        try:
+            reset_dt = datetime.fromisoformat(raw_reset)
+            if reset_dt.tzinfo is None:
+                reset_dt = reset_dt.replace(tzinfo=timezone.utc)
+            if reset_dt > cutoff:
+                cutoff = reset_dt
+        except ValueError:
+            pass
 
     total_sent = int(
         db.execute(
