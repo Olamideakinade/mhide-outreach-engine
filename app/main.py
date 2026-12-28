@@ -1095,6 +1095,91 @@ def create_app() -> FastAPI:
             .all()
         )
 
+        # Surface live Warm Prospect Signals: prospects who viewed Mhide's Audit Page or opened emails!
+        warm_signals: list[dict[str, Any]] = []
+        try:
+            warm_log_rows = (
+                db.execute(
+                    select(SendLog)
+                    .where(SendLog.event_type.in_(("audit_view", "email_open")))
+                    .order_by(SendLog.id.desc())
+                    .limit(40)
+                )
+                .scalars()
+                .all()
+            )
+            seen_warm_names: set[str] = set()
+            for wl in warm_log_rows:
+                lead_obj: Lead | None = db.get(Lead, wl.lead_id) if wl.lead_id else None
+                if lead_obj is None and wl.detail:
+                    # Fallback parse for audit_view logs written as "{Name} ({City}) viewed live Audit Page (#N)"
+                    m_name = wl.detail.split(" (", 1)[0].strip()
+                    if m_name:
+                        lead_obj = (
+                            db.execute(
+                                select(Lead)
+                                .where(func.lower(Lead.business_name) == m_name.lower())
+                                .limit(1)
+                            )
+                            .scalars()
+                            .first()
+                        )
+                if lead_obj is None:
+                    continue
+                key_low = f"{lead_obj.id}"
+                if key_low in seen_warm_names:
+                    continue
+                seen_warm_names.add(key_low)
+                if lead_obj.status in ("replied", "won", "bounced", "suppressed"):
+                    continue
+
+                lmeta = lead_obj.metadata_json or {}
+                audit_views = int(lmeta.get("audit_page_views") or (1 if wl.event_type == "audit_view" else 0))
+                email_opens = int(lmeta.get("human_opens") or lmeta.get("email_opens") or (1 if wl.event_type == "email_open" else 0))
+                prim_c = (
+                    db.execute(
+                        select(Contact)
+                        .where(Contact.lead_id == lead_obj.id, Contact.is_primary.is_(True))
+                        .limit(1)
+                    )
+                    .scalars()
+                    .first()
+                )
+                wa_info = evaluate_lead_free_channels(lead_obj)
+                followup_msg = (
+                    f"Hi {lead_obj.business_name} team — quick follow-up from Mhide (web & mobile app developer) on the 1-page review I sent over earlier. "
+                    f"Happy to answer any questions or walk through a simple flat-quote plan whenever convenient!"
+                )
+                wa_url = (
+                    build_whatsapp_send_url(wa_info.get("whatsapp_e164"), followup_msg)
+                    if wa_info.get("whatsapp_capable")
+                    else None
+                )
+                sig_parts: list[str] = []
+                if audit_views > 0:
+                    sig_parts.append(f"Viewed Audit {audit_views}x")
+                if email_opens > 0:
+                    sig_parts.append(f"Opened Email {email_opens}x")
+                warm_signals.append(
+                    {
+                        "lead_id": lead_obj.id,
+                        "business_name": lead_obj.business_name,
+                        "city": lead_obj.city,
+                        "country_code": lead_obj.country_code,
+                        "primary_email": prim_c.email if prim_c else None,
+                        "whatsapp_url": wa_url,
+                        "audit_views": audit_views,
+                        "email_opens": email_opens,
+                        "signal_label": " · ".join(sig_parts) or "Engaged recently",
+                        "engaged_at": wl.created_at.isoformat() if wl.created_at else None,
+                        "suggested_followup": followup_msg,
+                    }
+                )
+                if len(warm_signals) >= 6:
+                    break
+        except Exception:
+            logger.debug("Warm signal aggregation skipped", exc_info=True)
+
         from app.adapters.search_api import SearchAPIAdapter
 
         return {
@@ -1174,6 +1259,7 @@ def create_app() -> FastAPI:
                 "qual_rejected": int(counts_row["qual_rejected"] or 0),
                 "qual_needs_review": int(counts_row["qual_needs_review"] or 0),
             },
+            "warm_signals": warm_signals,
             "recent_logs": [
                 {
                     "id": log.id,
@@ -4142,6 +4228,7 @@ def create_app() -> FastAPI:
         payload: SearchProviderUpdateRequest,
         db: Session = Depends(get_db),
     ) -> dict[str, Any]:
+        from app.adapters.search_api import reset_search_runtime_cache
         from app.services.env_store import update_env_values
 
         cfg = get_settings()
@@ -4158,6 +4245,7 @@ def create_app() -> FastAPI:
                 set_runtime_setting(db, "brave_api_key", clean_key)
                 env_updates["SEARCH_API_KEY"] = clean_key
 
+        reset_search_runtime_cache()
         if cfg.app_env != "test":
             try:
                 update_env_values(env_updates)
@@ -4169,6 +4257,43 @@ def create_app() -> FastAPI:
             "ok": True,
             "provider": prov,
             "key_updated": bool(clean_key),
+        }
+
+    @app.post("/settings/search-provider/test", tags=["config"])
+    async def test_search_providers_live(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Run a fast live diagnostic query against Yep, Brave, and Free DDGS."""
+        from app.adapters.search_api import SearchAPIAdapter, reset_search_runtime_cache
+
+        reset_search_runtime_cache()
+        cfg = get_settings()
+        brave_key = str(get_runtime_setting(db, "brave_api_key", "") or cfg.search_api_key or "").strip()
+        yep_key = str(get_runtime_setting(db, "yep_api_key", "") or cfg.yep_api_key or "").strip()
+        active_prov = str(get_runtime_setting(db, "search_api_provider", "") or cfg.search_api_provider or "yep").strip().lower()
+
+        checks: dict[str, Any] = {}
+        if yep_key:
+            ad = SearchAPIAdapter(provider="yep", yep_api_key=yep_key, timeout_seconds=10.0)
+            res, st, err = await ad.search_with_status("hair salon Birmingham", count=5)
+            checks["yep"] = {"ok": bool(res), "count": len(res), "status": st, "error": err}
+        else:
+            checks["yep"] = {"ok": False, "count": 0, "status": "no_key", "error": None}
+
+        if brave_key:
+            ad = SearchAPIAdapter(provider="brave", api_key=brave_key, timeout_seconds=10.0)
+            res, st, err = await ad.search_with_status("hair salon Birmingham", count=5)
+            checks["brave"] = {"ok": bool(res), "count": len(res), "status": st, "error": err}
+        else:
+            checks["brave"] = {"ok": False, "count": 0, "status": "no_key", "error": None}
+
+        ad_ddgs = SearchAPIAdapter(provider="ddgs", timeout_seconds=10.0)
+        res_d, st_d, err_d = await ad_ddgs.search_with_status("hair salon Birmingham", count=5)
+        checks["ddgs"] = {"ok": bool(res_d), "count": len(res_d), "status": st_d, "error": err_d}
+
+        any_working = any(v.get("ok") for v in checks.values())
+        return {
+            "ok": any_working,
+            "active_provider": active_prov,
+            "engines": checks,
         }
 
     @app.post("/email/quick-send", tags=["outreach"])

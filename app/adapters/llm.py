@@ -208,11 +208,34 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
         else ""
     )
 
-    # ---------- SITUATION A: Missing website or social-only ----------
+    # ---------- SITUATION A: Missing website, Marketplace-Only, or Social-Only ----------
     if situation == "A":
+        is_marketplace = any(
+            m in joined
+            for m in ("treatwell", "fresha", "booksy", "vagaro", "styleseat", "marketplace")
+        )
         is_social = "social/link-in-bio" in joined or "redirects straight to a social" in joined
 
-        if is_social:
+        if is_marketplace:
+            mp_name = "a booking marketplace"
+            for cand in ("Treatwell", "Fresha", "Booksy", "Vagaro", "StyleSeat"):
+                if cand.lower() in joined:
+                    mp_name = cand
+                    break
+            subject_1 = f"{brand} — direct bookings vs {mp_name}?"
+            body_1 = (
+                f"{greeting}\n\n"
+                f"Looked up {brand} in {city} and noticed bookings run straight through {mp_name} rather than your own standalone website or app — where marketplaces take steep new-client commissions and show nearby competitors underneath your listing.\n\n"
+                f"I'm Mhide, a web & mobile app developer, and I build fast 0%-commission direct booking sites and lightweight rebooking apps for independent salons & clinics. Worth sending a 3-bullet outline of how {brand} could capture direct bookings?\n\n"
+                f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
+            )
+            body_2 = (
+                f"{greeting}\n\n"
+                f"Quick follow-up on giving {brand} its own direct booking page alongside {mp_name} so repeat clients book with 0% commission.{proof_note} "
+                f"Just reply 'send it' if you'd like the short 3-bullet concept.\n\n"
+                f"Best,\n{sig}"
+            )
+        elif is_social:
             if style == 0:
                 # Pattern-interrupt: direct curiosity observation -> 1-tap reply
                 subject_1 = f"{brand} — own site vs social?"
@@ -235,7 +258,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 body_1 = (
                     f"{greeting}\n\n"
                     f"When someone searches for a {noun} in {city}, clicking {brand} opens a social profile instead of one focused page to {customer_action}.\n\n"
-                    f"Happy to send a quick written homepage outline showing how simple that could look — just reply 'yes' if you'd like it.\n\n"
+                    f"Would you like me to send a quick written homepage outline showing how simple that could look?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
             else:

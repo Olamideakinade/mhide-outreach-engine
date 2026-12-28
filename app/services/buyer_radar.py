@@ -22,8 +22,8 @@ RADAR_SETTING_KEY = "buyer_radar_opportunities"
 
 _RADAR_QUERIES: tuple[tuple[str, str], ...] = (
     (
-        "Reddit r/forhire",
-        'site:reddit.com/r/forhire "[Hiring]" ("web developer" OR "website" OR "web designer" OR "iOS developer" OR "SwiftUI" OR "React Native" OR "Flutter" OR "mobile app")',
+        "Reddit r/forhire & r/hireaprogrammer",
+        '(site:reddit.com/r/forhire OR site:reddit.com/r/hireaprogrammer) "[Hiring]" ("web developer" OR "website" OR "web designer" OR "iOS developer" OR "SwiftUI" OR "React Native" OR "Flutter" OR "mobile app")',
     ),
     (
         "Reddit Business & Startups",
@@ -33,7 +33,17 @@ _RADAR_QUERIES: tuple[tuple[str, str], ...] = (
         "Mobile App & SaaS Founders",
         '(site:reddit.com/r/shopify OR site:indiehackers.com OR site:reddit.com/r/iOSProgramming OR site:reddit.com/r/reactnative OR site:reddit.com/r/FlutterDev) ("looking for a developer" OR "hire a web developer" OR "hire an iOS developer" OR "build a mobile app" OR "booking app")',
     ),
+    (
+        "Shopify / WordPress / Webflow Rescue",
+        '(site:reddit.com/r/shopify OR site:reddit.com/r/wordpress OR site:reddit.com/r/webflow OR site:reddit.com/r/webdev) ("need help with my website" OR "hire a developer" OR "looking to hire" OR "developer ghosted")',
+    ),
+    (
+        "Founders & Contractors Radar",
+        '(site:news.ycombinator.com OR site:indiehackers.com) ("freelance web developer" OR "contract iOS developer" OR "looking for a freelance developer" OR "MVP developer")',
+    ),
 )
+
+_RADAR_EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
 
 _FOR_HIRE_RE = re.compile(
     r"\[\s*for\s+hire\s*\]|\bfor\s+hire\b|\bi\s+am\s+an?\s+(?:web|ios|mobile|app|full[- ]?stack)\s+developer\b",
@@ -76,6 +86,7 @@ class RadarOpportunity:
     suggested_pitch: str
     discovered_at: str
     category: str = "WEB"  # WEB | MOBILE APP
+    contact_email: str | None = None
     status: str = "new"  # new | replied | dismissed
 
     def to_dict(self) -> dict[str, Any]:
@@ -181,8 +192,10 @@ async def run_buyer_radar_scan(
     rt_provider = str(get_runtime_setting(db, "search_api_provider", "") or cfg.search_api_provider or "ddgs").strip().lower()
     brave_key = str(get_runtime_setting(db, "brave_api_key", "") or cfg.search_api_key or "").strip()
     yep_key = str(get_runtime_setting(db, "yep_api_key", "") or cfg.yep_api_key or "").strip()
-    use_brave = bool(brave_key and (rt_provider in ("brave", "auto") or cfg.search_api_provider == "brave"))
-    use_yep = bool(yep_key and rt_provider == "yep")
+    # Try whichever key is selected first, then automatically fail over to the other saved key, then free DDGS!
+    use_yep = bool(yep_key) and (transport is None)
+    use_brave = bool(brave_key)
+    prefer_yep_first = (rt_provider == "yep" and use_yep) or (use_yep and not use_brave)
 
     existing = get_runtime_setting(db, RADAR_SETTING_KEY, [])
     if not isinstance(existing, list):
@@ -201,8 +214,10 @@ async def run_buyer_radar_scan(
     async with httpx.AsyncClient(timeout=12.0, transport=transport) as client:
         for source_label, query in _RADAR_QUERIES:
             combined_results: list[dict[str, Any]] = []
-            # 1. Yep Search API (Ahrefs) if selected
-            if use_yep and transport is None:
+
+            async def _try_yep() -> None:
+                if not use_yep or transport is not None:
+                    return
                 try:
                     y_resp = await client.post(
                         "https://platform.yep.com/api/search",
@@ -217,16 +232,13 @@ async def run_buyer_radar_scan(
                             d = str(r.get("snippet") or r.get("description") or "").strip()
                             if u and t:
                                 combined_results.append({"url": u, "title": t, "description": d})
-                    elif y_resp.status_code in (401, 402, 403, 429) and cfg.app_env != "test" and cfg.telegram_bot_token.strip():
-                        try:
-                            send_telegram_message(db, f"⚠️ Yep Search API returned HTTP {y_resp.status_code} — auto-switching to free DDGS fallback.", settings=cfg)
-                        except Exception:
-                            pass
                 except Exception as exc:
                     logger.debug("Yep radar query failed: %s", exc)
-            # 2. Brave Search API if configured
-            if not combined_results and use_brave and not brave_blocked:
-                # Scan past 24 hours ("pd") first for first-to-reply speed; supplement with past week ("pw") if sparse
+
+            async def _try_brave() -> None:
+                nonlocal brave_blocked
+                if not use_brave or brave_blocked:
+                    return
                 for freshness in ("pd", "pw"):
                     try:
                         resp = await client.get(
@@ -248,6 +260,15 @@ async def run_buyer_radar_scan(
                         logger.debug("Buyer radar query failed (%s / %s): %s", source_label, freshness, exc)
                         continue
 
+            if prefer_yep_first:
+                await _try_yep()
+                if not combined_results:
+                    await _try_brave()
+            else:
+                await _try_brave()
+                if not combined_results:
+                    await _try_yep()
+
             # Free zero-cost fallback via DDGS whenever Brave has no credits/key (skipped in mock transport tests)
             if not combined_results and transport is None and cfg.app_env != "test":
                 combined_results = await asyncio.to_thread(_search_via_ddgs_sync, query, 8)
@@ -267,6 +288,8 @@ async def run_buyer_radar_scan(
 
                 budget_match = _BUDGET_RE.search(f"{title} {snippet}")
                 budget_hint = budget_match.group(0).strip() if budget_match else None
+                em_hits = _RADAR_EMAIL_RE.findall(f"{title} {snippet}")
+                contact_email = em_hits[0].strip().lower() if em_hits else None
                 category = classify_radar_category(f"{title} {snippet}")
                 proj_name, proj_url, pitch = build_radar_pitch(title, snippet)
                 opp_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
@@ -283,6 +306,7 @@ async def run_buyer_radar_scan(
                     suggested_pitch=pitch,
                     discovered_at=now_iso,
                     category=category,
+                    contact_email=contact_email,
                 ).to_dict()
                 new_items.append(opp)
                 seen_urls.add(url.lower())

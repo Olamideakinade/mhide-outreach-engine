@@ -382,7 +382,7 @@ async def run_discovery(
             fresh += 1
         return fresh
 
-    min_fresh_target = min(5, max(1, limit // 3))
+    min_fresh_target = min(10, max(3, limit // 2))
 
     # Automatic free fallback: if Overpass returned insufficient fresh results,
     # fall back seamlessly to OpenStreetMap Nominatim so discovery stays productive.

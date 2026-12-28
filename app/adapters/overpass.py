@@ -374,20 +374,20 @@ class OverpassAdapter(LeadSourceAdapter):
         }
         errors: list[str] = []
 
+        effective_timeout = self.timeout_seconds if self._transport is not None else min(self.timeout_seconds, 11.0)
+        active_mirrors = self.mirrors if self._transport is not None else self.mirrors[:2]
+
         async with httpx.AsyncClient(
-            timeout=self.timeout_seconds,
+            timeout=effective_timeout,
             headers=headers,
             transport=self._transport,
         ) as client:
-            for mirror in self.mirrors:
-                max_attempts = 1 if self._transport is not None else 2
+            for mirror in active_mirrors:
+                max_attempts = 1
                 for attempt in range(max_attempts):
                     try:
                         response = await client.post(mirror, data={"data": query})
                         if response.status_code in (429, 500, 502, 503, 504):
-                            if attempt + 1 < max_attempts and response.status_code in (502, 503, 504):
-                                await asyncio.sleep(0.35)
-                                continue
                             errors.append(f"{mirror}: HTTP {response.status_code}")
                             break
                         response.raise_for_status()
@@ -397,9 +397,6 @@ class OverpassAdapter(LeadSourceAdapter):
                             break
                         return data
                     except (httpx.TransportError, httpx.TimeoutException) as exc:
-                        if attempt + 1 < max_attempts:
-                            await asyncio.sleep(0.35)
-                            continue
                         errors.append(f"{mirror}: {exc}")
                         break
                     except (httpx.HTTPError, ValueError) as exc:

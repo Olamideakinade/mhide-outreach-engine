@@ -23,16 +23,88 @@ from app.services.normalization import (
 logger = logging.getLogger(__name__)
 
 _SEARCH_QUOTA_COOL_UNTIL: float = 0.0
+_PROVIDER_COOLDOWN: dict[str, float] = {}
 _SEARCH_CACHE: dict[tuple[str, str, int], tuple[float, list[dict[str, str]]]] = {}
 _SEARCH_CACHE_TTL_SECONDS: float = 7200.0
 _LAST_PROVIDER_STATUS: dict[str, dict[str, Any]] = {}
+_RUNTIME_CREDS_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_RUNTIME_CREDS_TTL_SECONDS: float = 12.0
+
+
+def reset_search_runtime_cache() -> None:
+    """Clear cached DB search keys and quota cooldowns immediately when keys are updated."""
+    global _SEARCH_QUOTA_COOL_UNTIL
+    _SEARCH_QUOTA_COOL_UNTIL = 0.0
+    _PROVIDER_COOLDOWN.clear()
+    _RUNTIME_CREDS_CACHE["ts"] = 0.0
+    _RUNTIME_CREDS_CACHE["data"] = None
+    _SEARCH_CACHE.clear()
+
+
+def _load_live_runtime_search_config(cfg: Settings) -> dict[str, str]:
+    """Read live search_api_provider, brave_api_key, yep_api_key from Neon/SQLite app_settings."""
+    now = time.time()
+    cached = _RUNTIME_CREDS_CACHE.get("data")
+    if cached is not None and (now - float(_RUNTIME_CREDS_CACHE.get("ts") or 0.0)) < _RUNTIME_CREDS_TTL_SECONDS:
+        return dict(cached)
+
+    db_provider = ""
+    db_brave = ""
+    db_yep = ""
+    if cfg.app_env != "test":
+        try:
+            from app.db import SessionLocal
+            from app.models import AppSetting
+
+            with SessionLocal() as db:
+                rows = (
+                    db.query(AppSetting)
+                    .filter(AppSetting.key.in_(("search_api_provider", "brave_api_key", "yep_api_key")))
+                    .all()
+                )
+                for row in rows:
+                    val = str(row.value_json or "").strip()
+                    if row.key == "search_api_provider":
+                        db_provider = val.lower()
+                    elif row.key == "brave_api_key":
+                        db_brave = val
+                    elif row.key == "yep_api_key":
+                        db_yep = val
+        except Exception as exc:
+            logger.debug("Could not load runtime search credentials from DB: %s", exc)
+
+    brave_key = (db_brave or cfg.search_api_key or "").strip()
+    yep_key = (db_yep or cfg.yep_api_key or "").strip()
+    provider = (db_provider or cfg.search_api_provider or "").strip().lower()
+    if provider in ("", "none"):
+        if yep_key:
+            provider = "yep"
+        elif brave_key:
+            provider = "brave"
+        else:
+            provider = "ddgs"
+
+    resolved = {
+        "provider": provider,
+        "brave_key": brave_key,
+        "yep_key": yep_key,
+    }
+    _RUNTIME_CREDS_CACHE["ts"] = now
+    _RUNTIME_CREDS_CACHE["data"] = resolved
+    return dict(resolved)
 
 
 def get_search_provider_health() -> dict[str, Any]:
     """Return honest live search-provider status (never hiding quota exhaustion)."""
     now = time.time()
-    cool_remaining = max(0, int(_SEARCH_QUOTA_COOL_UNTIL - now))
+    cfg = get_settings()
+    rt = _load_live_runtime_search_config(cfg) if cfg.app_env != "test" else {"provider": cfg.search_api_provider}
+    active_prov = rt.get("provider") or "ddgs"
+    prov_cool = max(0, int(_PROVIDER_COOLDOWN.get(active_prov, 0.0) - now))
+    legacy_cool = max(0, int(_SEARCH_QUOTA_COOL_UNTIL - now))
+    cool_remaining = max(prov_cool, legacy_cool) if active_prov != "ddgs" else 0
     return {
+        "active_provider": active_prov,
         "quota_cooldown_seconds": cool_remaining,
         "quota_exhausted": cool_remaining > 0,
         "providers": dict(_LAST_PROVIDER_STATUS),
@@ -167,9 +239,129 @@ _MATCH_STOPWORDS = {
 }
 
 
-def _extract_business_name_from_title(title: str) -> str:
-    clean = re.split(r"\s*[|\-–—:]\s*", (title or "").strip(), maxsplit=1)[0].strip()
-    return clean[:120] if clean else (title or "").strip()[:120]
+_ENGLISH_NICHE_SEARCH_TERMS: dict[str, tuple[str, ...]] = {
+    "dentist": ("dental clinic", "dentist"),
+    "med_spa": ("med spa", "aesthetic clinic"),
+    "law_firm": ("law firm", "solicitors"),
+    "accountant": ("accountants", "tax advisor"),
+    "roofer_contractor": ("roofing contractor", "roofing company"),
+    "plumber": ("plumbing company", "plumber"),
+    "hvac": ("air conditioning company", "heating cooling"),
+    "real_estate": ("estate agents", "real estate agency"),
+    "boutique_hotel": ("boutique hotel", "independent hotel"),
+    "salon_spa": ("hair salon", "beauty salon"),
+    "interior_design": ("interior design studio", "interior designer"),
+    "clinic": ("physiotherapy clinic", "chiropractor clinic"),
+    "restaurant": ("independent restaurant", "bistro restaurant"),
+    "gym_fitness": ("pilates studio", "fitness studio"),
+}
+
+
+def _extract_marketplace_profile(url: str, title: str) -> tuple[str, str] | None:
+    """Detect individual business booking profiles on high-commission marketplaces (not category listicles).
+
+    Returns (platform_name, clean_business_name) when a URL is a single-merchant profile on
+    Treatwell, Fresha, Booksy, Vagaro, StyleSeat, or Linktree.
+    """
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        path = (parsed.path or "").strip("/")
+    except Exception:
+        return None
+    if not host or not path:
+        return None
+    path_low = path.lower()
+    # Reject category/search/location listing pages
+    if any(
+        seg in path_low
+        for seg in ("/lp/", "places/", "treatment-", "offer-type-", "hair-salons/in/", "/search", "/s/", "/cities/")
+    ):
+        return None
+
+    platform: str | None = None
+    if (host == "treatwell.co.uk" or host.startswith("treatwell.")) and path_low.startswith("place/"):
+        platform = "Treatwell"
+    elif host == "fresha.com" and (path_low.startswith("a/") or path_low.startswith("lvp/")):
+        platform = "Fresha"
+    elif host.startswith("booksy.com") and re.search(r"/\d+_", path_low):
+        platform = "Booksy"
+    elif host == "vagaro.com" and "/" not in path_low and path_low not in ("pro", "users", "login", "pricing"):
+        platform = "Vagaro"
+    elif host == "styleseat.com" and path_low.startswith("m/v/"):
+        platform = "StyleSeat"
+    elif host == "linktr.ee" and "/" not in path_low and len(path_low) >= 3:
+        platform = "Linktree"
+
+    if not platform:
+        return None
+    clean_name = _extract_business_name_from_title(title)
+    clean_name = re.sub(
+        r"\s*(?:on\s+)?(?:Treatwell|Fresha|Booksy|Vagaro|StyleSeat|Linktree)\b.*$",
+        "",
+        clean_name,
+        flags=re.I,
+    ).strip(" -|–—:")
+    if len(clean_name) < 3:
+        return None
+    return platform, clean_name
+
+
+_COUNTRY_QUERY_HINT: dict[str, str] = {
+    "GB": "UK",
+    "US": "USA",
+    "AE": "UAE",
+    "CA": "Canada",
+    "AU": "Australia",
+    "IE": "Ireland",
+    "NL": "Netherlands",
+    "DE": "Germany",
+    "FR": "France",
+    "ES": "Spain",
+    "IT": "Italy",
+    "CH": "Switzerland",
+    "SG": "Singapore",
+}
+
+
+def _extract_business_name_from_title(title: str, url: str = "", city: str = "") -> str:
+    parts = [p.strip() for p in re.split(r"\s*[|\-–—:]\s*", (title or "").strip()) if p.strip()]
+    if not parts:
+        return (title or "").strip()[:120]
+    if len(parts) == 1:
+        return parts[0][:120]
+
+    # When SEO titles put generic keywords first ("Hair Salon Birmingham | Cocking & Baker Hair"),
+    # prefer the segment that shares tokens with the domain label!
+    host_label = ""
+    if url:
+        try:
+            host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+            host_label = re.sub(r"[^a-z0-9]", "", host.split(".", 1)[0])
+        except Exception:
+            host_label = ""
+
+    city_toks = set(normalize_business_name(city).split()) if city else set()
+
+    def _segment_brand_score(seg: str, idx: int) -> int:
+        norm = normalize_business_name(seg)
+        toks = [t for t in norm.split() if len(t) >= 3]
+        if not toks:
+            return -10
+        distinctive = [t for t in toks if t not in _MATCH_STOPWORDS and t not in city_toks]
+        score = len(distinctive) * 3 - (1 if idx > 0 else 0)
+        if host_label:
+            compact = "".join(toks)
+            if len(compact) >= 5 and (compact in host_label or host_label in compact):
+                score += 20
+            elif any(t in host_label for t in distinctive if len(t) >= 4):
+                score += 14
+        if not distinctive:
+            score -= 6
+        return score
+
+    best = max(enumerate(parts), key=lambda pair: _segment_brand_score(pair[1], pair[0]))[1]
+    return best[:120] if best else parts[0][:120]
 
 
 def _host_is_directory(url: str) -> bool:
@@ -258,7 +450,7 @@ def _candidate_site_matches_business(
 
 
 class SearchAPIAdapter(LeadSourceAdapter):
-    """Plug-in adapter for documented free-tier search APIs (Brave / Google CSE)."""
+    """Multi-engine search adapter supporting Yep, Brave, Google CSE, and Free DDGS failover."""
 
     name = "search_api"
 
@@ -267,14 +459,31 @@ class SearchAPIAdapter(LeadSourceAdapter):
         *,
         provider: str | None = None,
         api_key: str | None = None,
+        yep_api_key: str | None = None,
         search_engine_id: str | None = None,
         timeout_seconds: float = 15.0,
         transport: httpx.AsyncBaseTransport | None = None,
         settings: Settings | None = None,
     ) -> None:
         cfg = settings or get_settings()
-        self.provider = (provider or cfg.search_api_provider or "none").strip().lower()
-        self.api_key = (api_key if api_key is not None else cfg.search_api_key).strip()
+        self._explicit_mode = any(
+            x is not None for x in (provider, api_key, yep_api_key, transport, settings)
+        ) or (cfg.app_env == "test")
+
+        if self._explicit_mode:
+            self.provider = (provider or cfg.search_api_provider or "none").strip().lower()
+            self.api_key = (api_key if api_key is not None else cfg.search_api_key).strip()
+            self.yep_key = (yep_api_key if yep_api_key is not None else cfg.yep_api_key).strip()
+            self.brave_key = self.api_key if self.provider == "brave" else cfg.search_api_key.strip()
+            if self.provider == "yep" and not self.yep_key and self.api_key:
+                self.yep_key = self.api_key
+        else:
+            rt = _load_live_runtime_search_config(cfg)
+            self.provider = rt["provider"]
+            self.brave_key = rt["brave_key"]
+            self.yep_key = rt["yep_key"]
+            self.api_key = self.yep_key if self.provider == "yep" else self.brave_key
+
         self.search_engine_id = (
             search_engine_id if search_engine_id is not None else cfg.search_engine_id
         ).strip()
@@ -283,13 +492,283 @@ class SearchAPIAdapter(LeadSourceAdapter):
 
     @property
     def is_configured(self) -> bool:
+        if not self._explicit_mode:
+            # Live runtime always has Yep, Brave, or free DDGS available
+            return True
         if self.provider == "brave":
             return bool(self.api_key)
+        if self.provider == "yep":
+            return bool(self.yep_key or self.api_key)
         if self.provider == "google_cse":
             return bool(self.api_key and self.search_engine_id)
         if self.provider == "ddgs":
             return True
         return False
+
+    def _provider_chain(self) -> list[str]:
+        """Return ordered providers to try (strict single-provider in explicit/test mode, full failover live)."""
+        if self._explicit_mode:
+            return [self.provider]
+        chain: list[str] = []
+        if self.provider == "yep" and self.yep_key:
+            chain.append("yep")
+        elif self.provider == "brave" and self.brave_key:
+            chain.append("brave")
+        elif self.provider == "google_cse" and self.api_key and self.search_engine_id:
+            chain.append("google_cse")
+        elif self.provider == "ddgs":
+            chain.append("ddgs")
+
+        # Automatic live failover across saved keys, then free DDGS
+        if self.yep_key and "yep" not in chain:
+            chain.append("yep")
+        if self.brave_key and "brave" not in chain:
+            chain.append("brave")
+        if "ddgs" not in chain:
+            chain.append("ddgs")
+        return chain
+
+    async def _query_single_provider(
+        self,
+        client: httpx.AsyncClient,
+        prov: str,
+        clean_q: str,
+        safe_count: int,
+    ) -> tuple[list[dict[str, str]], str, str | None]:
+        """Query one specific provider ('yep', 'brave', 'google_cse', or 'ddgs')."""
+        global _SEARCH_QUOTA_COOL_UNTIL
+        if prov == "ddgs":
+            items = await self._ddgs_fallback(clean_q, safe_count)
+            st = "ok" if items else "empty"
+            _LAST_PROVIDER_STATUS["ddgs"] = {
+                "status": st,
+                "detail": f"{len(items)} result(s)",
+                "updated_at": time.time(),
+            }
+            return items, st, None
+
+        if self._transport is None:
+            cool_until = _PROVIDER_COOLDOWN.get(prov, 0.0)
+            if time.time() < cool_until:
+                rem = int(cool_until - time.time())
+                _LAST_PROVIDER_STATUS[prov] = {
+                    "status": "quota_exhausted",
+                    "detail": f"Quota cooldown active ({rem}s remaining).",
+                    "updated_at": time.time(),
+                }
+                return [], "quota_exhausted", f"Quota cooldown active ({rem}s remaining)."
+
+        results: list[dict[str, str]] = []
+        max_attempts = 1 if self._transport is not None else 2
+        for attempt in range(max_attempts):
+            try:
+                if prov == "yep":
+                    key = self.yep_key or self.api_key
+                    if not key:
+                        return [], "disabled", "Yep API key missing."
+                    resp = await client.post(
+                        "https://platform.yep.com/api/search",
+                        headers={
+                            "Authorization": f"Bearer {key}",
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                        },
+                        json={"query": clean_q, "limit": safe_count},
+                    )
+                    if resp.status_code == 401:
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "auth_error",
+                            "detail": "HTTP 401 Unauthorized",
+                            "updated_at": time.time(),
+                        }
+                        return [], "auth_error", "HTTP 401 Unauthorized"
+                    if resp.status_code in (402, 403):
+                        if self._transport is None:
+                            _PROVIDER_COOLDOWN[prov] = time.time() + 1800
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "quota_exhausted",
+                            "detail": f"HTTP {resp.status_code}",
+                            "updated_at": time.time(),
+                        }
+                        return [], "quota_exhausted", f"HTTP {resp.status_code}"
+                    if resp.status_code == 429:
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.5 * (attempt + 1))
+                            continue
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "rate_limited",
+                            "detail": "HTTP 429",
+                            "updated_at": time.time(),
+                        }
+                        return [], "rate_limited", "HTTP 429"
+                    if resp.status_code in (500, 502, 503, 504):
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.4 * (attempt + 1))
+                            continue
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "error",
+                            "detail": f"HTTP {resp.status_code}",
+                            "updated_at": time.time(),
+                        }
+                        return [], "error", f"HTTP {resp.status_code}"
+                    resp.raise_for_status()
+                    data = resp.json()
+                    for item in (data.get("results") or data.get("data") or []):
+                        results.append(
+                            {
+                                "title": str(item.get("title") or ""),
+                                "url": str(item.get("url") or item.get("href") or ""),
+                                "snippet": str(item.get("snippet") or item.get("description") or ""),
+                            }
+                        )
+                elif prov == "brave":
+                    key = self.brave_key or self.api_key
+                    if not key:
+                        return [], "disabled", "Brave API key missing."
+                    resp = await client.get(
+                        "https://api.search.brave.com/res/v1/web/search",
+                        params={"q": clean_q, "count": safe_count},
+                        headers={
+                            "X-Subscription-Token": key,
+                            "Accept": "application/json",
+                        },
+                    )
+                    if resp.status_code == 401:
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "auth_error",
+                            "detail": "HTTP 401 Unauthorized",
+                            "updated_at": time.time(),
+                        }
+                        return [], "auth_error", "HTTP 401 Unauthorized"
+                    if resp.status_code in (402, 403):
+                        if self._transport is None:
+                            _PROVIDER_COOLDOWN[prov] = time.time() + 1800
+                            _SEARCH_QUOTA_COOL_UNTIL = _PROVIDER_COOLDOWN[prov]
+                            logger.warning(
+                                "Brave Search API returned HTTP %s; cooling Brave for 30m and failing over.",
+                                resp.status_code,
+                            )
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "quota_exhausted",
+                            "detail": f"HTTP {resp.status_code}",
+                            "updated_at": time.time(),
+                        }
+                        return [], "quota_exhausted", f"HTTP {resp.status_code}"
+                    if resp.status_code == 429:
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.5 * (attempt + 1))
+                            continue
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "rate_limited",
+                            "detail": "HTTP 429",
+                            "updated_at": time.time(),
+                        }
+                        return [], "rate_limited", "HTTP 429"
+                    if resp.status_code in (500, 502, 503, 504):
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.4 * (attempt + 1))
+                            continue
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "error",
+                            "detail": f"HTTP {resp.status_code}",
+                            "updated_at": time.time(),
+                        }
+                        return [], "error", f"HTTP {resp.status_code}"
+                    resp.raise_for_status()
+                    data = resp.json()
+                    for item in (data.get("web") or {}).get("results") or []:
+                        results.append(
+                            {
+                                "title": str(item.get("title") or ""),
+                                "url": str(item.get("url") or ""),
+                                "snippet": str(item.get("description") or ""),
+                            }
+                        )
+                elif prov == "google_cse":
+                    resp = await client.get(
+                        "https://www.googleapis.com/customsearch/v1",
+                        params={
+                            "key": self.api_key,
+                            "cx": self.search_engine_id,
+                            "q": clean_q,
+                            "num": min(safe_count, 10),
+                        },
+                    )
+                    if resp.status_code == 401:
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "auth_error",
+                            "detail": "HTTP 401 Unauthorized",
+                            "updated_at": time.time(),
+                        }
+                        return [], "auth_error", "HTTP 401 Unauthorized"
+                    if resp.status_code in (402, 403):
+                        if self._transport is None:
+                            _PROVIDER_COOLDOWN[prov] = time.time() + 1800
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "quota_exhausted",
+                            "detail": f"HTTP {resp.status_code}",
+                            "updated_at": time.time(),
+                        }
+                        return [], "quota_exhausted", f"HTTP {resp.status_code}"
+                    if resp.status_code == 429:
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.5 * (attempt + 1))
+                            continue
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "rate_limited",
+                            "detail": "HTTP 429",
+                            "updated_at": time.time(),
+                        }
+                        return [], "rate_limited", "HTTP 429"
+                    if resp.status_code in (500, 502, 503, 504):
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.4 * (attempt + 1))
+                            continue
+                        _LAST_PROVIDER_STATUS[prov] = {
+                            "status": "error",
+                            "detail": f"HTTP {resp.status_code}",
+                            "updated_at": time.time(),
+                        }
+                        return [], "error", f"HTTP {resp.status_code}"
+                    resp.raise_for_status()
+                    data = resp.json()
+                    for item in data.get("items") or []:
+                        results.append(
+                            {
+                                "title": str(item.get("title") or ""),
+                                "url": str(item.get("link") or ""),
+                                "snippet": str(item.get("snippet") or ""),
+                            }
+                        )
+                break
+            except (httpx.TimeoutException, TimeoutError) as exc:
+                if attempt + 1 < max_attempts:
+                    await asyncio.sleep(0.35)
+                    continue
+                _LAST_PROVIDER_STATUS[prov] = {
+                    "status": "timeout",
+                    "detail": str(exc)[:120],
+                    "updated_at": time.time(),
+                }
+                return [], "timeout", str(exc)[:120]
+            except httpx.HTTPError as exc:
+                if attempt + 1 < max_attempts:
+                    await asyncio.sleep(0.35)
+                    continue
+                _LAST_PROVIDER_STATUS[prov] = {
+                    "status": "error",
+                    "detail": str(exc)[:120],
+                    "updated_at": time.time(),
+                }
+                return [], "error", str(exc)[:120]
+
+        st = "ok" if results else "empty"
+        _LAST_PROVIDER_STATUS[prov] = {
+            "status": st,
+            "detail": f"{len(results)} result(s)",
+            "updated_at": time.time(),
+        }
+        return results, st, None
 
     async def search_with_status(
         self, query: str, *, count: int = 10
@@ -299,200 +778,50 @@ class SearchAPIAdapter(LeadSourceAdapter):
         Statuses: 'ok' | 'empty' | 'disabled' | 'quota_exhausted' | 'auth_error'
                   | 'rate_limited' | 'timeout' | 'error'
         """
-        global _SEARCH_QUOTA_COOL_UNTIL
         clean_q = (query or "").strip()
         if not clean_q:
             return [], "empty", None
+
+        safe_count = max(1, min(count, 20))
         if not self.is_configured:
             _LAST_PROVIDER_STATUS[self.provider or "none"] = {
                 "status": "disabled",
                 "detail": f"Search provider '{self.provider}' is not configured.",
                 "updated_at": time.time(),
             }
-            if self._transport is None:
-                results = await self._ddgs_fallback(clean_q, safe_count)
-                if results:
-                    _SEARCH_CACHE[cache_key] = (time.time(), results)
-                    return results, "ok", "ddgs_fallback"
             return [], "disabled", f"Search provider '{self.provider}' is not configured."
 
-        safe_count = max(1, min(count, 20))
         cache_key = (self.provider, clean_q.lower(), safe_count)
-        # Only use process cache on real network calls (never leak across mock transport tests)
         if self._transport is None:
             cached = _SEARCH_CACHE.get(cache_key)
             if cached and (time.time() - cached[0]) < _SEARCH_CACHE_TTL_SECONDS:
                 res = cached[1]
                 return res, ("ok" if res else "empty"), "cached"
-            if time.time() < _SEARCH_QUOTA_COOL_UNTIL and self.provider != "ddgs":
-                rem = int(_SEARCH_QUOTA_COOL_UNTIL - time.time())
-                _LAST_PROVIDER_STATUS[self.provider] = {
-                    "status": "quota_exhausted",
-                    "detail": f"Quota cooldown active ({rem}s remaining).",
-                    "updated_at": time.time(),
-                }
-                results = await self._ddgs_fallback(clean_q, safe_count)
-                if results:
-                    _SEARCH_CACHE[cache_key] = (time.time(), results)
-                    return results, "ok", "ddgs_fallback"
-                return [], "quota_exhausted", f"Quota cooldown active ({rem}s remaining)."
 
+        chain = self._provider_chain()
+        last_status = "empty"
+        last_err: str | None = None
         results: list[dict[str, str]] = []
-        max_attempts = 1 if self._transport is not None else 2
+
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds, transport=self._transport
         ) as client:
-            for attempt in range(max_attempts):
-                try:
-                    if self.provider == "brave":
-                        resp = await client.get(
-                            "https://api.search.brave.com/res/v1/web/search",
-                            params={"q": clean_q, "count": safe_count},
-                            headers={
-                                "X-Subscription-Token": self.api_key,
-                                "Accept": "application/json",
-                            },
-                        )
-                        if resp.status_code == 401:
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "auth_error",
-                                "detail": "HTTP 401 Unauthorized",
-                                "updated_at": time.time(),
-                            }
-                            break
-                        if resp.status_code in (402, 403):
-                            if self._transport is None:
-                                _SEARCH_QUOTA_COOL_UNTIL = time.time() + 6 * 3600
-                                logger.warning(
-                                    "Brave Search API quota exhausted (HTTP %s); pausing Search API calls for 6h and falling back to free DDGS.",
-                                    resp.status_code,
-                                )
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "quota_exhausted",
-                                "detail": f"HTTP {resp.status_code}",
-                                "updated_at": time.time(),
-                            }
-                            break
-                        if resp.status_code == 429:
-                            if attempt + 1 < max_attempts:
-                                await asyncio.sleep(0.6 * (attempt + 1))
-                                continue
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "rate_limited",
-                                "detail": "HTTP 429",
-                                "updated_at": time.time(),
-                            }
-                            return [], "rate_limited", "HTTP 429"
-                        if resp.status_code in (500, 502, 503, 504):
-                            if attempt + 1 < max_attempts:
-                                await asyncio.sleep(0.5 * (attempt + 1))
-                                continue
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "error",
-                                "detail": f"HTTP {resp.status_code}",
-                                "updated_at": time.time(),
-                            }
-                            return [], "error", f"HTTP {resp.status_code}"
-                        resp.raise_for_status()
-                        data = resp.json()
-                        for item in (data.get("web") or {}).get("results") or []:
-                            results.append(
-                                {
-                                    "title": str(item.get("title") or ""),
-                                    "url": str(item.get("url") or ""),
-                                    "snippet": str(item.get("description") or ""),
-                                }
-                            )
-                    elif self.provider == "google_cse":
-                        resp = await client.get(
-                            "https://www.googleapis.com/customsearch/v1",
-                            params={
-                                "key": self.api_key,
-                                "cx": self.search_engine_id,
-                                "q": clean_q,
-                                "num": min(safe_count, 10),
-                            },
-                        )
-                        if resp.status_code == 401:
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "auth_error",
-                                "detail": "HTTP 401 Unauthorized",
-                                "updated_at": time.time(),
-                            }
-                            return [], "auth_error", "HTTP 401 Unauthorized"
-                        if resp.status_code in (402, 403):
-                            if self._transport is None:
-                                _SEARCH_QUOTA_COOL_UNTIL = time.time() + 6 * 3600
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "quota_exhausted",
-                                "detail": f"HTTP {resp.status_code}",
-                                "updated_at": time.time(),
-                            }
-                            return [], "quota_exhausted", f"HTTP {resp.status_code}"
-                        if resp.status_code == 429:
-                            if attempt + 1 < max_attempts:
-                                await asyncio.sleep(0.6 * (attempt + 1))
-                                continue
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "rate_limited",
-                                "detail": "HTTP 429",
-                                "updated_at": time.time(),
-                            }
-                            return [], "rate_limited", "HTTP 429"
-                        if resp.status_code in (500, 502, 503, 504):
-                            if attempt + 1 < max_attempts:
-                                await asyncio.sleep(0.5 * (attempt + 1))
-                                continue
-                            _LAST_PROVIDER_STATUS[self.provider] = {
-                                "status": "error",
-                                "detail": f"HTTP {resp.status_code}",
-                                "updated_at": time.time(),
-                            }
-                            return [], "error", f"HTTP {resp.status_code}"
-                        resp.raise_for_status()
-                        data = resp.json()
-                        for item in data.get("items") or []:
-                            results.append(
-                                {
-                                    "title": str(item.get("title") or ""),
-                                    "url": str(item.get("link") or ""),
-                                    "snippet": str(item.get("snippet") or ""),
-                                }
-                            )
+            for prov in chain:
+                batch, st, err = await self._query_single_provider(
+                    client, prov, clean_q, safe_count
+                )
+                last_status = st
+                last_err = err
+                if batch:
+                    results = batch
+                    self._last_used_provider = prov
                     break
-                except (httpx.TimeoutException, TimeoutError) as exc:
-                    if attempt + 1 < max_attempts:
-                        await asyncio.sleep(0.4)
-                        continue
-                    _LAST_PROVIDER_STATUS[self.provider] = {
-                        "status": "timeout",
-                        "detail": str(exc)[:120],
-                        "updated_at": time.time(),
-                    }
-                    return [], "timeout", str(exc)[:120]
-                except httpx.HTTPError as exc:
-                    if attempt + 1 < max_attempts:
-                        await asyncio.sleep(0.4)
-                        continue
-                    _LAST_PROVIDER_STATUS[self.provider] = {
-                        "status": "error",
-                        "detail": str(exc)[:120],
-                        "updated_at": time.time(),
-                    }
-                    return [], "error", str(exc)[:120]
 
-        if not results and self._transport is None:
-            results = await self._ddgs_fallback(clean_q, safe_count)
-
-        if self._transport is None:
+        if self._transport is None and results:
             _SEARCH_CACHE[cache_key] = (time.time(), results)
-        status = "ok" if results else "empty"
-        _LAST_PROVIDER_STATUS[self.provider] = {
-            "status": status,
-            "detail": f"{len(results)} result(s)",
-            "updated_at": time.time(),
-        }
-        return results, status, None
+        if results:
+            return results, "ok", None
+        return [], last_status, last_err
 
     async def _ddgs_fallback(self, query: str, max_results: int) -> list[dict[str, str]]:
         """Free zero-API-key metasearch fallback via ddgs."""
@@ -544,53 +873,78 @@ class SearchAPIAdapter(LeadSourceAdapter):
             is_listicle_or_directory_name,
         )
 
-        niche_term = niche_key.replace("_", " ")
+        eng_terms = _ENGLISH_NICHE_SEARCH_TERMS.get(
+            niche_key, (niche_key.replace("_", " "),)
+        )
+        primary_term = eng_terms[0]
+        secondary_term = eng_terms[1] if len(eng_terms) > 1 else eng_terms[0]
         cc = (country_code or "").strip().upper()
         lang_code = _COUNTRY_LANG_MAP.get(cc)
         local_term = (_LOCALIZED_NICHE_TERMS.get(lang_code or "") or {}).get(niche_key)
 
-        # Multi-angle global pain-first search: native local-language query + independent contact/appointment pages + link-in-bio/social businesses
+        country_hint = _COUNTRY_QUERY_HINT.get(cc, cc)
+        # Clean natural queries first (work cleanly across Yep, Brave, Google CSE & DDGS)
         queries: list[str] = []
         if local_term:
-            queries.append(f"{local_term} {city} -yelp -tripadvisor".strip())
-        queries.append(f'{niche_term} {city} ("contact" OR "appointment" OR "book") -yelp -tripadvisor -yellowpages'.strip())
-        queries.append(f'{niche_term} {city} (site:linktr.ee OR "http://" OR "coming soon") -yelp'.strip())
-        queries.append(f"{niche_term} {city} {cc}".strip())
-        per_query = min(max(limit, 10), 20)
+            queries.append(f"{local_term} {city}".strip())
+        queries.append(f"{primary_term} {city} {country_hint}".strip())
+        queries.append(f"{secondary_term} {city} {country_hint} contact".strip())
+        queries.append(f"{primary_term} {city} book appointment".strip())
+        queries.append(f"{primary_term} {city}".strip())
+
+        per_query = min(max(limit, 12), 20)
         raw_items: list[dict[str, str]] = []
         seen_urls: set[str] = set()
+        usable_candidates = 0
         for q in queries:
             batch = await self._search_raw(q, count=per_query)
             for it in batch:
                 u = (it.get("url") or "").strip()
+                t = (it.get("title") or "").strip()
                 if u and u not in seen_urls:
                     seen_urls.add(u)
                     raw_items.append(it)
-            if len(raw_items) >= limit * 2:
+                    if not _host_is_directory(u) or _extract_marketplace_profile(u, t) is not None:
+                        usable_candidates += 1
+            if usable_candidates >= limit + 8:
                 break
 
         leads: list[RawLead] = []
         seen_roots: set[str] = set()
+        active_src = getattr(self, "_last_used_provider", None) or self.provider
 
         for item in raw_items:
             url = item.get("url", "").strip()
             title = item.get("title", "").strip()
             snippet = item.get("snippet", "").strip()
-            if not url or not title or _host_is_directory(url):
+            if not url or not title:
                 continue
             if is_listicle_or_directory_name(title):
                 continue
 
-            website_url, root, social_url = split_website_and_social(url)
-            dedupe_key = root or (social_url.lower() if social_url else "")
+            mp_profile = _extract_marketplace_profile(url, title)
+            if _host_is_directory(url) and mp_profile is None:
+                continue
+
+            meta_payload: dict[str, Any] = {"search_snippet": snippet[:300]}
+            if mp_profile is not None:
+                mp_platform, mp_name = mp_profile
+                website_url, root, social_url = None, None, url
+                dedupe_key = f"mp::{mp_platform.lower()}::{normalize_business_name(mp_name)}"
+                name = mp_name
+                meta_payload["marketplace_platform"] = mp_platform
+                meta_payload["marketplace_commission_trap"] = True
+            else:
+                website_url, root, social_url = split_website_and_social(url)
+                dedupe_key = root or (social_url.lower() if social_url else "")
+                name = _extract_business_name_from_title(title, url=url, city=city)
+
             if not dedupe_key or (not website_url and not social_url):
                 continue
             if dedupe_key in seen_roots:
                 continue
             if root and country_code and not is_domain_country_compatible(root, country_code):
                 continue
-
-            name = _extract_business_name_from_title(title)
             if len(name) < 2 or is_generic_facility_name(name) or is_listicle_or_directory_name(name):
                 continue
 
@@ -601,7 +955,6 @@ class SearchAPIAdapter(LeadSourceAdapter):
             phone = phone_matches[0].strip() if phone_matches and len(re.sub(r"\D", "", phone_matches[0])) >= 8 else None
             ref = hashlib.sha256((website_url or social_url or url).encode("utf-8")).hexdigest()[:16]
 
-            meta_payload: dict[str, Any] = {"search_snippet": snippet[:300]}
             snip_rating, snip_reviews = extract_rating_from_text(f"{title} {snippet}")
             if snip_rating is not None and snip_reviews is not None:
                 meta_payload["google_rating"] = snip_rating
@@ -612,7 +965,7 @@ class SearchAPIAdapter(LeadSourceAdapter):
 
             leads.append(
                 RawLead(
-                    source=f"search_{self.provider}",
+                    source=f"search_{active_src}",
                     source_ref=ref,
                     business_name=name,
                     niche_key=niche_key,

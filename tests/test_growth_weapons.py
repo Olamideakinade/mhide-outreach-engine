@@ -451,3 +451,155 @@ def test_bulk_suppress_and_delete_checked_mails_and_leads(tmp_path, monkeypatch)
     r_del_sup = client.delete(f"/suppression/{first_sup_id}")
     assert r_del_sup.status_code == 200
     get_settings.cache_clear()
+
+
+def test_yep_search_adapter_brand_extraction_and_marketplace_escape() -> None:
+    from app.adapters.search_api import (
+        SearchAPIAdapter,
+        _extract_business_name_from_title,
+        _extract_marketplace_profile,
+    )
+
+    # Smart brand segment picker prefers segment matching domain over generic SEO prefix
+    assert (
+        _extract_business_name_from_title(
+            "Hair Salon Birmingham | Cocking & Baker Hair",
+            url="https://www.cockingbakerhair.com/",
+            city="Birmingham",
+        )
+        == "Cocking & Baker Hair"
+    )
+    assert (
+        _extract_business_name_from_title(
+            "Interieurarchitect Amsterdam - Daudi Concepts",
+            url="https://daudiconcepts.nl/interieurarchitect-amsterdam/",
+            city="Amsterdam",
+        )
+        == "Daudi Concepts"
+    )
+
+    # Individual Treatwell/Fresha profiles are captured; category listing pages are rejected
+    mp = _extract_marketplace_profile(
+        "https://www.treatwell.co.uk/place/hush-hair-beauty/",
+        "Hush Hair & Beauty on Treatwell",
+    )
+    assert mp == ("Treatwell", "Hush Hair & Beauty")
+    assert (
+        _extract_marketplace_profile(
+            "https://www.fresha.com/lp/en/bt/hair-salons/in/gb-birmingham",
+            "Best Hair Salons in Birmingham",
+        )
+        is None
+    )
+
+    def fake_yep(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert "platform.yep.com/api/search" in str(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "results": [
+                    {
+                        "title": "Hair Salon Birmingham | Urban Roots Hair Studio",
+                        "url": "https://www.urbanrootshair.co.uk/",
+                        "snippet": "Independent salon in Birmingham · hello@urbanrootshair.co.uk · 4.9 (118 reviews)",
+                    },
+                    {
+                        "title": "Velvet Glow Salon on Treatwell",
+                        "url": "https://www.treatwell.co.uk/place/velvet-glow-salon/",
+                        "snippet": "Book online in Birmingham.",
+                    },
+                ],
+            },
+        )
+
+    adapter = SearchAPIAdapter(
+        provider="yep",
+        yep_api_key="sk_test_yep_key",
+        transport=httpx.MockTransport(fake_yep),
+    )
+    assert adapter.is_configured is True
+    found = asyncio.run(
+        adapter.discover(
+            city="Birmingham",
+            country_code="GB",
+            timezone="Europe/London",
+            niche_key="salon_spa",
+            limit=5,
+        )
+    )
+    assert len(found) == 2
+    assert found[0].business_name == "Urban Roots Hair Studio"
+    assert found[0].email == "hello@urbanrootshair.co.uk"
+    assert found[0].metadata.get("google_rating") == 4.9
+    assert found[1].business_name == "Velvet Glow Salon"
+    assert found[1].website_url is None
+    assert found[1].metadata.get("marketplace_platform") == "Treatwell"
+    assert found[1].metadata.get("marketplace_commission_trap") is True
+
+
+def test_overview_exposes_warm_prospect_signals(tmp_path, monkeypatch) -> None:
+    from app.models import SendLog
+
+    db_path = tmp_path / "warm_sig.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DRY_RUN", "true")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "")
+    get_settings.cache_clear()
+
+    app = create_app()
+    engine = create_db_engine(f"sqlite:///{db_path}")
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+
+    def _override_db():
+        with SessionLocal() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="KL Dentists",
+            country_code="MY",
+            city="Kuala Lumpur",
+            timezone="Asia/Kuala_Lumpur",
+            niche_key="dentist",
+            status="active",
+        )
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            source="overpass",
+            source_ref="node/999",
+            business_name="One2Teeth",
+            normalized_name="one2teeth",
+            niche_key="dentist",
+            city="Kuala Lumpur",
+            country_code="MY",
+            timezone="Asia/Kuala_Lumpur",
+            need_score=84,
+            need_bucket="hot",
+            status="sent",
+            metadata_json={"audit_page_views": 2},
+        )
+        db.add(lead)
+        db.flush()
+        db.add(
+            SendLog(
+                log_date="2026-12-28",
+                event_type="audit_view",
+                lead_id=lead.id,
+                detail="One2Teeth (Kuala Lumpur) viewed live Audit Page (#2)",
+            )
+        )
+        db.commit()
+
+    client = TestClient(app)
+    ov = client.get("/overview").json()
+    assert len(ov["warm_signals"]) == 1
+    assert ov["warm_signals"][0]["business_name"] == "One2Teeth"
+    assert "Viewed Audit 2x" in ov["warm_signals"][0]["signal_label"]
+    get_settings.cache_clear()

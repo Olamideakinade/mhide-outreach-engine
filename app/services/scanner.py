@@ -352,6 +352,9 @@ def classify_lead_situation(lead: Lead) -> tuple[str, str]:
     meta = lead.metadata_json or {}
     if meta.get("mobile_app_opportunity") or lead.opportunity_type == "MOBILE_APP_OPPORTUNITY":
         return "mobile_app", "Mobile App Candidate"
+    if meta.get("marketplace_commission_trap") and not lead.website_url:
+        plat = str(meta.get("marketplace_platform") or "Marketplace")
+        return "marketplace_trap", f"{plat} Booking Only"
     if not lead.website_url:
         if lead.social_url:
             return "social_only", "Social Only"

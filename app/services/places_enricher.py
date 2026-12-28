@@ -311,6 +311,52 @@ def compute_review_boost(rating: float | None, review_count: int | None) -> tupl
     return 0, None
 
 
+async def lookup_rating_via_search_adapter(
+    business_name: str,
+    city: str,
+    *,
+    adapter: Any | None = None,
+) -> PlaceSignal | None:
+    """Multi-engine snippet rating & pain-signal lookup via Yep / Brave / DDGS."""
+    from app.adapters.search_api import SearchAPIAdapter
+
+    active = adapter or SearchAPIAdapter()
+    if not active.is_configured:
+        return None
+    try:
+        results = await active._search_raw(f'"{business_name}" {city} reviews', count=6)
+    except Exception:
+        return None
+
+    found_rating: float | None = None
+    found_count: int | None = None
+    found_social: str | None = None
+    pain_signals: list[str] = []
+
+    for item in results:
+        url = str(item.get("url") or "").strip()
+        snippet = " ".join(str(item.get(k) or "") for k in ("title", "snippet"))
+        if found_rating is None:
+            rating, count = extract_rating_from_text(snippet)
+            if rating is not None and count is not None:
+                found_rating, found_count = rating, count
+        if found_social is None and any(d in url.lower() for d in ("instagram.com/", "facebook.com/")):
+            found_social = url
+        for hit in extract_review_pain_signals(snippet):
+            if hit not in pain_signals:
+                pain_signals.append(hit)
+
+    if found_rating is not None or pain_signals or found_social:
+        return PlaceSignal(
+            rating=found_rating,
+            review_count=found_count,
+            social_url=found_social,
+            pain_signals=pain_signals or None,
+            source=f"search_{active.provider}_snippets",
+        )
+    return None
+
+
 async def enrich_lead_reviews(
     db: Session,
     lead: Lead,
@@ -333,12 +379,18 @@ async def enrich_lead_reviews(
             api_key=cfg.google_places_api_key,
             transport=transport,
         )
-    elif cfg.search_api_provider == "brave" and cfg.search_api_key.strip():
-        signal = await lookup_rating_via_brave(
+    elif transport is not None or settings is not None or cfg.app_env == "test":
+        if cfg.search_api_provider == "brave" and cfg.search_api_key.strip():
+            signal = await lookup_rating_via_brave(
+                lead.business_name,
+                lead.city,
+                api_key=cfg.search_api_key,
+                transport=transport,
+            )
+    else:
+        signal = await lookup_rating_via_search_adapter(
             lead.business_name,
             lead.city,
-            api_key=cfg.search_api_key,
-            transport=transport,
         )
 
     if signal is None:
@@ -495,11 +547,19 @@ async def run_campaign_places_enrichment(
     if campaign is None:
         raise ValueError(f"Campaign {campaign_id} not found.")
 
-    source_used = (
-        "google_places"
-        if cfg.google_places_api_key.strip()
-        else ("brave_snippets" if cfg.search_api_provider == "brave" and cfg.search_api_key.strip() else "none")
-    )
+    if cfg.google_places_api_key.strip():
+        source_used = "google_places"
+    elif transport is not None or settings is not None or cfg.app_env == "test":
+        source_used = (
+            "brave_snippets"
+            if cfg.search_api_provider == "brave" and cfg.search_api_key.strip()
+            else "none"
+        )
+    else:
+        from app.adapters.search_api import SearchAPIAdapter
+
+        live_search = SearchAPIAdapter()
+        source_used = f"search_{live_search.provider}_snippets" if live_search.is_configured else "none"
     summary = PlacesEnrichSummary(campaign_id=campaign_id, source_used=source_used)
     if source_used == "none":
         return summary
