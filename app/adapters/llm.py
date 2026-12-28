@@ -104,8 +104,30 @@ def _niche_detail(niche_label: str) -> tuple[str, str]:
     return "business", "see what you offer and get in touch"
 
 
+_APP_READY_KEYWORDS = (
+    "gym", "fitness", "pilates", "yoga", "sports", "padel", "tennis",
+    "med-spa", "medspa", "aesthetic", "salon", "barber", "spa", "nail", "tan",
+    "hotel", "boutique", "guest", "restaurant", "cafe",
+)
+
+
+def is_mobile_app_opportunity(ctx: CopyContext) -> bool:
+    """True when an established repeat-client business already has a good website and fits a custom mobile booking/loyalty app."""
+    if not ctx.website_url:
+        return False
+    spec = f"{ctx.inferred_specialty or ''} {ctx.niche_label or ''}".lower()
+    if not any(k in spec for k in _APP_READY_KEYWORDS):
+        return False
+    joined = " ".join(_filter_usable_reasons(ctx.audit_reasons)).lower()
+    if "mobile_app_opportunity" in joined:
+        return True
+    rating = ctx.google_rating or 0.0
+    reviews = ctx.google_review_count or 0
+    return rating >= 4.0 and reviews >= 15
+
+
 def classify_situation(ctx: CopyContext) -> str:
-    """Classify prospect situation (A–F) before selecting communication structure."""
+    """Classify prospect situation (A–F or APP) before selecting communication structure."""
     usable = _filter_usable_reasons(ctx.audit_reasons)
     joined = " ".join(usable).lower()
 
@@ -121,6 +143,8 @@ def classify_situation(ctx: CopyContext) -> str:
         return "C"
     if any(k in joined for k in ("copyright", "legacy builder")):
         return "B"
+    if is_mobile_app_opportunity(ctx):
+        return "APP"
     if ctx.audit_reasons and not usable:
         return "F"
     if ctx.website_url and ctx.need_score < 45:
@@ -338,6 +362,28 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
             f"Best,\n{sig}"
         )
 
+    # ---------- SITUATION APP: Established good-website repeat-client business -> Custom Mobile App ----------
+    elif situation == "APP":
+        rev_note = (
+            f" with {ctx.google_review_count:,} reviews"
+            if (ctx.google_review_count or 0) >= 15
+            else ""
+        )
+        subject_1 = f"Branded mobile app for {brand}"
+        body_1 = (
+            f"{greeting}\n\n"
+            f"I'm Mhide, a web and iOS mobile app developer. {brand}'s website already looks solid{rev_note}, "
+            f"so I'm not reaching out about a redesign.\n\n"
+            f"Have you thought about giving your regular clients in {city} a simple branded mobile app to {customer_action} and get repeat-booking reminders in one tap?\n\n"
+            f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
+        )
+        body_2 = (
+            f"{greeting}\n\n"
+            f"Quick follow-up on a lightweight branded iOS & Android booking app for {brand}.{proof_note} "
+            f"Would a short 3-bullet feature outline for your repeat clients be useful?\n\n"
+            f"Best,\n{sig}"
+        )
+
     # ---------- SITUATION E / F: Good site or thin research ----------
     else:
         subject_1 = f"{brand} website updates"
@@ -407,6 +453,9 @@ def build_factual_brief(ctx: CopyContext) -> dict[str, str]:
     elif situation == "B":
         opportunity = "Refresh presentation and structure so the site represents the business clearly today."
         rec, reason = "CONTACT", "Site shows signs of age or legacy builder setup."
+    elif situation == "APP":
+        opportunity = f"Offer a lightweight branded iOS/mobile booking & client-retention app so repeat clients can {customer_action} in one tap."
+        rec, reason = "CONTACT", "Established repeat-client business with active website — strong custom mobile app candidate."
     else:
         opportunity = "No strong redesign gap verified from automated checks alone."
         rec, reason = "SKIP", "Existing site looks fine or research is too thin to pitch a redesign."
@@ -475,6 +524,8 @@ def _situation_offer_hint(situation: str, raw_offer: str | None) -> str:
         return "a simple 1-page homepage outline showing how services, hours, and enquiries could sit in one clear place"
     if situation == "D":
         return "a quick written note on what's breaking the link and how to get a clean page live again"
+    if situation == "APP":
+        return "a short 3-bullet outline for a lightweight branded iOS/mobile booking and loyalty app for repeat clients (since their website is already solid)"
     if raw_offer and raw_offer.strip():
         return raw_offer.strip()
     return "a short 2-bullet note on the exact fix worth tackling first"
@@ -528,7 +579,8 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "2. PERSONAL GREETING & CLEAN PARAGRAPHS: Always start Step 1 with a short, natural greeting (`Hi Dr. Patel,` if `verified_decision_maker_name` is set, otherwise `Hi <Business> team,` or `Hi there,`), followed by a blank line. Break the body into 2–3 short readable paragraphs using `\\n\\n` (NEVER one dense wall of text). Use natural contractions (`don't`, `doesn't`, `I'm`, `I'd`) and NEVER start with stiff lines like 'I am writing to you regarding...'.\n"
         "3. CLEAR ROLE & SPECIFIC DETAIL: Mention one unmistakable detail from their dossier (street, hours, review count, or specific site finding) and weave in naturally that you're Mhide, an independent web developer, so the recipient immediately knows why you're reaching out.\n"
         "4. STRICT SKIP GATE: Set `recommendation` to 'SKIP' immediately if they are a B2B wholesale supplier, "
-        "government/university/conference page, franchise, OR `verified_audit_findings` is empty on an active site.\n\n"
+        "government/university/conference page, franchise, OR (`verified_audit_findings` is empty on an active site AND `situation_classification` is NOT 'APP'). "
+        "When `situation_classification` IS 'APP', their website is already solid and they are a high-repeat-client business — set `recommendation` to 'CONTACT' and pitch a lightweight branded iOS/mobile booking & loyalty app (NEVER pitch a website redesign!).\n\n"
         "PHASE 2 — SPECIFIC OFFER, PAST PROOF & STRICT BANS:\n"
         "- Focus on ONE genuine verified gap (discontinued `.business.site` 404 link, expired/down site, social-only with no standalone site, "
         "no website listed, HTTP 'Not Secure' warning, or specific mobile/booking friction).\n"

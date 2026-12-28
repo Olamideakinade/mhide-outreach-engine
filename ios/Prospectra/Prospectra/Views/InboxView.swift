@@ -5,7 +5,10 @@ struct InboxView: View {
     @State private var messages: [InboxMessageItem] = []
     @State private var isLoading = true
     @State private var isPolling = false
+    @State private var selectMode = false
+    @State private var checkedIds: Set<Int> = []
     @State private var selectedMessage: InboxMessageItem?
+    @State private var toast: String?
 
     private let inboxSyncTimer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
 
@@ -16,27 +19,57 @@ struct InboxView: View {
 
                 VStack(spacing: 14) {
                     // Header
-                    HStack {
+                    HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Inbox")
                                 .font(.system(size: 24, weight: .bold, design: .rounded))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
-                            Text("\(messages.count) client conversation(s)")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(ProspectraPalette.textSecondary)
+                            Text(
+                                selectMode
+                                    ? "\(checkedIds.count) mail(s) checked"
+                                    : "\(messages.count) client conversation(s)"
+                            )
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
                         }
                         Spacer()
+
+                        if !messages.isEmpty {
+                            Button {
+                                Haptics.tap()
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    if !selectMode {
+                                        selectMode = true
+                                    } else if checkedIds.count < messages.count {
+                                        checkedIds = Set(messages.map(\.id))
+                                    } else {
+                                        checkedIds.removeAll()
+                                        selectMode = false
+                                    }
+                                }
+                            } label: {
+                                Text(!selectMode ? "Select" : (checkedIds.count < messages.count ? "All" : "Done"))
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(selectMode ? Color.black : .white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Capsule().fill(selectMode ? ProspectraPalette.emerald : ProspectraPalette.surfaceHigh))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                        }
+
                         Button {
                             pollNow()
                         } label: {
                             HStack(spacing: 6) {
-                                if isPolling {
-                                    ProgressView().scaleEffect(0.8).tint(.white)
-                                } else {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                        .font(.system(size: 12, weight: .bold))
-                                }
-                                Text("Sync")
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .rotationEffect(.degrees(isPolling ? 360 : 0))
+                                    .animation(
+                                        isPolling ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default,
+                                        value: isPolling
+                                    )
+                                Text(isPolling ? "Syncing" : "Sync")
                                     .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                             }
                             .foregroundStyle(Color.black)
@@ -56,16 +89,16 @@ struct InboxView: View {
                         VStack(spacing: 14) {
                             ZStack {
                                 Circle()
-                                    .fill(ProspectraPalette.cobalt.opacity(0.14))
+                                    .fill(Color.white.opacity(0.08))
                                     .frame(width: 64, height: 64)
                                 Image(systemName: "tray.fill")
                                     .font(.system(size: 26))
-                                    .foregroundStyle(ProspectraPalette.brandGradient)
+                                    .foregroundStyle(.white)
                             }
                             Text("No Replies Yet")
                                 .font(.system(size: 18, weight: .bold, design: .rounded))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
-                            Text("When a business owner replies to your outreach, it lands here immediately with a one-tap AI response.")
+                            Text("When a business owner replies to your outreach, it lands here immediately with 1-tap Reply, Suppress, or Delete.")
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(ProspectraPalette.textSecondary)
                                 .multilineTextAlignment(.center)
@@ -78,19 +111,13 @@ struct InboxView: View {
                         ScrollView(showsIndicators: false) {
                             LazyVStack(spacing: 10) {
                                 ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                                    Button {
-                                        Haptics.tap()
-                                        selectedMessage = msg
-                                    } label: {
-                                        inboxRow(msg)
-                                    }
-                                    .buttonStyle(TactileButtonStyle(scale: 0.98))
-                                    .staggerEntrance(index: min(idx, 6))
-                                    .creativeScrollMotion()
+                                    inboxRow(msg)
+                                        .staggerEntrance(index: min(idx, 6))
+                                        .creativeScrollMotion()
                                 }
                             }
                             .padding(.horizontal, 18)
-                            .padding(.bottom, 104)
+                            .padding(.bottom, selectMode && !checkedIds.isEmpty ? 156 : 104)
                         }
                         .refreshable {
                             Haptics.tap()
@@ -99,48 +126,221 @@ struct InboxView: View {
                     }
                 }
                 .padding(.top, 10)
+
+                if selectMode && !checkedIds.isEmpty {
+                    VStack {
+                        Spacer()
+                        FloatingBulkActionBar(
+                            count: checkedIds.count,
+                            showApprove: false,
+                            onSuppress: { bulkSuppressChecked() },
+                            onDelete: { bulkDeleteChecked() },
+                            onCancel: {
+                                Haptics.tap()
+                                withAnimation {
+                                    checkedIds.removeAll()
+                                    selectMode = false
+                                }
+                            }
+                        )
+                        .padding(.bottom, 86)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             .navigationBarHidden(true)
-            .sheet(item: $selectedMessage) { msg in
-                ReplyComposerSheet(message: msg) {
-                    Task { await loadInbox() }
+            .overlay(alignment: .top) {
+                if let toast {
+                    Text(toast)
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .liquidGlassCapsule(interactive: false)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
+            }
+            .sheet(item: $selectedMessage) { msg in
+                ReplyComposerSheet(
+                    message: msg,
+                    onSent: { Task { await loadInbox() } },
+                    onSuppress: { suppressSingle(msg) },
+                    onDelete: { deleteSingle(msg) }
+                )
             }
         }
         .task { await loadInbox() }
         .onReceive(inboxSyncTimer) { _ in
+            guard !selectMode else { return }
             Task { await loadInbox() }
         }
     }
 
     private func inboxRow(_ msg: InboxMessageItem) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            BrandAvatarView(name: msg.businessName ?? msg.fromEmail ?? "CL", size: 42)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(msg.businessName ?? msg.fromEmail ?? "Prospect")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundStyle(ProspectraPalette.textPrimary)
-                        .lineLimit(1)
-                    Spacer()
-                    if let s = msg.sentiment {
-                        PillTag(
-                            text: s.uppercased(),
-                            color: s.lowercased().contains("pos") ? ProspectraPalette.emerald : ProspectraPalette.amber
-                        )
+        let isChecked = checkedIds.contains(msg.id)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                if selectMode {
+                    Button {
+                        toggleCheck(msg.id)
+                    } label: {
+                        AnimatedCheckCircle(checked: isChecked)
+                            .padding(.top, 6)
                     }
+                    .buttonStyle(.plain)
                 }
-                Text(msg.subject)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.9))
-                    .lineLimit(1)
-                Text(msg.body)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ProspectraPalette.textSecondary)
-                    .lineLimit(2)
+
+                BrandAvatarView(name: msg.businessName ?? msg.fromEmail ?? "CL", size: 42)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(msg.businessName ?? msg.fromEmail ?? "Prospect")
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundStyle(ProspectraPalette.textPrimary)
+                            .lineLimit(1)
+                        Spacer()
+                        if let s = msg.sentiment {
+                            PillTag(
+                                text: s.uppercased(),
+                                color: s.lowercased().contains("pos") ? ProspectraPalette.emerald : ProspectraPalette.amber
+                            )
+                        }
+                    }
+                    Text(msg.subject)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.9))
+                        .lineLimit(1)
+                    Text(msg.body)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .lineLimit(2)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selectMode {
+                    toggleCheck(msg.id)
+                } else {
+                    Haptics.tap()
+                    selectedMessage = msg
+                }
+            }
+
+            if !selectMode {
+                HStack(spacing: 8) {
+                    Button {
+                        Haptics.tap()
+                        selectedMessage = msg
+                    } label: {
+                        Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.white))
+                    }
+                    .buttonStyle(TactileButtonStyle())
+
+                    Button {
+                        suppressSingle(msg)
+                    } label: {
+                        Label("Suppress", systemImage: "hand.raised.slash.fill")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(ProspectraPalette.amber)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(ProspectraPalette.amber.opacity(0.14)))
+                    }
+                    .buttonStyle(TactileButtonStyle())
+
+                    Button {
+                        deleteSingle(msg)
+                    } label: {
+                        Image(systemName: "trash.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.coral)
+                            .padding(8.5)
+                            .background(Circle().fill(ProspectraPalette.coral.opacity(0.14)))
+                    }
+                    .buttonStyle(TactileButtonStyle())
+                }
             }
         }
         .designerCard(radius: 20, padding: 15)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(isChecked ? ProspectraPalette.emerald.opacity(0.7) : .clear, lineWidth: 1.4)
+        )
+    }
+
+    private func toggleCheck(_ id: Int) {
+        Haptics.tick()
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.72)) {
+            if checkedIds.contains(id) { checkedIds.remove(id) } else { checkedIds.insert(id) }
+        }
+    }
+
+    private func deleteSingle(_ msg: InboxMessageItem) {
+        Haptics.warning()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            messages.removeAll { $0.id == msg.id }
+            checkedIds.remove(msg.id)
+        }
+        showToast("Deleted mail")
+        Task {
+            try? await api.deleteInboxMessage(id: msg.id)
+        }
+    }
+
+    private func suppressSingle(_ msg: InboxMessageItem) {
+        Haptics.warning()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            messages.removeAll { $0.id == msg.id }
+            checkedIds.remove(msg.id)
+        }
+        showToast("Suppressed sender")
+        Task {
+            if let em = msg.fromEmail, !em.isEmpty {
+                try? await api.addSuppression(value: em, type: "email")
+            }
+            try? await api.bulkInboxAction(ids: [msg.id], action: "suppress")
+        }
+    }
+
+    private func bulkDeleteChecked() {
+        let ids = Array(checkedIds)
+        guard !ids.isEmpty else { return }
+        Haptics.warning()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+            messages.removeAll { checkedIds.contains($0.id) }
+            checkedIds.removeAll()
+            selectMode = false
+        }
+        showToast("Deleted \(ids.count) mail(s)")
+        Task {
+            try? await api.bulkInboxAction(ids: ids, action: "delete")
+        }
+    }
+
+    private func bulkSuppressChecked() {
+        let selected = messages.filter { checkedIds.contains($0.id) }
+        let ids = selected.map(\.id)
+        guard !ids.isEmpty else { return }
+        Haptics.warning()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+            messages.removeAll { checkedIds.contains($0.id) }
+            checkedIds.removeAll()
+            selectMode = false
+        }
+        showToast("Suppressed \(ids.count) sender(s)")
+        Task {
+            for m in selected {
+                if let em = m.fromEmail, !em.isEmpty {
+                    try? await api.addSuppression(value: em, type: "email")
+                }
+            }
+            try? await api.bulkInboxAction(ids: ids, action: "suppress")
+        }
     }
 
     private func loadInbox() async {
@@ -148,6 +348,7 @@ struct InboxView: View {
         if let list = try? await api.fetchInbox(limit: 50) {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                 self.messages = list
+                self.checkedIds = self.checkedIds.intersection(Set(list.map(\.id)))
             }
         }
         isLoading = false
@@ -160,18 +361,29 @@ struct InboxView: View {
             try? await api.pollInboxNow()
             await loadInbox()
             Haptics.success()
+            showToast("Inbox synced")
             isPolling = false
+        }
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { toast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation { toast = nil }
         }
     }
 }
 
-// MARK: - Reply Composer Sheet
+// MARK: - Reply Composer Sheet with Suppress & Delete
 
 private struct ReplyComposerSheet: View {
     @EnvironmentObject var api: APIClient
     @Environment(\.dismiss) var dismiss
     let message: InboxMessageItem
     let onSent: () -> Void
+    let onSuppress: () -> Void
+    let onDelete: () -> Void
 
     @State private var subject: String = ""
     @State private var bodyText: String = ""
@@ -187,6 +399,11 @@ private struct ReplyComposerSheet: View {
                             Text(message.businessName ?? message.fromEmail ?? "Prospect")
                                 .font(.system(size: 16, weight: .bold, design: .rounded))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
+                            if let em = message.fromEmail {
+                                Text(em)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(ProspectraPalette.textMuted)
+                            }
                             Text(message.body)
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(ProspectraPalette.textSecondary)
@@ -202,7 +419,7 @@ private struct ReplyComposerSheet: View {
                                 .font(.system(size: 14.5))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
                                 .scrollContentBackground(.hidden)
-                                .frame(minHeight: 190)
+                                .frame(minHeight: 175)
                                 .padding(12)
                                 .background(
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -214,7 +431,7 @@ private struct ReplyComposerSheet: View {
                             sendReply()
                         } label: {
                             HStack {
-                                if isSending { ProgressView().tint(.white) }
+                                if isSending { ProgressView().tint(.black) }
                                 Text("Send Reply")
                                     .font(.system(size: 15, weight: .semibold, design: .rounded))
                             }
@@ -225,6 +442,34 @@ private struct ReplyComposerSheet: View {
                         }
                         .buttonStyle(TactileButtonStyle())
                         .disabled(isSending || bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                onSuppress()
+                                dismiss()
+                            } label: {
+                                Label("Suppress Sender", systemImage: "hand.raised.slash.fill")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.amber)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Capsule().fill(ProspectraPalette.amber.opacity(0.14)))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+
+                            Button {
+                                onDelete()
+                                dismiss()
+                            } label: {
+                                Label("Delete Mail", systemImage: "trash.fill")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.coral)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Capsule().fill(ProspectraPalette.coral.opacity(0.14)))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                        }
                     }
                     .padding(18)
                 }

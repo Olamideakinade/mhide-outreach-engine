@@ -9,7 +9,10 @@ struct LeadsView: View {
     @State private var searchText = ""
     @State private var activeFilter: String = "all"
     @State private var isLoading = true
+    @State private var selectMode = false
+    @State private var checkedIds: Set<Int> = []
     @State private var selectedLead: LeadItem?
+    @State private var toast: String?
     @Namespace private var filterNS
 
     private let filters: [(String, String)] = [
@@ -26,30 +29,59 @@ struct LeadsView: View {
 
                 VStack(spacing: 14) {
                     // Header
-                    HStack {
+                    HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(telemetryRoute?.title ?? "Leads")
                                 .font(.system(size: 24, weight: .bold, design: .rounded))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
-                            Text("\(leads.count) businesses indexed")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(ProspectraPalette.textSecondary)
+                            Text(
+                                selectMode
+                                    ? "\(checkedIds.count) lead(s) checked"
+                                    : "\(leads.count) businesses indexed"
+                            )
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
                         }
                         Spacer()
+
                         if telemetryRoute != nil {
                             Button {
                                 Haptics.tap()
                                 telemetryRoute = nil
                                 Task { await loadLeads() }
                             } label: {
-                                Label("Clear Filter", systemImage: "xmark.circle.fill")
+                                Label("Clear", systemImage: "xmark.circle.fill")
                                     .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(ProspectraPalette.ice)
+                                    .foregroundStyle(.white)
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 6)
-                                    .background(Capsule().fill(ProspectraPalette.cobalt.opacity(0.18)))
+                                    .background(Capsule().fill(Color.white.opacity(0.14)))
                             }
                             .buttonStyle(.plain)
+                        }
+
+                        if !leads.isEmpty {
+                            Button {
+                                Haptics.tap()
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                    if !selectMode {
+                                        selectMode = true
+                                    } else if checkedIds.count < leads.count {
+                                        checkedIds = Set(leads.map(\.id))
+                                    } else {
+                                        checkedIds.removeAll()
+                                        selectMode = false
+                                    }
+                                }
+                            } label: {
+                                Text(!selectMode ? "Select" : (checkedIds.count < leads.count ? "All" : "Done"))
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(selectMode ? Color.black : .white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(selectMode ? ProspectraPalette.emerald : ProspectraPalette.surfaceHigh))
+                            }
+                            .buttonStyle(TactileButtonStyle())
                         }
                     }
                     .padding(.horizontal, 18)
@@ -107,7 +139,7 @@ struct LeadsView: View {
                                             .background {
                                                 if active {
                                                     Capsule()
-                                                        .fill(ProspectraPalette.cobalt)
+                                                        .fill(Color.white)
                                                         .matchedGeometryEffect(id: "lead_filter_pill", in: filterNS)
                                                 } else {
                                                     Capsule()
@@ -126,7 +158,7 @@ struct LeadsView: View {
                         }
                     }
 
-                    // Leads List (Revolut / Mercury clean rows)
+                    // Leads List
                     if isLoading && leads.isEmpty {
                         LuxuryPreloaderView()
                         Spacer()
@@ -151,8 +183,12 @@ struct LeadsView: View {
                             LazyVStack(spacing: 10) {
                                 ForEach(Array(leads.enumerated()), id: \.element.id) { idx, lead in
                                     Button {
-                                        Haptics.tap()
-                                        selectedLead = lead
+                                        if selectMode {
+                                            toggleCheck(lead.id)
+                                        } else {
+                                            Haptics.tap()
+                                            selectedLead = lead
+                                        }
                                     } label: {
                                         leadRow(lead)
                                     }
@@ -162,7 +198,7 @@ struct LeadsView: View {
                                 }
                             }
                             .padding(.horizontal, 18)
-                            .padding(.bottom, 104)
+                            .padding(.bottom, selectMode && !checkedIds.isEmpty ? 156 : 104)
                         }
                         .refreshable {
                             Haptics.tap()
@@ -171,12 +207,48 @@ struct LeadsView: View {
                     }
                 }
                 .padding(.top, 10)
+
+                if selectMode && !checkedIds.isEmpty {
+                    VStack {
+                        Spacer()
+                        FloatingBulkActionBar(
+                            count: checkedIds.count,
+                            showApprove: false,
+                            onSuppress: { bulkSuppressChecked() },
+                            onDelete: { bulkDeleteChecked() },
+                            onCancel: {
+                                Haptics.tap()
+                                withAnimation {
+                                    checkedIds.removeAll()
+                                    selectMode = false
+                                }
+                            }
+                        )
+                        .padding(.bottom, 86)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             .navigationBarHidden(true)
-            .sheet(item: $selectedLead) { lead in
-                LeadDetailSheet(lead: lead) {
-                    Task { await loadLeads() }
+            .overlay(alignment: .top) {
+                if let toast {
+                    Text(toast)
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .liquidGlassCapsule(interactive: false)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
+            }
+            .sheet(item: $selectedLead) { lead in
+                LeadDetailSheet(
+                    lead: lead,
+                    onUpdated: { Task { await loadLeads() } },
+                    onSuppress: { suppressSingle(lead) },
+                    onDelete: { deleteSingle(lead) }
+                )
             }
         }
         .task { await loadLeads() }
@@ -186,7 +258,12 @@ struct LeadsView: View {
     }
 
     private func leadRow(_ lead: LeadItem) -> some View {
-        HStack(spacing: 13) {
+        let isChecked = checkedIds.contains(lead.id)
+        return HStack(spacing: 13) {
+            if selectMode {
+                AnimatedCheckCircle(checked: isChecked)
+            }
+
             BrandAvatarView(name: lead.businessName, size: 44)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -197,7 +274,7 @@ struct LeadsView: View {
                         .lineLimit(1)
                     if lead.needBucket.lowercased() == "hot" {
                         Circle()
-                            .fill(ProspectraPalette.coral)
+                            .fill(ProspectraPalette.emerald)
                             .frame(width: 6, height: 6)
                     }
                 }
@@ -211,7 +288,7 @@ struct LeadsView: View {
                     if let email = lead.primaryEmail, !email.isEmpty {
                         Label("Email", systemImage: "envelope.fill")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(ProspectraPalette.ice)
+                            .foregroundStyle(.white.opacity(0.85))
                     }
                     if lead.whatsappCapable == true {
                         Label("WhatsApp", systemImage: "message.fill")
@@ -239,6 +316,71 @@ struct LeadsView: View {
             }
         }
         .designerCard(radius: 20, padding: 14)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(isChecked ? ProspectraPalette.emerald.opacity(0.7) : .clear, lineWidth: 1.4)
+        )
+    }
+
+    private func toggleCheck(_ id: Int) {
+        Haptics.tick()
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.72)) {
+            if checkedIds.contains(id) { checkedIds.remove(id) } else { checkedIds.insert(id) }
+        }
+    }
+
+    private func deleteSingle(_ lead: LeadItem) {
+        Haptics.warning()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            leads.removeAll { $0.id == lead.id }
+            checkedIds.remove(lead.id)
+        }
+        showToast("Deleted \(lead.businessName)")
+        Task {
+            try? await api.deleteLead(id: lead.id)
+        }
+    }
+
+    private func suppressSingle(_ lead: LeadItem) {
+        Haptics.warning()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            leads.removeAll { $0.id == lead.id }
+            checkedIds.remove(lead.id)
+        }
+        showToast("Suppressed \(lead.businessName)")
+        Task {
+            try? await api.bulkSuppressLeads(leads: [lead])
+        }
+    }
+
+    private func bulkDeleteChecked() {
+        let ids = Array(checkedIds)
+        guard !ids.isEmpty else { return }
+        Haptics.warning()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+            leads.removeAll { checkedIds.contains($0.id) }
+            checkedIds.removeAll()
+            selectMode = false
+        }
+        showToast("Deleted \(ids.count) lead(s)")
+        Task {
+            try? await api.bulkDeleteLeads(ids: ids)
+        }
+    }
+
+    private func bulkSuppressChecked() {
+        let selected = leads.filter { checkedIds.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        Haptics.warning()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+            leads.removeAll { checkedIds.contains($0.id) }
+            checkedIds.removeAll()
+            selectMode = false
+        }
+        showToast("Suppressed \(selected.count) lead(s)")
+        Task {
+            try? await api.bulkSuppressLeads(leads: selected)
+        }
     }
 
     private func loadLeads() async {
@@ -253,15 +395,24 @@ struct LeadsView: View {
             )
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                 self.leads = result
+                self.checkedIds = self.checkedIds.intersection(Set(result.map(\.id)))
             }
         } catch {
             // ignore transient error
         }
         isLoading = false
     }
+
+    private func showToast(_ text: String) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { toast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation { toast = nil }
+        }
+    }
 }
 
-// MARK: - Lead Detail Sheet
+// MARK: - Lead Detail Sheet with Suppress & Delete
 
 private struct LeadDetailSheet: View {
     @EnvironmentObject var api: APIClient
@@ -270,6 +421,8 @@ private struct LeadDetailSheet: View {
 
     let lead: LeadItem
     let onUpdated: () -> Void
+    let onSuppress: () -> Void
+    let onDelete: () -> Void
 
     @State private var dmScript: DMScriptResponse?
     @State private var busyAction: String?
@@ -281,7 +434,6 @@ private struct LeadDetailSheet: View {
                 ProspectraBackdrop()
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
-                        // Top Business Card
                         HStack(spacing: 14) {
                             BrandAvatarView(name: lead.businessName, size: 54)
                             VStack(alignment: .leading, spacing: 4) {
@@ -292,9 +444,9 @@ private struct LeadDetailSheet: View {
                                     .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(ProspectraPalette.textSecondary)
                                 HStack(spacing: 6) {
-                                    PillTag(text: lead.needBucket.uppercased(), color: lead.needBucket.lowercased() == "hot" ? ProspectraPalette.coral : ProspectraPalette.amber)
+                                    PillTag(text: lead.needBucket.uppercased(), color: lead.needBucket.lowercased() == "hot" ? ProspectraPalette.emerald : ProspectraPalette.amber)
                                     if let q = lead.qualificationLabel {
-                                        PillTag(text: q, color: ProspectraPalette.cobalt)
+                                        PillTag(text: q, color: .white)
                                     }
                                 }
                             }
@@ -302,7 +454,6 @@ private struct LeadDetailSheet: View {
                         }
                         .designerCard(radius: 22, padding: 16)
 
-                        // Contact & Website Facts
                         VStack(spacing: 12) {
                             infoRow(icon: "envelope.fill", label: "Email", value: lead.primaryEmail ?? "None found")
                             Divider().background(Color.white.opacity(0.06))
@@ -314,14 +465,13 @@ private struct LeadDetailSheet: View {
                         }
                         .designerCard(radius: 22, padding: 16)
 
-                        // Quick Actions
                         HStack(spacing: 10) {
                             Button {
                                 runVerifyWhatsApp()
                             } label: {
                                 Label(busyAction == "wa" ? "Checking…" : "Verify WA", systemImage: "checkmark.message.fill")
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color.black)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
                                     .background(Capsule().fill(ProspectraPalette.emerald))
@@ -350,7 +500,6 @@ private struct LeadDetailSheet: View {
                                 .padding(.horizontal, 4)
                         }
 
-                        // WhatsApp / DM Script
                         if let dm = dmScript {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
@@ -366,7 +515,7 @@ private struct LeadDetailSheet: View {
                                     } label: {
                                         Label("Copy", systemImage: "doc.on.doc")
                                             .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(ProspectraPalette.ice)
+                                            .foregroundStyle(.white)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -382,8 +531,8 @@ private struct LeadDetailSheet: View {
                                         openURL(url)
                                     } label: {
                                         Label("Open in WhatsApp", systemImage: "paperplane.fill")
-                                            .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(.white)
+                                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                                            .foregroundStyle(Color.black)
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 12)
                                             .background(Capsule().fill(ProspectraPalette.emerald))
@@ -393,6 +542,35 @@ private struct LeadDetailSheet: View {
                                 }
                             }
                             .designerCard(radius: 22, padding: 16)
+                        }
+
+                        // Suppress & Delete Lead Actions
+                        HStack(spacing: 10) {
+                            Button {
+                                onSuppress()
+                                dismiss()
+                            } label: {
+                                Label("Suppress Lead", systemImage: "hand.raised.slash.fill")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.amber)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Capsule().fill(ProspectraPalette.amber.opacity(0.14)))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+
+                            Button {
+                                onDelete()
+                                dismiss()
+                            } label: {
+                                Label("Delete Lead", systemImage: "trash.fill")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.coral)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Capsule().fill(ProspectraPalette.coral.opacity(0.14)))
+                            }
+                            .buttonStyle(TactileButtonStyle())
                         }
                     }
                     .padding(18)
@@ -415,7 +593,7 @@ private struct LeadDetailSheet: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(ProspectraPalette.cobalt)
+                .foregroundStyle(.white)
                 .frame(width: 22)
             Text(label)
                 .font(.system(size: 13, weight: .medium))

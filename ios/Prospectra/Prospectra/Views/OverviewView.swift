@@ -22,6 +22,8 @@ struct OverviewView: View {
     @State private var chartMode: Int = 0 // 0 = Curve, 1 = Bars
     @State private var selectedStage: String? = nil
     @State private var chartRevealed = false
+    @State private var revealedStageCount: Int = 0
+    @State private var dotHaloPulse = false
     @State private var progressAnimated: Double = 0
     @State private var heroDrag: CGSize = .zero
     @State private var burstTrigger = 0
@@ -221,20 +223,32 @@ struct OverviewView: View {
                     AnimatedRingGauge(
                         progress: targetProgress,
                         size: 58,
-                        lineWidth: 5,
-                        accent: sent >= cap ? ProspectraPalette.emerald : Color.white
+                        lineWidth: 5.5,
+                        accent: ProspectraPalette.emerald
                     )
                 }
 
-                // Crisp Monochrome Animated Progress Bar
+                // Crisp Animated Progress Bar with Emerald Glowing Leading Tip
                 GeometryReader { geo in
                     let fillW = max(8, geo.size.width * progressAnimated)
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(Color.white.opacity(0.12))
                         Capsule()
-                            .fill(Color.white)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white, ProspectraPalette.emerald],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
                             .frame(width: fillW)
+                            .overlay(alignment: .trailing) {
+                                Circle()
+                                    .fill(ProspectraPalette.emerald)
+                                    .frame(width: 6.5, height: 6.5)
+                                    .shadow(color: ProspectraPalette.emerald, radius: 5)
+                            }
                     }
                 }
                 .frame(height: 5)
@@ -403,14 +417,21 @@ struct OverviewView: View {
     // MARK: - Interactive Swift Charts Analytics Card with Animated Reveal
 
     private func analyticsChartCard(_ ov: OverviewResponse) -> some View {
-        let points: [FunnelChartPoint] = [
-            .init(stage: "Found",   value: chartRevealed ? ov.funnel.found : 0,          color: ProspectraPalette.sky),
-            .init(stage: "Hot",     value: chartRevealed ? ov.funnel.hot : 0,            color: ProspectraPalette.coral),
-            .init(stage: "Emails",  value: chartRevealed ? ov.funnel.verifiedEmails : 0, color: ProspectraPalette.aqua),
-            .init(stage: "Queue",   value: chartRevealed ? ov.funnel.draftsWaiting : 0,  color: ProspectraPalette.amber),
-            .init(stage: "Sent",    value: chartRevealed ? ov.funnel.sentTotal : 0,      color: ProspectraPalette.emerald),
-            .init(stage: "Replies", value: chartRevealed ? ov.funnel.replied : 0,        color: ProspectraPalette.ice),
+        let rawStages: [(String, Int, Color)] = [
+            ("Found",   ov.funnel.found,          ProspectraPalette.emerald),
+            ("Hot",     ov.funnel.hot,            ProspectraPalette.coral),
+            ("Emails",  ov.funnel.verifiedEmails, ProspectraPalette.emerald),
+            ("Queue",   ov.funnel.draftsWaiting,  ProspectraPalette.amber),
+            ("Sent",    ov.funnel.sentTotal,      ProspectraPalette.emerald),
+            ("Replies", ov.funnel.replied,        ProspectraPalette.emerald),
         ]
+        let points: [FunnelChartPoint] = rawStages.enumerated().map { idx, item in
+            .init(
+                stage: item.0,
+                value: idx < revealedStageCount ? item.1 : 0,
+                color: item.2
+            )
+        }
         let selectedPoint = points.first { $0.stage == selectedStage }
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -420,9 +441,9 @@ struct OverviewView: View {
                         .font(.system(size: 15.5, weight: .bold, design: .rounded))
                         .foregroundStyle(ProspectraPalette.textPrimary)
                     if let sp = selectedPoint {
-                        Text("\(sp.stage): \(sp.value)")
+                        Text("\(sp.stage) · \(sp.value)")
                             .font(.system(size: 12, weight: .bold, design: .rounded))
-                            .foregroundStyle(sp.color)
+                            .foregroundStyle(ProspectraPalette.emerald)
                             .transition(.opacity.combined(with: .scale))
                     } else {
                         Text("\(ov.funnel.campaigns) active campaign(s) · drag chart to inspect")
@@ -451,8 +472,8 @@ struct OverviewView: View {
             Chart(points) { pt in
                 if let selectedStage, selectedStage == pt.stage {
                     RuleMark(x: .value("Selected", selectedStage))
-                        .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                        .foregroundStyle(pt.color.opacity(0.75))
+                        .lineStyle(StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
+                        .foregroundStyle(ProspectraPalette.emerald.opacity(0.8))
                 }
 
                 if chartMode == 0 {
@@ -463,7 +484,7 @@ struct OverviewView: View {
                     .interpolationMethod(.catmullRom)
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.26), Color.white.opacity(0.01)],
+                            colors: [ProspectraPalette.emerald.opacity(0.24), Color.white.opacity(0.06), .clear],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -475,14 +496,29 @@ struct OverviewView: View {
                     )
                     .interpolationMethod(.catmullRom)
                     .lineStyle(StrokeStyle(lineWidth: 2.6, lineCap: .round))
-                    .foregroundStyle(ProspectraPalette.brandGradient)
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color.white, ProspectraPalette.emerald],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
 
+                    // Outer breathing emerald halo around each node
                     PointMark(
                         x: .value("Stage", pt.stage),
                         y: .value("Count", pt.value)
                     )
-                    .symbolSize(selectedStage == pt.stage ? 95 : 42)
-                    .foregroundStyle(selectedStage == pt.stage ? pt.color : .white)
+                    .symbolSize(selectedStage == pt.stage ? 185 : (dotHaloPulse ? 125 : 68))
+                    .foregroundStyle(ProspectraPalette.emerald.opacity(dotHaloPulse ? 0.16 : 0.34))
+
+                    // Crisp Emerald Green Core Dot
+                    PointMark(
+                        x: .value("Stage", pt.stage),
+                        y: .value("Count", pt.value)
+                    )
+                    .symbolSize(selectedStage == pt.stage ? 95 : 46)
+                    .foregroundStyle(ProspectraPalette.emerald)
                 } else {
                     BarMark(
                         x: .value("Stage", pt.stage),
@@ -491,7 +527,7 @@ struct OverviewView: View {
                     .cornerRadius(7)
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [pt.color, pt.color.opacity(0.38)],
+                            colors: [ProspectraPalette.emerald, Color.white.opacity(0.45)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -503,7 +539,8 @@ struct OverviewView: View {
             .onChange(of: selectedStage) { _, newVal in
                 if newVal != nil { Haptics.tick() }
             }
-            .animation(.spring(response: 0.65, dampingFraction: 0.78), value: chartRevealed)
+            .animation(.spring(response: 0.58, dampingFraction: 0.76), value: revealedStageCount)
+            .animation(.easeInOut(duration: 1.6), value: dotHaloPulse)
             .animation(.spring(response: 0.42, dampingFraction: 0.8), value: chartMode)
             .chartYAxis {
                 AxisMarks(position: .leading) { _ in
@@ -523,10 +560,20 @@ struct OverviewView: View {
             }
             .frame(height: 165)
             .onAppear {
-                guard !chartRevealed else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                    withAnimation(.spring(response: 0.72, dampingFraction: 0.78)) {
-                        chartRevealed = true
+                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
+                    dotHaloPulse = true
+                }
+                guard !chartRevealed else {
+                    revealedStageCount = 6
+                    return
+                }
+                chartRevealed = true
+                // Sequential wave cascade across the 6 pipeline dots
+                for step in 1...6 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Double(step) * 0.075) {
+                        withAnimation(.spring(response: 0.55, dampingFraction: 0.74)) {
+                            revealedStageCount = step
+                        }
                     }
                 }
             }

@@ -138,13 +138,22 @@ struct SettingsView: View {
                             }
 
                             if !suppressions.isEmpty {
-                                ForEach(suppressions.prefix(6)) { item in
-                                    HStack {
+                                ForEach(suppressions.prefix(12)) { item in
+                                    HStack(spacing: 10) {
                                         Text(item.value)
                                             .font(.system(size: 13, weight: .medium))
                                             .foregroundStyle(ProspectraPalette.textPrimary)
+                                            .lineLimit(1)
                                         Spacer()
                                         PillTag(text: item.entryType.uppercased(), color: ProspectraPalette.textSecondary)
+                                        Button {
+                                            removeSuppression(item)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 16))
+                                                .foregroundStyle(ProspectraPalette.coral.opacity(0.85))
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
                                     }
                                     .padding(.vertical, 4)
                                 }
@@ -255,10 +264,15 @@ struct SettingsView: View {
         Haptics.tap()
         isUpdating = true
         Task {
-            try? await api.updateRuntime(patch)
-            await loadAll()
-            Haptics.success()
-            showToast(label)
+            do {
+                try await api.updateRuntime(patch)
+                await loadAll()
+                Haptics.success()
+                showToast(label)
+            } catch {
+                Haptics.error()
+                showToast("Failed: \(error.localizedDescription)")
+            }
             isUpdating = false
         }
     }
@@ -267,10 +281,15 @@ struct SettingsView: View {
         Haptics.tap()
         isUpdating = true
         Task {
-            try? await api.updateAutopilot(patch)
-            await loadAll()
-            Haptics.success()
-            showToast(label)
+            do {
+                try await api.updateAutopilot(patch)
+                await loadAll()
+                Haptics.success()
+                showToast(label)
+            } catch {
+                Haptics.error()
+                showToast("Failed: \(error.localizedDescription)")
+            }
             isUpdating = false
         }
     }
@@ -285,6 +304,18 @@ struct SettingsView: View {
             await loadAll()
             Haptics.success()
             showToast("Blocked \(val)")
+        }
+    }
+
+    private func removeSuppression(_ item: SuppressionItem) {
+        Haptics.tap()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            suppressions.removeAll { $0.id == item.id }
+        }
+        Task {
+            try? await api.deleteSuppression(id: item.id)
+            await loadAll()
+            showToast("Unblocked \(item.value)")
         }
     }
 

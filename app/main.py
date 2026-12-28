@@ -2110,6 +2110,8 @@ def create_app() -> FastAPI:
             stmt = stmt.where(Sequence.state.in_(("draft", "approved", "active")))
         elif state:
             stmt = stmt.where(Sequence.state == state)
+        else:
+            stmt = stmt.where(Sequence.state != "discarded")
         if campaign_id is not None:
             stmt = stmt.where(Sequence.campaign_id == campaign_id)
         stmt = stmt.order_by(Sequence.id.desc()).limit(limit)
@@ -2171,7 +2173,10 @@ def create_app() -> FastAPI:
                 for msg in list(seq.messages):
                     if msg.status != "sent":
                         db.delete(msg)
-                db.delete(seq)
+                if has_sent:
+                    seq.state = "discarded"
+                else:
+                    db.delete(seq)
                 if lead is not None:
                     record_lead_tombstone(
                         db, lead, reason="already_emailed" if has_sent else "deleted"
@@ -2209,6 +2214,44 @@ def create_app() -> FastAPI:
             except (ValueError, PermissionError):
                 skipped += 1
         return {"approved": approved, "skipped": skipped}
+
+    @app.post("/sequences/bulk-suppress", tags=["copy"])
+    def bulk_suppress_sequences(
+        payload: BulkSequenceIdsRequest, db: Session = Depends(get_db)
+    ) -> dict[str, int]:
+        """Suppress recipient emails/domains for checked sequences and discard/delete open drafts."""
+        suppressed = 0
+        discarded = 0
+        for sid in payload.sequence_ids:
+            seq = db.get(Sequence, sid)
+            if seq is None:
+                continue
+            lead = seq.lead
+            values_to_block: list[tuple[str, str]] = []
+            if lead is not None:
+                for c in lead.contacts or []:
+                    clean_em = normalize_email(c.email)
+                    if clean_em:
+                        values_to_block.append((clean_em, "email"))
+                if lead.root_domain:
+                    values_to_block.append((lead.root_domain.strip().lower().removeprefix("www."), "domain"))
+            for val, etype in values_to_block:
+                exists = db.execute(
+                    select(SuppressionEntry).where(SuppressionEntry.value == val)
+                ).scalar_one_or_none()
+                if exists is None:
+                    db.add(SuppressionEntry(value=val, entry_type=etype, reason="manual_suppress"))
+                    suppressed += 1
+            for msg in list(seq.messages):
+                if msg.status != "sent":
+                    msg.status = "cancelled"
+            seq.state = "discarded"
+            discarded += 1
+            if lead is not None:
+                record_lead_tombstone(db, lead, reason="deleted")
+                lead.status = "suppressed"
+        db.commit()
+        return {"suppressed": suppressed, "discarded": discarded}
 
     @app.patch("/messages/{message_id}", tags=["copy"])
     def edit_draft_message(
@@ -2714,6 +2757,53 @@ def create_app() -> FastAPI:
                 }
             )
         return items
+
+    @app.delete("/inbox/{message_id}", tags=["outreach"])
+    def delete_inbox_message(message_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+        msg = db.get(Message, message_id)
+        if msg is None:
+            raise HTTPException(status_code=404, detail="Inbox message not found.")
+        db.delete(msg)
+        db.commit()
+        return {"deleted": True, "id": message_id}
+
+    @app.post("/inbox/bulk-action", tags=["outreach"])
+    def bulk_inbox_action(
+        payload: dict[str, Any], db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Delete or suppress checked inbox messages in bulk."""
+        raw_ids = payload.get("message_ids") or []
+        action = str(payload.get("action") or "delete").strip().lower()
+        deleted = 0
+        suppressed = 0
+        for mid in raw_ids:
+            msg = db.get(Message, int(mid))
+            if msg is None:
+                continue
+            seq = msg.sequence
+            lead = seq.lead if seq else None
+            if action == "suppress":
+                vals: list[tuple[str, str]] = []
+                if lead is not None:
+                    for c in lead.contacts or []:
+                        em = normalize_email(c.email)
+                        if em:
+                            vals.append((em, "email"))
+                    if lead.root_domain:
+                        vals.append((lead.root_domain.strip().lower().removeprefix("www."), "domain"))
+                for val, etype in vals:
+                    if db.execute(select(SuppressionEntry).where(SuppressionEntry.value == val)).scalar_one_or_none() is None:
+                        db.add(SuppressionEntry(value=val, entry_type=etype, reason="inbox_suppress"))
+                        suppressed += 1
+                if seq is not None:
+                    seq.state = "stopped"
+                if lead is not None:
+                    record_lead_tombstone(db, lead, reason="deleted")
+                    lead.status = "suppressed"
+            db.delete(msg)
+            deleted += 1
+        db.commit()
+        return {"action": action, "deleted": deleted, "suppressed": suppressed}
 
     @app.post("/inbox/{message_id}/reply", tags=["outreach"])
     def send_inbox_reply(
@@ -3380,6 +3470,46 @@ def create_app() -> FastAPI:
             }
             for r in rows
         ]
+
+    @app.post("/leads/bulk-suppress", tags=["leads"])
+    def bulk_suppress_leads(
+        payload: dict[str, Any], db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Suppress emails/domains for checked leads and remove/block them from outreach."""
+        raw_ids = [int(x) for x in (payload.get("lead_ids") or [])]
+        suppressed = 0
+        leads = db.execute(select(Lead).where(Lead.id.in_(raw_ids))).scalars().all() if raw_ids else []
+        for lead in leads:
+            vals: list[tuple[str, str]] = []
+            for c in lead.contacts or []:
+                em = normalize_email(c.email)
+                if em:
+                    vals.append((em, "email"))
+            if lead.root_domain:
+                vals.append((lead.root_domain.strip().lower().removeprefix("www."), "domain"))
+            for val, etype in vals:
+                if db.execute(select(SuppressionEntry).where(SuppressionEntry.value == val)).scalar_one_or_none() is None:
+                    db.add(SuppressionEntry(value=val, entry_type=etype, reason="manual_suppress"))
+                    suppressed += 1
+            for seq in lead.sequences or []:
+                for m in seq.messages or []:
+                    if m.status != "sent":
+                        m.status = "cancelled"
+                if seq.state in ("draft", "approved", "active"):
+                    seq.state = "stopped"
+            record_lead_tombstone(db, lead, reason="deleted")
+            lead.status = "suppressed"
+        db.commit()
+        return {"suppressed": suppressed, "leads_updated": len(leads)}
+
+    @app.delete("/suppression/{entry_id}", tags=["safety"])
+    def delete_suppression_entry(entry_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+        row = db.get(SuppressionEntry, entry_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Suppression entry not found.")
+        db.delete(row)
+        db.commit()
+        return {"deleted": True, "id": entry_id}
 
     @app.post("/suppression", tags=["safety"], status_code=201)
     def add_suppression_entry(

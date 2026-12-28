@@ -396,6 +396,7 @@ struct FloatingCapsuleDock: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
+                    .contentShape(Rectangle())
                     .background {
                         if isSelected {
                             Capsule()
@@ -413,46 +414,181 @@ struct FloatingCapsuleDock: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .liquidGlassCapsule(interactive: true)
+        .liquidGlassCapsule(interactive: false)
         .shadow(color: Color.black.opacity(0.5), radius: 20, x: 0, y: 10)
         .padding(.horizontal, 18)
         .padding(.bottom, 6)
     }
 }
 
-// MARK: - Monochrome Circular Quota Ring Gauge
+// MARK: - Emerald Green Circular Quota Ring Gauge with Breathing Halo & Tip Orb
 
 struct AnimatedRingGauge: View {
     let progress: Double
-    var size: CGFloat = 56
-    var lineWidth: CGFloat = 5
-    var accent: Color = .white
+    var size: CGFloat = 58
+    var lineWidth: CGFloat = 5.5
+    var accent: Color = ProspectraPalette.emerald
     @State private var animatedProgress: Double = 0
+    @State private var glowPulse = false
 
     var body: some View {
+        let clamped = max(0.03, min(animatedProgress, 1.0))
+        let tipAngle = (clamped * 360.0 - 90.0) * .pi / 180.0
+        let radius = size / 2.0
+
         ZStack {
+            // Subtle breathing emerald ambient halo
             Circle()
-                .stroke(Color.white.opacity(0.12), lineWidth: lineWidth)
+                .stroke(accent.opacity(glowPulse ? 0.24 : 0.08), lineWidth: lineWidth + 4)
+                .scaleEffect(glowPulse ? 1.05 : 0.98)
+
+            // Track
             Circle()
-                .trim(from: 0, to: max(0.03, min(animatedProgress, 1.0)))
-                .stroke(accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .stroke(Color.white.opacity(0.11), lineWidth: lineWidth)
+
+            // Active Emerald Arc
+            Circle()
+                .trim(from: 0, to: clamped)
+                .stroke(
+                    LinearGradient(
+                        colors: [accent.opacity(0.75), accent],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
                 .rotationEffect(.degrees(-90))
+                .shadow(color: accent.opacity(0.45), radius: 6, x: 0, y: 0)
+
+            // Glowing Leading Tip Dot
+            Circle()
+                .fill(Color.white)
+                .frame(width: lineWidth + 1.5, height: lineWidth + 1.5)
+                .shadow(color: accent, radius: 5)
+                .offset(
+                    x: cos(tipAngle) * radius,
+                    y: sin(tipAngle) * radius
+                )
+                .opacity(progress > 0 ? 1 : 0)
+
             Text("\(Int(round(min(progress, 1.0) * 100)))%")
-                .font(.system(size: size * 0.24, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .font(.system(size: size * 0.235, weight: .bold, design: .rounded))
+                .foregroundStyle(accent)
                 .contentTransition(.numericText())
         }
         .frame(width: size, height: size)
         .onAppear {
-            withAnimation(.spring(response: 0.85, dampingFraction: 0.78).delay(0.08)) {
+            withAnimation(.spring(response: 0.92, dampingFraction: 0.76).delay(0.08)) {
                 animatedProgress = progress
+            }
+            withAnimation(.easeInOut(duration: 1.9).repeatForever(autoreverses: true)) {
+                glowPulse = true
             }
         }
         .onChange(of: progress) { _, newValue in
-            withAnimation(.spring(response: 0.65, dampingFraction: 0.8)) {
+            withAnimation(.spring(response: 0.65, dampingFraction: 0.78)) {
                 animatedProgress = newValue
             }
         }
+    }
+}
+
+// MARK: - Animated Checkmark Circle for Multi-Select Delete & Suppress
+
+struct AnimatedCheckCircle: View {
+    let checked: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(checked ? ProspectraPalette.emerald : Color.white.opacity(0.06))
+                .frame(width: 24, height: 24)
+                .overlay(
+                    Circle()
+                        .strokeBorder(checked ? ProspectraPalette.emerald : Color.white.opacity(0.28), lineWidth: 1.4)
+                )
+            if checked {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11.5, weight: .black))
+                    .foregroundStyle(Color.black)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .scaleEffect(checked ? 1.06 : 1.0)
+        .animation(.spring(response: 0.26, dampingFraction: 0.65), value: checked)
+    }
+}
+
+// MARK: - Floating Liquid Glass Bulk Action Bar (Delete / Suppress / Approve Checked Items)
+
+struct FloatingBulkActionBar: View {
+    let count: Int
+    var showApprove: Bool = false
+    var onApprove: (() -> Void)? = nil
+    let onSuppress: () -> Void
+    let onDelete: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onCancel) {
+                HStack(spacing: 5) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("\(count)")
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .contentTransition(.numericText())
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(TactileButtonStyle())
+
+            Spacer(minLength: 4)
+
+            if showApprove, let onApprove {
+                Button(action: onApprove) {
+                    Label("Approve", systemImage: "checkmark")
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8.5)
+                        .background(Capsule().fill(ProspectraPalette.emerald))
+                }
+                .buttonStyle(TactileButtonStyle())
+            }
+
+            Button(action: onSuppress) {
+                Label("Suppress", systemImage: "hand.raised.slash.fill")
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ProspectraPalette.amber)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8.5)
+                    .background(
+                        Capsule()
+                            .fill(ProspectraPalette.amber.opacity(0.16))
+                            .overlay(Capsule().strokeBorder(ProspectraPalette.amber.opacity(0.4), lineWidth: 0.9))
+                    )
+            }
+            .buttonStyle(TactileButtonStyle())
+
+            Button(action: onDelete) {
+                Label("Delete", systemImage: "trash.fill")
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8.5)
+                    .background(Capsule().fill(ProspectraPalette.coral))
+            }
+            .buttonStyle(TactileButtonStyle())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .liquidGlassCapsule(interactive: false)
+        .shadow(color: Color.black.opacity(0.6), radius: 22, x: 0, y: 10)
+        .padding(.horizontal, 18)
     }
 }
 

@@ -61,7 +61,7 @@ def _derive_findings_and_fixes(lead: Lead, audit: WebsiteAudit | None) -> tuple[
         fixes = [
             ("Sharper Hero & Instant Credibility", "Clear headline, services overview, and trust proof visible immediately above the fold on mobile."),
             ("Frictionless Quote & Booking Path", "Streamlined contact/booking flow so visitors never bounce trying to figure out how to reach you."),
-            ("Speed, SSL & Modern Polish", "Clean, fast-loading code that loads smoothly on mobile connections and represents your brand today."),
+            ("Optional Branded iOS / Mobile Client App", f"For repeat clients in {lead.city}, I also build lightweight branded mobile booking & loyalty apps alongside your website."),
         ]
 
     return findings[:4], fixes

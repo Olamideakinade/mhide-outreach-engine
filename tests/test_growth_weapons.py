@@ -8,10 +8,12 @@ import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
+from app.adapters.base import CopyContext
+from app.adapters.llm import TemplateCopywriter, build_factual_brief, classify_situation
 from app.config import Settings, get_settings
 from app.db import Base, create_db_engine, get_db
 from app.main import create_app
-from app.models import Campaign, Lead
+from app.models import Campaign, Contact, Lead, Message, Sequence
 from app.services.buyer_radar import (
     build_radar_pitch,
     list_radar_opportunities,
@@ -166,4 +168,151 @@ def test_public_audit_page_and_zero_cap_mission_endpoints(tmp_path, monkeypatch)
     assert "whatsapp_ready" in body
     assert "social_and_form" in body
     assert "followup_escalations" in body
+    get_settings.cache_clear()
+
+
+def test_lane_b_mobile_app_pitch_for_established_repeat_client_business() -> None:
+    ctx = CopyContext(
+        business_name="Glow Pilates Studio",
+        niche_label="Gyms, Pilates & Fitness Studios",
+        inferred_specialty="Pilates and yoga studio",
+        city="London",
+        country_code="GB",
+        need_score=38,
+        audit_reasons=[],
+        website_url="https://glowpilateslondon.co.uk",
+        mobile_pagespeed_score=88,
+        brand_summary="Glow Pilates Studio London",
+        sender_name="Mhide",
+        sender_title="Web & Mobile App Developer",
+        sender_portfolio_url="https://mhidedev.netlify.app/",
+        google_rating=4.8,
+        google_review_count=94,
+    )
+    assert classify_situation(ctx) == "APP"
+    brief = build_factual_brief(ctx)
+    assert brief["recommendation"] == "CONTACT"
+    assert "mobile" in brief["opportunity"].lower() or "app" in brief["opportunity"].lower()
+
+    drafts = asyncio.run(TemplateCopywriter().generate_sequence(ctx))
+    assert len(drafts) == 3
+    assert "mobile app" in drafts[0].subject.lower()
+    assert "not reaching out about a redesign" in drafts[0].body.lower()
+
+
+def test_bulk_suppress_and_delete_checked_mails_and_leads(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "suppress_bulk.db"
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "")
+    get_settings.cache_clear()
+
+    app = create_app()
+    engine = create_db_engine(f"sqlite:///{db_path}")
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+
+    def _override_db():
+        with SessionLocal() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_db
+
+    with SessionLocal() as db:
+        camp = Campaign(
+            name="Berlin Salons",
+            country_code="DE",
+            city="Berlin",
+            timezone="Europe/Berlin",
+            niche_key="salon_spa",
+            status="active",
+        )
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            source="overpass",
+            source_ref="node/777",
+            business_name="Studio Noir",
+            normalized_name="studio noir",
+            niche_key="salon_spa",
+            city="Berlin",
+            country_code="DE",
+            timezone="Europe/Berlin",
+            website_url="https://studionoir.de",
+            root_domain="studionoir.de",
+            need_score=78,
+            need_bucket="hot",
+            status="drafted",
+        )
+        db.add(lead)
+        db.flush()
+        contact = Contact(
+            lead_id=lead.id,
+            email="hello@studionoir.de",
+            local_part="hello",
+            domain="studionoir.de",
+            source="website",
+            is_primary=True,
+            verification_status="valid",
+        )
+        lead2 = Lead(
+            campaign_id=camp.id,
+            source="overpass",
+            source_ref="node/778",
+            business_name="Studio Blanc",
+            normalized_name="studio blanc",
+            niche_key="salon_spa",
+            city="Berlin",
+            country_code="DE",
+            timezone="Europe/Berlin",
+            website_url="https://studioblanc.de",
+            root_domain="studioblanc.de",
+            need_score=80,
+            need_bucket="hot",
+            status="sent",
+        )
+        db.add_all([contact, lead2])
+        db.flush()
+        contact2 = Contact(
+            lead_id=lead2.id,
+            email="hi@studioblanc.de",
+            local_part="hi",
+            domain="studioblanc.de",
+            source="website",
+            is_primary=True,
+            verification_status="valid",
+        )
+        db.add(contact2)
+        db.flush()
+        seq = Sequence(campaign_id=camp.id, lead_id=lead.id, contact_id=contact.id, state="draft", current_step=1)
+        seq_sent = Sequence(campaign_id=camp.id, lead_id=lead2.id, contact_id=contact2.id, state="active", current_step=2)
+        db.add_all([seq, seq_sent])
+        db.flush()
+        out_msg = Message(sequence_id=seq.id, lead_id=lead.id, contact_id=contact.id, step=1, direction="out", subject="Test", body="Body", status="draft")
+        sent_msg = Message(sequence_id=seq_sent.id, lead_id=lead2.id, contact_id=contact2.id, step=1, direction="out", subject="Sent", body="Body", status="sent")
+        in_msg = Message(sequence_id=seq.id, lead_id=lead.id, contact_id=contact.id, step=1, direction="in", subject="Re: Test", body="Unsubscribe", status="received")
+        db.add_all([out_msg, sent_msg, in_msg])
+        db.commit()
+        seq_id, seq_sent_id, in_id = seq.id, seq_sent.id, in_msg.id
+
+    client = TestClient(app)
+    # Deleting an already-sent checked mail must never crash on FK constraints
+    r_del_sent = client.post("/sequences/bulk-discard", json={"sequence_ids": [seq_sent_id], "delete_permanently": True})
+    assert r_del_sent.status_code == 200
+    assert r_del_sent.json()["deleted"] == 1
+
+    r_sup = client.post("/sequences/bulk-suppress", json={"sequence_ids": [seq_id]})
+    assert r_sup.status_code == 200
+    assert r_sup.json()["suppressed"] >= 1
+
+    r_in = client.post("/inbox/bulk-action", json={"message_ids": [in_id], "action": "delete"})
+    assert r_in.status_code == 200
+    assert r_in.json()["deleted"] == 1
+
+    sup_list = client.get("/suppression").json()
+    assert any(item["value"] == "hello@studionoir.de" for item in sup_list)
+    first_sup_id = sup_list[0]["id"]
+    r_del_sup = client.delete(f"/suppression/{first_sup_id}")
+    assert r_del_sup.status_code == 200
     get_settings.cache_clear()

@@ -23,15 +23,15 @@ RADAR_SETTING_KEY = "buyer_radar_opportunities"
 _RADAR_QUERIES: tuple[tuple[str, str], ...] = (
     (
         "Reddit r/forhire",
-        'site:reddit.com/r/forhire "[Hiring]" ("web developer" OR "website" OR "web designer" OR "landing page")',
+        'site:reddit.com/r/forhire "[Hiring]" ("web developer" OR "website" OR "web designer" OR "iOS developer" OR "mobile app")',
     ),
     (
         "Reddit Business",
-        '(site:reddit.com/r/smallbusiness OR site:reddit.com/r/Entrepreneur) ("looking for a web developer" OR "need a website" OR "redesign my website")',
+        '(site:reddit.com/r/smallbusiness OR site:reddit.com/r/Entrepreneur) ("looking for a web developer" OR "need a website" OR "redesign my website" OR "need an app developer")',
     ),
     (
-        "Shopify & Founders",
-        '(site:reddit.com/r/shopify OR site:indiehackers.com) ("looking for a developer" OR "hire a web developer" OR "need a website built")',
+        "App & Founders",
+        '(site:reddit.com/r/shopify OR site:indiehackers.com OR site:reddit.com/r/iOSProgramming) ("looking for a developer" OR "hire a web developer" OR "hire an iOS developer" OR "build a mobile app")',
     ),
 )
 
@@ -77,9 +77,14 @@ def build_radar_pitch(title: str, snippet: str) -> tuple[str, str, str]:
     clean_title = re.sub(r"\s*:\s*r/\w+.*$", "", clean_title, flags=re.I).strip()
     short_topic = clean_title[:72] if clean_title else "your website project"
 
+    is_app_req = any(k in combined.lower() for k in ("ios", "swift", "mobile app", "iphone app", "android app", "app developer"))
+    role_line = (
+        "I'm Mhide, an independent web & native iOS/mobile app developer (SwiftUI + full-stack web)"
+        if is_app_req
+        else "I'm Mhide, an independent web & mobile app developer and I build fast, custom sites end-to-end (design + build + mobile)"
+    )
     pitch = (
-        f"Hey — saw your post about {short_topic}. I'm Mhide, an independent web developer "
-        f"and I build fast, custom sites end-to-end (design + build + mobile).\n\n"
+        f"Hey — saw your post about {short_topic}. {role_line}.\n\n"
         f"Here's a recent live build closest to what you need: {proj_url} ({proj_name}), "
         f"plus my full portfolio at https://mhidedev.netlify.app/.\n\n"
         f"Happy to share a quick scope, timeline, and flat price if you want to send over a few details."

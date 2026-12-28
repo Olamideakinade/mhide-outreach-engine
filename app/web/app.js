@@ -1419,10 +1419,12 @@ function updateBulkSelectionUI() {
   const count = state.selectedDraftIds.size;
   const cntEl = document.getElementById("draft-selected-count");
   const approveBtn = document.getElementById("btn-bulk-approve");
+  const suppressBtn = document.getElementById("btn-bulk-suppress");
   const deleteBtn = document.getElementById("btn-bulk-delete");
   const selectAllEl = document.getElementById("draft-select-all");
   if (cntEl) cntEl.textContent = `${count} selected`;
   if (approveBtn) approveBtn.disabled = count === 0;
+  if (suppressBtn) suppressBtn.disabled = count === 0;
   if (deleteBtn) deleteBtn.disabled = count === 0;
   if (selectAllEl) {
     const visible = getVisibleDrafts();
@@ -2403,6 +2405,27 @@ document.getElementById("btn-bulk-approve").addEventListener("click", async () =
     toast(`Bulk approve failed: ${e.message}`, "err");
   }
 });
+const btnBulkSuppress = document.getElementById("btn-bulk-suppress");
+if (btnBulkSuppress) {
+  btnBulkSuppress.addEventListener("click", async () => {
+    const ids = Array.from(state.selectedDraftIds);
+    if (!ids.length) return;
+    if (!confirm(`Suppress & permanently block ${ids.length} checked prospect(s) so they are never emailed again?`)) return;
+    try {
+      const res = await api("/sequences/bulk-suppress", {
+        method: "POST",
+        body: JSON.stringify({ sequence_ids: ids }),
+      });
+      state.selectedDraftIds.clear();
+      toast(`Suppressed ${res.suppressed} contact/domain(s) and closed ${res.discarded} sequence(s).`, "ok");
+      loadDrafts();
+      loadSuppression();
+      loadOverview();
+    } catch (e) {
+      toast(`Bulk suppress failed: ${e.message}`, "err");
+    }
+  });
+}
 document.getElementById("btn-bulk-delete").addEventListener("click", async () => {
   const ids = Array.from(state.selectedDraftIds);
   if (!ids.length) return;

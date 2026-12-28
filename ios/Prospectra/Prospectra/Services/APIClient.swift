@@ -255,7 +255,78 @@ final class APIClient: ObservableObject {
     }
 
     func pollInboxNow() async throws {
-        try await requestNoContent("POST", path: "/inbox/poll")
+        try await requestNoContent("POST", path: "/outreach/poll-inbox")
+    }
+
+    func deleteInboxMessage(id: Int) async throws {
+        try await requestNoContent("DELETE", path: "/inbox/\(id)")
+    }
+
+    func bulkInboxAction(ids: [Int], action: String) async throws {
+        try await requestNoContent("POST", path: "/inbox/bulk-action", body: [
+            "message_ids": ids,
+            "action": action,
+        ])
+    }
+
+    func bulkDiscardSequences(ids: [Int], deletePermanently: Bool = true) async throws {
+        try await requestNoContent("POST", path: "/sequences/bulk-discard", body: [
+            "sequence_ids": ids,
+            "delete_permanently": deletePermanently,
+        ])
+    }
+
+    func bulkApproveSequences(ids: [Int]) async throws {
+        try await requestNoContent("POST", path: "/sequences/bulk-approve", body: [
+            "sequence_ids": ids,
+        ])
+    }
+
+    func bulkSuppressSequences(drafts: [DraftSequenceItem]) async throws {
+        // Suppress every checked recipient email cleanly (works on both live Render & local)
+        for d in drafts {
+            if let em = d.recipientEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !em.isEmpty {
+                try? await addSuppression(value: em, type: "email")
+            }
+        }
+        let ids = drafts.map(\.sequenceId)
+        if !ids.isEmpty {
+            if (try? await requestNoContent("POST", path: "/sequences/bulk-suppress", body: ["sequence_ids": ids])) == nil {
+                try await bulkDiscardSequences(ids: ids, deletePermanently: true)
+            }
+        }
+    }
+
+    func deleteLead(id: Int) async throws {
+        try await requestNoContent("DELETE", path: "/leads/\(id)")
+    }
+
+    func bulkDeleteLeads(ids: [Int]) async throws {
+        try await requestNoContent("POST", path: "/leads/bulk-action", body: [
+            "lead_ids": ids,
+            "action": "delete_and_block",
+            "protect_approved_and_sent": false,
+        ])
+    }
+
+    func bulkSuppressLeads(leads: [LeadItem]) async throws {
+        for lead in leads {
+            if let em = lead.primaryEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !em.isEmpty {
+                try? await addSuppression(value: em, type: "email")
+            } else if let dom = lead.rootDomain?.trimmingCharacters(in: .whitespacesAndNewlines), !dom.isEmpty {
+                try? await addSuppression(value: dom, type: "domain")
+            }
+        }
+        let ids = leads.map(\.id)
+        if !ids.isEmpty {
+            if (try? await requestNoContent("POST", path: "/leads/bulk-suppress", body: ["lead_ids": ids])) == nil {
+                try await bulkDeleteLeads(ids: ids)
+            }
+        }
+    }
+
+    func deleteSuppression(id: Int) async throws {
+        try await requestNoContent("DELETE", path: "/suppression/\(id)")
     }
 
     func runAutopilotNow() async throws {
