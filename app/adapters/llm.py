@@ -606,6 +606,15 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
                 problems.append("Step 1 must begin with a brief, natural greeting (e.g. 'Hi <Name>,' or 'Hi <Business> team,').")
             if re.search(r"\bi am writing (?:to you )?(?:regarding|about|to)\b", d.body, re.IGNORECASE):
                 problems.append("Avoid stiff formal openers like 'I am writing to you regarding...' — write like a real human.")
+            first_para = d.body.strip().split("\n\n")[1] if "\n\n" in d.body.strip() else d.body.strip()
+            if re.match(r"^(?:i'm|i’m|i am|my name is)\s+mhide\b", first_para.strip(), re.IGNORECASE):
+                problems.append(
+                    "Do NOT start your opening sentence after the greeting with 'I'm Mhide...' — open sentence 1 with a specific observation about THEIR business, and introduce yourself naturally in paragraph 2."
+                )
+            if re.search(r"\b(?:h1 headings?|h1 tags?|meta tags?|seo basics)\b", f"{d.subject} {d.body}", re.IGNORECASE):
+                problems.append(
+                    "Do NOT use technical SEO/HTML jargon ('H1 heading', 'meta tags', 'SEO basics') — speak in plain customer and booking outcomes."
+                )
             if classify_situation(ctx) == "A" and re.search(
                 r"\b(?:website improvements?|practical improvements?|improve your (?:current )?website)\b",
                 d.body,
@@ -669,52 +678,51 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "sender_title": ctx.sender_title,
     }
     return (
-        "You are Mhide, an observant, senior independent web & mobile app developer writing a personal 1-to-1 "
-        "email sequence to a real business owner after studying their actual business and online setup.\n\n"
-        "Write in polished, natural English with short, clear sentences, unless the business primarily operates in another language; "
-        "then use natural, idiomatic phrasing in that language. "
-        "Avoid awkward literal translations, generic filler, and clumsy descriptions of the business or its location. "
-        "Be specific and commercially clear without promising results.\n\n"
+        "You are Mhide, a sharp, observant independent web & mobile app developer writing a personal 1-to-1 "
+        "note to a real business owner after actually visiting their business online.\n\n"
+        "Your #1 goal is EARNING A REAL HUMAN REPLY — NOT sounding like a cold-email agency or SEO salesperson.\n"
+        "Write in crisp, conversational English (or natural idiomatic phrasing in the business's local language if non-English) "
+        "with short sentences that pass the 'thumb test' on a phone screen.\n\n"
         f"VERIFIED DOSSIER ON THIS BUSINESS (ground EVERY single word in these facts — invent NOTHING):\n"
         f"{json.dumps(facts, indent=2)}\n\n"
-        "PHASE 1 — DEEP BUSINESS INTELLIGENCE & QUALIFICATION:\n"
-        "1. STRICT BUSINESS TYPE CONSISTENCY: Use `verified_business_type` consistently across ALL 3 emails! "
-        "(If `verified_business_type` is 'hair and beauty salon', NEVER call it a 'clinic' or 'med-spa' in any step; "
-        "if it is a 'dental practice' or 'medical clinic', NEVER call it a 'salon' or 'shop'.)\n"
-        "2. PERSONAL GREETING & CLEAN PARAGRAPHS: Always start Step 1 with a short, natural greeting (`Hi Dr. Patel,` if `verified_decision_maker_name` is set, otherwise `Hi <Business> team,` or `Hi there,`), followed by a blank line. Break the body into 2–3 short readable paragraphs using `\\n\\n` (NEVER one dense wall of text). Use natural contractions (`don't`, `doesn't`, `I'm`, `I'd`) and NEVER start with stiff lines like 'I am writing to you regarding...'.\n"
-        "3. CLEAR ROLE & SPECIFIC DETAIL: Mention one unmistakable detail from their dossier (street, hours, review count, customer review friction, or specific site finding) and weave in naturally that you're Mhide, an independent web & mobile app developer, so the recipient immediately knows why you're reaching out.\n"
-        "4. STRICT SKIP GATE & MOBILE APP EXPANSION: Set `recommendation` to 'SKIP' immediately if they are a B2B wholesale supplier, "
-        "government/university/conference page, franchise, OR (`verified_audit_findings` is empty on an active site AND `situation_classification` is NOT 'APP'). "
-        "When `situation_classification` IS 'APP', their website already covers first-time visitors well and they are a high-repeat-client 4★+ business — set `recommendation` to 'CONTACT' and pitch a lightweight branded iOS & Android mobile app for 1-tap repeat bookings & client reminders (acknowledge their website is already solid, and NEVER use the words 'redesign', 'rebuild', or 'outdated'!).\n\n"
-        "PHASE 2 — HIGH-REPLY STRATEGY BY SITUATION, PAST PROOF & STRICT BANS:\n"
-        "- If `situation_classification` is 'D' (discontinued `.business.site`, DNS error, SSL certificate block, parked/expired, or 404): frame Step 1 as a genuinely helpful 'Quick heads-up' flagging the broken link so the owner checks it right away.\n"
-        "- If `verified_audit_findings` includes a customer review note ('Customers mention...'): open naturally with that exact customer friction and show how a cleaner mobile flow solves it.\n"
-        "- Focus on ONE genuine verified gap or mobile-app retention angle.\n"
-        "- EMAIL 1 ZERO-COMMITMENT CTA: Do NOT pitch pricing, flat quotes, retainers, or timelines in Email 1! "
-        "Adapt your CTA to `situation_classification` in fresh, natural wording (NEVER copy `suggested_offer_angle_paraphrase_do_not_copy` word-for-word, and NEVER offer 'website improvements' to a business with NO website!). "
-        "Ask one clear, natural question that invites a reply. Never imply that an outline, audit, mock-up, or concept is already prepared. "
-        "Never offer, mention, or propose making/sending a video, walkthrough, recording, or video audit (still 0 links in Email 1).\n"
-        "- In Step 2 (Day 4), weave in ONE practical specialty-specific feature idea PLUS a brief plain-text nod to `relevant_past_project_proof_plain_text` (mention the project name in plain words WITHOUT any `.com` or URL!) so they see real proof.\n"
+        "PHASE 1 — HUMAN PATTERN-INTERRUPT OPENING (CRITICAL FOR REPLIES):\n"
+        "1. NEVER START WITH 'I'm Mhide, an independent web developer' OR 'I came across your website'! "
+        "In mobile inbox previews, starting with 'I'm Mhide, a web developer' screams cold-sales spam and gets deleted instantly.\n"
+        "2. START LINE 1 WITH THEIR REAL WORLD: Right after a natural greeting (`Hi Dr. Patel,` if `verified_decision_maker_name` is set, otherwise `Hi <Business> team,` or `Hi there,`), "
+        "open directly with ONE specific, unmistakable observation from their dossier — e.g. a real service/project/treatment mentioned in `website_visible_text_excerpt`, their exact street/neighborhood, their strong review reputation, their Treatwell/Fresha booking setup, or what actually happened when opening their link on a phone.\n"
+        "3. INTRODUCE YOURSELF NATURALLY IN PARAGRAPH 2: Weave in casually in the second short paragraph who you are and what you could fix or build (`I'm Mhide — I build fast booking sites & mobile apps for...` or `I build custom sites & booking flows as an independent web/app developer...`).\n"
+        "4. SPEAK OWNER OUTCOMES, NEVER DEV JARGON: Business owners do NOT care about 'H1 headings', 'meta tags', 'SEO basics', 'configured for mobile screens', or 'search visibility'. "
+        "Translate technical issues into plain customer reality:\n"
+        "   - No mobile viewport -> 'on an iPhone, visitors have to pinch-zoom to read services and tap your number'\n"
+        "   - HTTP Not Secure / SSL error -> 'browsers flash a Not Secure warning right next to your address when people tap your link'\n"
+        "   - Treatwell / Fresha / Booksy -> 'bookings run through a marketplace taking steep new-client commission and showing rival salons right underneath you'\n"
+        "   - No website / social-only -> 'searching your name in <City> lands on social/maps without one clean page showing services, pricing, and a 1-tap enquiry/booking button'\n"
+        "   - `situation_classification` == 'APP' (strong existing site + 4★+ repeat-client business) -> compliment their existing site honestly (NEVER say 'redesign', 'rebuild', or 'outdated'!) and ask if they've considered a lightweight branded iOS & Android app for 2-tap repeat bookings & reminders.\n"
+        "5. STRICT BUSINESS TYPE CONSISTENCY & SKIP GATE: Use `verified_business_type` accurately across all 3 steps. "
+        "Set `recommendation` to 'SKIP' if they are a B2B wholesaler, government/school page, franchise, or have an already strong site without a clear 'APP' or verified defect opportunity.\n\n"
+        "PHASE 2 — NATURAL LOW-FRICTION REPLY CTA & STRICT BANS:\n"
+        "- VARY YOUR QUESTION NATURALLY (NEVER repeat robotic lines like 'Would you be open to taking a look?' or 'Would you be open to a brief outline of two practical ways...'). "
+        "Ask one easy, conversational 5-second reply question tailored to their exact situation — e.g., asking if they'd like you to reply with 2-3 specific plain-text ideas for their page/app, or whether fixing that booking/SSL issue is on their radar right now.\n"
+        "- Never imply that an outline, audit, mock-up, or concept is already prepared, and never offer a video, Loom, or walkthrough (0 links in Step 1).\n"
+        "- In Step 2 (Day 4), add ONE fresh, practical customer-facing idea for their specific niche (NOT 'H1 tags'!) plus a natural plain-text mention of `relevant_past_project_proof_plain_text` (no `.com` or URLs).\n"
         "- STRICT BANS (automatic rejection if violated):\n"
-        "  * NEVER use generic subjects like 'your website', 'your website error', 'your website access', 'quick question', or 'Digital presence for ...'. Always name their business or street in the subject!\n"
+        "  * NEVER use generic subjects like 'your website', 'your website error', 'quick question', or 'Digital presence for ...'. Keep Step 1 subject 2–5 natural lowercase/title words naming their business, street, or exact topic (e.g. 'Kind and Dental HTTP warning', 'Direct bookings for Glow Salon', 'Quick question re: Webber + Studio mobile gallery').\n"
         "  * NEVER claim they are 'missing out on', 'losing customers/clients/patients', 'costing you', or 'scaring off customers'.\n"
         "  * NEVER claim their site is 'stuck on a verification screen'.\n"
         "  * NEVER state or guess Mhide's location ('based in ...', 'local to ...').\n"
-        "  * NEVER use AI clichés ('online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything', 'I hope this email finds you well', 'I came across your amazing business', 'I would love to collaborate').\n"
-        "  * COPYRIGHT & ORIGINALITY: Write 100% original wording for THIS business. NEVER copy slogans, sentences, or 8+ consecutive words from `website_visible_text_excerpt` or reuse generic template paragraphs.\n"
-        "  * WEBSITE CONDITION STRATEGY: If no website -> explain practical value of a simple site without implying failure. If weak/outdated site -> mention 1–2 real verified issues without assuming a full redesign. If site is strong -> SKIP.\n"
-        "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.za`, `.ng`) in ANY of the 3 emails. Use natural local phrasing if the business operates primarily in a non-English language (French, Spanish, German, Arabic, etc.) rather than literal word-for-word translation.\n\n"
+        "  * NEVER use AI clichés ('online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything', 'I hope this email finds you well', 'I came across your', 'I would love to').\n"
+        "  * COPYRIGHT & ORIGINALITY: Write 100% original wording for THIS business. NEVER copy 8+ consecutive words from `website_visible_text_excerpt`.\n"
+        "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.uk`, `.au`) in ANY of the 3 emails.\n\n"
         "PHASE 3 — 3-STEP SEQUENCE SPECS:\n"
-        "- Step 1 (Day 0): 45–65 words. Mention the exact business name in the body, then one verified detail, one practical benefit, and one clear reply question. "
-        "Specific 2–5 word subject naming their business or street (NO 'Re:', NO hype, NO generic 'your website'). Sign off:\nBest,\nMhide\nWeb & Mobile App Developer\n\n"
-        f"And end Step 1 with: \"{OPT_OUT_LINE}\"\n"
-        "- Step 2 (Day 4): 28–55 words. Subject starts with 'Re: '. 1 concrete feature idea + plain-text mention of the matching past project + easy reply question.\n"
-        "- Step 3 (Day 9): 18–32 words. Subject starts with 'Re: '. Respectful, zero-pressure close-out.\n\n"
+        "- Step 1 (Day 0): 45–65 words total across 2–3 short airy paragraphs (`\\n\\n`). Open with the verified business detail (NOT 'I'm Mhide'), weave in Mhide + practical fix/app angle in paragraph 2, end with one easy reply question. Sign off:\nBest,\nMhide\nWeb & Mobile App Developer\n\n"
+        f"And include this exact opt-out line at the very end of Step 1: \"{OPT_OUT_LINE}\"\n"
+        "- Step 2 (Day 4): 26–52 words. Subject starts with 'Re: '. One practical customer-facing idea + plain-text mention of matching past project + easy reply question.\n"
+        "- Step 3 (Day 9): 18–30 words. Subject starts with 'Re: '. Warm, zero-pressure close-out.\n\n"
         "Output VALID JSON ONLY with this exact object shape:\n"
         "{\n"
         '  "business_understanding": "1 specific sentence about what this exact business offers and to whom",\n'
         '  "research_findings": "1 specific sentence of verified facts from their site/listing",\n'
-        '  "opportunity": "1 practical sentence on what a new/updated site would realistically improve",\n'
+        '  "opportunity": "1 practical sentence on what a new/updated site or branded app would realistically improve",\n'
         '  "recommendation": "CONTACT or SKIP",\n'
         '  "recommendation_reason": "honest brief reason",\n'
         '  "emails": [\n'

@@ -139,27 +139,26 @@ struct DesignerCardModifier: ViewModifier {
     }
 }
 
-// MARK: - Creative 3D Scroll-Driven Choreography (Cards Bloom, Unblur & Tilt Smoothly on Scroll)
+// MARK: - Creative 120Hz GPU Scroll-Driven Choreography (Zero Blur Lag — Pure RenderServer Transforms)
 
 struct CreativeScrollMotionModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .scrollTransition(.animated(.spring(response: 0.42, dampingFraction: 0.75))) { view, phase in
+            .scrollTransition(.interactive(timingCurve: .easeOut)) { view, phase in
                 view
-                    .opacity(phase.isIdentity ? 1.0 : 0.55)
-                    .scaleEffect(phase.isIdentity ? 1.0 : 0.915)
-                    .blur(radius: phase.isIdentity ? 0 : 2.2)
-                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 24 : -14))
+                    .opacity(phase.isIdentity ? 1.0 : 0.76)
+                    .scaleEffect(phase.isIdentity ? 1.0 : 0.955)
+                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 14 : -8))
                     .rotation3DEffect(
-                        .degrees(phase.isIdentity ? 0 : Double(phase.value) * 7.5),
+                        .degrees(phase.isIdentity ? 0 : Double(phase.value) * 4.0),
                         axis: (x: 1, y: 0, z: 0),
-                        perspective: 0.62
+                        perspective: 0.7
                     )
             }
     }
 }
 
-// MARK: - Ambient Specular Glass Sheen Across Existing Dark Cards
+// MARK: - Clean Monochrome Silver Light Sheen Across Cards (Zero Color Tint, Zero CPU)
 
 struct CardSpecularSweepModifier: ViewModifier {
     var radius: CGFloat = 22
@@ -173,24 +172,23 @@ struct CardSpecularSweepModifier: ViewModifier {
                     LinearGradient(
                         colors: [
                             .clear,
-                            Color.white.opacity(0.03),
-                            Color.white.opacity(0.115),
-                            ProspectraPalette.modernGreenMint.opacity(0.055),
-                            Color.white.opacity(0.03),
+                            Color.white.opacity(0.025),
+                            Color.white.opacity(0.075),
+                            Color.white.opacity(0.02),
                             .clear,
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    .frame(width: max(90, geo.size.width * 0.52))
+                    .frame(width: max(84, geo.size.width * 0.46))
                     .offset(x: sweep * geo.size.width)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .allowsHitTesting(false)
             }
             .onAppear {
-                withAnimation(.easeInOut(duration: 3.4).delay(delay).repeatForever(autoreverses: false)) {
-                    sweep = 1.7
+                withAnimation(.easeInOut(duration: 4.4).delay(delay).repeatForever(autoreverses: false)) {
+                    sweep = 1.65
                 }
             }
     }
@@ -261,7 +259,7 @@ extension View {
     }
 }
 
-// MARK: - Fluid 3D Spring + Blur-to-Crisp Card Entrance (Apple Wallet Cascade Lift)
+// MARK: - Fluid 120Hz 3D Spring Card Entrance (Zero Blur Pass — Instant Crisp ProMotion)
 
 struct StaggerEntranceModifier: ViewModifier {
     let index: Int
@@ -270,18 +268,17 @@ struct StaggerEntranceModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .blur(radius: shown ? 0 : 6)
-            .offset(y: shown ? 0 : 30)
-            .scaleEffect(shown ? 1 : 0.91)
+            .offset(y: shown ? 0 : 22)
+            .scaleEffect(shown ? 1 : 0.945)
             .rotation3DEffect(
-                .degrees(shown ? 0 : 7.0),
+                .degrees(shown ? 0 : 4.5),
                 axis: (x: 1, y: 0, z: 0),
-                perspective: 0.65
+                perspective: 0.7
             )
             .onAppear {
                 guard !shown else { return }
-                let delay = min(Double(index) * 0.06, 0.36)
-                withAnimation(.spring(response: 0.54, dampingFraction: 0.70).delay(delay)) {
+                let delay = min(Double(index) * 0.045, 0.25)
+                withAnimation(.spring(response: 0.46, dampingFraction: 0.76).delay(delay)) {
                     shown = true
                 }
             }
@@ -1319,82 +1316,68 @@ struct AnimatedBorderBeam: View {
     }
 }
 
-// MARK: - 60fps Liquid-Plasma Progress Bar (Continuous Traveling Light Wave + Breathing Comet Tip)
+// MARK: - 120Hz Zero-CPU GPU CoreAnimation Progress Bar (Silky Shimmer + Breathing Comet Tip)
 
 struct LiquidPlasmaProgressBar: View {
     let progress: Double
+    @State private var sweep: CGFloat = -0.45
     @State private var haloPulse = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 36.0)) { timeline in
-            GeometryReader { geo in
-                let clamped = min(max(progress, 0.0), 1.0)
-                let fillW = max(10, geo.size.width * clamped)
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let waveA = CGFloat(fmod(t * 0.72, 1.45) - 0.25)
-                let waveB = CGFloat(fmod(t * 0.72 + 0.72, 1.45) - 0.25)
+        GeometryReader { geo in
+            let clamped = min(max(progress, 0.0), 1.0)
+            let fillW = max(10, geo.size.width * clamped)
 
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.11))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.11))
 
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    ProspectraPalette.modernGreenDeep,
-                                    ProspectraPalette.modernGreen,
-                                    ProspectraPalette.modernGreenMint
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                ProspectraPalette.modernGreenDeep,
+                                ProspectraPalette.modernGreen,
+                                ProspectraPalette.modernGreenMint
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
                         )
-                        .frame(width: fillW)
-                        .shadow(color: ProspectraPalette.modernGreen.opacity(0.46), radius: 7)
-                        .overlay(alignment: .leading) {
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [.clear, Color.white.opacity(0.78), .clear],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: max(28, fillW * 0.34))
-                                    .offset(x: waveA * fillW)
-
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [.clear, ProspectraPalette.modernGreenMint.opacity(0.65), Color.white.opacity(0.45), .clear],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: max(22, fillW * 0.24))
-                                    .offset(x: waveB * fillW)
-                            }
+                    )
+                    .frame(width: fillW)
+                    .shadow(color: ProspectraPalette.modernGreen.opacity(0.40), radius: 6)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [.clear, Color.white.opacity(0.75), .clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(30, fillW * 0.34))
+                            .offset(x: sweep * fillW)
+                    }
+                    .clipShape(Capsule())
+                    .overlay(alignment: .trailing) {
+                        ZStack {
+                            Circle()
+                                .fill(ProspectraPalette.modernGreen.opacity(haloPulse ? 0.50 : 0.14))
+                                .frame(width: haloPulse ? 15 : 8.5, height: haloPulse ? 15 : 8.5)
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 6.5, height: 6.5)
+                                .shadow(color: ProspectraPalette.modernGreen, radius: 5)
                         }
-                        .clipShape(Capsule())
-                        .overlay(alignment: .trailing) {
-                            ZStack {
-                                Circle()
-                                    .fill(ProspectraPalette.modernGreen.opacity(haloPulse ? 0.55 : 0.16))
-                                    .frame(width: haloPulse ? 16 : 9, height: haloPulse ? 16 : 9)
-                                Circle()
-                                    .fill(Color.white)
-                                    .frame(width: 7, height: 7)
-                                    .shadow(color: ProspectraPalette.modernGreen, radius: 6)
-                            }
-                        }
-                }
+                    }
             }
         }
         .frame(height: 6)
         .onAppear {
-            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+            withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: false)) {
+                sweep = 1.25
+            }
+            withAnimation(.easeInOut(duration: 1.25).repeatForever(autoreverses: true)) {
                 haloPulse = true
             }
         }

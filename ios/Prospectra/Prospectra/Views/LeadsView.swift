@@ -461,6 +461,8 @@ private struct LeadDetailSheet: View {
     @State private var quickEmailDraft: QuickEmailDraft?
     @State private var busyAction: String?
     @State private var feedback: String?
+    @State private var copiedField: String?
+    @State private var sendFlight = 0
 
     var body: some View {
         NavigationStack {
@@ -489,27 +491,32 @@ private struct LeadDetailSheet: View {
                         .designerCard(radius: 22, padding: 16)
 
                         VStack(spacing: 12) {
-                            infoRow(icon: "envelope.fill", label: "Email", value: lead.primaryEmail ?? "None found")
+                            tappableEmailRow
                             Divider().background(Color.white.opacity(0.06))
-                            infoRow(icon: "phone.fill", label: "Phone", value: lead.phone ?? "None")
+                            tappablePhoneRow
                             Divider().background(Color.white.opacity(0.06))
-                            infoRow(icon: "globe", label: "Website", value: lead.websiteUrl ?? lead.websiteStatus ?? "No website")
+                            tappableWebsiteRow
+                            if let soc = lead.socialUrl, !soc.isEmpty {
+                                Divider().background(Color.white.opacity(0.06))
+                                tappableSocialRow(soc)
+                            }
                             Divider().background(Color.white.opacity(0.06))
                             infoRow(icon: "message.fill", label: "WhatsApp", value: lead.whatsappStatus ?? (lead.whatsappCapable == true ? "Capable" : "Unverified"))
                             Divider().background(Color.white.opacity(0.06))
                             infoRow(icon: "clock.fill", label: "Fetched", value: FetchedDateFormatter.label(for: lead.createdAt))
                         }
                         .designerCard(radius: 22, padding: 16)
+                        .staggerEntrance(index: 1)
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 9) {
                             Button {
                                 runVerifyWhatsApp()
                             } label: {
                                 Label(busyAction == "wa" ? "Checking…" : "Verify WA", systemImage: "checkmark.message.fill")
-                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
                                     .foregroundStyle(Color.black)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
+                                    .padding(.vertical, 11.5)
                                     .background(Capsule().fill(ProspectraPalette.emerald))
                             }
                             .buttonStyle(TactileButtonStyle())
@@ -519,15 +526,29 @@ private struct LeadDetailSheet: View {
                                 runAuditWebsite()
                             } label: {
                                 Label(busyAction == "site" ? "Auditing…" : "Audit Site", systemImage: "safari.fill")
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                     .foregroundStyle(Color.black)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
+                                    .padding(.vertical, 11.5)
                                     .background(Capsule().fill(Color.white))
                             }
                             .buttonStyle(TactileButtonStyle())
                             .disabled(busyAction != nil)
+
+                            Button {
+                                runGenerateDrafts()
+                            } label: {
+                                Label(busyAction == "draft" ? "Writing…" : "AI Draft", systemImage: "sparkles")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11.5)
+                                    .liquidGlassCapsule(interactive: true)
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                            .disabled(busyAction != nil)
                         }
+                        .staggerEntrance(index: 2)
 
                         if let feedback {
                             Text(feedback)
@@ -633,6 +654,8 @@ private struct LeadDetailSheet: View {
                     }
                     .padding(18)
                 }
+
+                PaperplaneFlightOverlay(trigger: sendFlight)
             }
             .navigationTitle("Lead Profile")
             .navigationBarTitleDisplayMode(.inline)
@@ -647,9 +670,257 @@ private struct LeadDetailSheet: View {
         }
         .sheet(item: $quickEmailDraft) { qd in
             QuickSendEmailSheet(draft: qd) { sentTo in
+                sendFlight += 1
                 feedback = "Email sent to \(sentTo)!"
                 onUpdated()
             }
+        }
+    }
+
+    private func normalizedURL(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let withScheme = raw.lowercased().hasPrefix("http") ? raw : "https://\(raw)"
+        return URL(string: withScheme)
+    }
+
+    private func flashCopy(_ field: String, value: String, label: String) {
+        UIPasteboard.general.string = value
+        Haptics.success()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.68)) {
+            copiedField = field
+            feedback = "Copied \(label): \(value)"
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation(.easeOut(duration: 0.25)) {
+                if copiedField == field { copiedField = nil }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tappableEmailRow: some View {
+        if let em = lead.primaryEmail, !em.isEmpty {
+            HStack(spacing: 10) {
+                Button {
+                    flashCopy("email", value: em, label: "email")
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: copiedField == "email" ? "checkmark.circle.fill" : "envelope.fill")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(copiedField == "email" ? ProspectraPalette.emerald : .white)
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Email · Tap to copy")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                            Text(em)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(copiedField == "email" ? ProspectraPalette.emerald : .white)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: copiedField == "email" ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(copiedField == "email" ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.98))
+
+                Button {
+                    Haptics.tap()
+                    quickEmailDraft = QuickEmailDraft(
+                        leadId: lead.id,
+                        businessName: lead.businessName,
+                        initialTo: em,
+                        initialSubject: "Quick idea for \(lead.businessName)",
+                        initialBody: dmScript?.script ?? ""
+                    )
+                } label: {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 32, height: 30)
+                        .background(Capsule().fill(ProspectraPalette.emerald))
+                }
+                .buttonStyle(TactileButtonStyle())
+            }
+        } else {
+            infoRow(icon: "envelope.fill", label: "Email", value: "None found")
+        }
+    }
+
+    @ViewBuilder
+    private var tappablePhoneRow: some View {
+        if let ph = lead.phone, !ph.isEmpty {
+            HStack(spacing: 10) {
+                Button {
+                    flashCopy("phone", value: ph, label: "number")
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: copiedField == "phone" ? "checkmark.circle.fill" : "phone.fill")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(copiedField == "phone" ? ProspectraPalette.emerald : .white)
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Phone · Tap to copy")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                            Text(ph)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(copiedField == "phone" ? ProspectraPalette.emerald : .white)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: copiedField == "phone" ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(copiedField == "phone" ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.98))
+
+                let digits = ph.filter { $0.isNumber || $0 == "+" }
+                if !digits.isEmpty, let telURL = URL(string: "tel://\(digits)") {
+                    Button {
+                        Haptics.tap()
+                        openURL(telURL)
+                    } label: {
+                        Image(systemName: "phone.arrow.up.right.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 30)
+                            .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                    }
+                    .buttonStyle(TactileButtonStyle())
+                }
+            }
+        } else {
+            infoRow(icon: "phone.fill", label: "Phone", value: "None")
+        }
+    }
+
+    @ViewBuilder
+    private var tappableWebsiteRow: some View {
+        if let rawSite = lead.websiteUrl, let url = normalizedURL(rawSite) {
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.tap()
+                    openURL(url)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "safari.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.modernGreen)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Website · Tap for Safari")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                            Text(url.host ?? rawSite)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(ProspectraPalette.modernGreenMint)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.98))
+
+                Button {
+                    flashCopy("site", value: url.absoluteString, label: "website")
+                } label: {
+                    Image(systemName: copiedField == "site" ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(copiedField == "site" ? ProspectraPalette.emerald : .white)
+                        .frame(width: 32, height: 30)
+                        .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                }
+                .buttonStyle(TactileButtonStyle())
+
+                ShareLink(item: url) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 30)
+                        .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                }
+            }
+        } else {
+            infoRow(icon: "globe", label: "Website", value: lead.websiteStatus ?? "No website")
+        }
+    }
+
+    @ViewBuilder
+    private func tappableSocialRow(_ rawSoc: String) -> some View {
+        if let url = normalizedURL(rawSoc) {
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.tap()
+                    openURL(url)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "link")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Profile / Listing · Tap for Safari")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                            Text(url.host ?? rawSoc)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.98))
+
+                Button {
+                    flashCopy("social", value: url.absoluteString, label: "link")
+                } label: {
+                    Image(systemName: copiedField == "social" ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(copiedField == "social" ? ProspectraPalette.emerald : .white)
+                        .frame(width: 32, height: 30)
+                        .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                }
+                .buttonStyle(TactileButtonStyle())
+
+                ShareLink(item: url) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 30)
+                        .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                }
+            }
+        }
+    }
+
+    private func runGenerateDrafts() {
+        busyAction = "draft"
+        Haptics.impact()
+        Task {
+            do {
+                try await api.regenerateLeadDrafts(leadId: lead.id)
+                Haptics.success()
+                feedback = "Fresh AI outreach sequence generated in Queue!"
+                onUpdated()
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
         }
     }
 

@@ -276,11 +276,10 @@ struct QueueView: View {
                         onEdit: { editingDraft = draft }
                     )
                     .scaleEffect(liveScale)
-                    .blur(radius: idx == 0 ? 0 : CGFloat(idx) * 1.4 * (1.0 - lift))
                     .rotation3DEffect(
-                        .degrees(idx == 0 ? 0 : Double(idx) * -3.5 * Double(1.0 - lift)),
+                        .degrees(idx == 0 ? 0 : Double(idx) * -3.0 * Double(1.0 - lift)),
                         axis: (x: 1, y: 0, z: 0),
-                        perspective: 0.65
+                        perspective: 0.7
                     )
                     .offset(y: liveOffset)
                     .opacity(idx == 0 ? 1.0 : (idx == 1 ? (0.76 + 0.24 * Double(lift)) : 0.46))
@@ -645,7 +644,16 @@ struct QueueView: View {
         }
         showBanner("Sending \(draft.businessName)…")
         Task {
-            try? await api.sendSequenceNow(id: draft.sequenceId)
+            do {
+                try await api.sendSequenceNow(id: draft.sequenceId)
+                showBanner("Queued/Sent \(draft.businessName) ✓")
+                _ = try? await api.fetchOverview()
+                await loadDrafts()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+                await loadDrafts()
+            }
         }
     }
 
@@ -655,9 +663,17 @@ struct QueueView: View {
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
             drafts.removeAll { $0.id == draft.id }
         }
-        showBanner("Approved \(draft.businessName)")
+        showBanner("Approved \(draft.businessName) ✓")
         Task {
-            try? await api.approveSequence(id: draft.sequenceId)
+            do {
+                try await api.approveSequence(id: draft.sequenceId)
+                _ = try? await api.fetchOverview()
+                await loadDrafts()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+                await loadDrafts()
+            }
         }
     }
 
@@ -669,7 +685,14 @@ struct QueueView: View {
         }
         showBanner("Deleted \(draft.businessName)")
         Task {
-            try? await api.bulkDiscardSequences(ids: [draft.sequenceId], deletePermanently: deletePermanently)
+            do {
+                try await api.bulkDiscardSequences(ids: [draft.sequenceId], deletePermanently: deletePermanently)
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+                await loadDrafts()
+            }
         }
     }
 
@@ -681,13 +704,21 @@ struct QueueView: View {
         }
         showBanner("Suppressed \(draft.businessName)")
         Task {
-            try? await api.bulkSuppressSequences(drafts: [draft])
+            do {
+                try await api.bulkSuppressSequences(drafts: [draft])
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+                await loadDrafts()
+            }
         }
     }
 
     private func bulkApproveChecked() {
-        let ids = Array(checkedIds)
-        guard !ids.isEmpty else { return }
+        let selected = drafts.filter { checkedIds.contains($0.id) }
+        let seqIds = selected.map(\.sequenceId)
+        guard !seqIds.isEmpty else { return }
         Haptics.success()
         approveBurst += 1
         withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
@@ -695,24 +726,40 @@ struct QueueView: View {
             checkedIds.removeAll()
             selectMode = false
         }
-        showBanner("Approved \(ids.count) mail(s)")
+        showBanner("Approved \(seqIds.count) mail(s) ✓")
         Task {
-            try? await api.bulkApproveSequences(ids: ids)
+            do {
+                try await api.bulkApproveSequences(ids: seqIds)
+                _ = try? await api.fetchOverview()
+                await loadDrafts()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+                await loadDrafts()
+            }
         }
     }
 
     private func bulkDeleteChecked() {
-        let ids = Array(checkedIds)
-        guard !ids.isEmpty else { return }
+        let selected = drafts.filter { checkedIds.contains($0.id) }
+        let seqIds = selected.map(\.sequenceId)
+        guard !seqIds.isEmpty else { return }
         Haptics.warning()
         withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
             drafts.removeAll { checkedIds.contains($0.id) }
             checkedIds.removeAll()
             selectMode = false
         }
-        showBanner("Deleted \(ids.count) mail(s)")
+        showBanner("Deleted \(seqIds.count) mail(s)")
         Task {
-            try? await api.bulkDiscardSequences(ids: ids, deletePermanently: true)
+            do {
+                try await api.bulkDiscardSequences(ids: seqIds, deletePermanently: true)
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+                await loadDrafts()
+            }
         }
     }
 
@@ -764,6 +811,8 @@ private struct SwipeableDraftCard: View {
     let onEdit: () -> Void
 
     @State private var offset: CGSize = .zero
+    @State private var copiedEmail = false
+    @Environment(\.openURL) private var openURL
     @Namespace private var stepNS
 
     private var dragProgress: Double {
@@ -793,11 +842,56 @@ private struct SwipeableDraftCard: View {
                 }
             }
 
-            // Email, Situation & Multi-Step Switcher
+            // Tappable Email (Copy) + Tappable Website (Safari / Share) + Situation Pills
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
                     if let email = draft.recipientEmail, !email.isEmpty {
-                        PillTag(text: email, color: ProspectraPalette.ice)
+                        Button {
+                            UIPasteboard.general.string = email
+                            Haptics.success()
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.7)) {
+                                copiedEmail = true
+                            }
+                            Task {
+                                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                                withAnimation { copiedEmail = false }
+                            }
+                        } label: {
+                            Label(copiedEmail ? "Copied!" : email, systemImage: copiedEmail ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(copiedEmail ? Color.black : ProspectraPalette.ice)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    Capsule()
+                                        .fill(copiedEmail ? ProspectraPalette.emerald : ProspectraPalette.ice.opacity(0.14))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let rawSite = draft.websiteUrl, !rawSite.isEmpty,
+                       let siteURL = URL(string: rawSite.lowercased().hasPrefix("http") ? rawSite : "https://\(rawSite)") {
+                        Button {
+                            Haptics.tap()
+                            openURL(siteURL)
+                        } label: {
+                            Label(siteURL.host ?? "Safari", systemImage: "safari.fill")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(ProspectraPalette.modernGreenMint)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(Capsule().fill(ProspectraPalette.modernGreen.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+
+                        ShareLink(item: siteURL) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4.5)
+                                .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                        }
                     }
                     if let sit = draft.situationLabel, !sit.isEmpty {
                         PillTag(text: sit, color: ProspectraPalette.emerald)

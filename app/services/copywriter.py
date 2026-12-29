@@ -173,8 +173,28 @@ def lint_draft(step: int, subject: str, body: str) -> LintResult:
         issues.append(f"Draft too long for step {step} ({word_count} words; max {max_w})")
 
     if step == 1:
-        low_text = text.lower()
-        if not any(kw in low_text for kw in ("reply 'no'", 'reply "no"', "won't reach out", "unsubscribe", "opt out")):
+        low_text = (
+            text.lower()
+            .replace("’", "'")
+            .replace("‘", "'")
+            .replace("“", '"')
+            .replace("”", '"')
+        )
+        if not any(
+            kw in low_text
+            for kw in (
+                "reply 'no'",
+                'reply "no"',
+                "won't reach out",
+                "won't follow up",
+                "wont reach out",
+                "wont follow up",
+                "no further",
+                "unsubscribe",
+                "opt out",
+                "stop reaching out",
+            )
+        ):
             issues.append("Step 1 should include a polite opt-out line")
         if "?" not in text:
             issues.append("Step 1 should include one clear question inviting a reply")
@@ -407,6 +427,13 @@ async def generate_drafts_for_lead(
         )
     brief = getattr(writer, "last_brief", None) or build_factual_brief(ctx)
 
+    # Auto-ensure Step 1 includes a clean opt-out line if the LLM omitted or varied it
+    for d in drafts:
+        if d.step == 1:
+            chk1 = lint_draft(d.step, d.subject, d.body)
+            if "Step 1 should include a polite opt-out line" in chk1.issues:
+                d.body = f"{d.body.rstrip()}\n\n{OPT_OUT_LINE}"
+
     # Validate every draft through our strict linter; if an LLM draft fails lint,
     # fall back cleanly to our deterministic grounded template so bad copy never ships.
     lint_results = [lint_draft(d.step, d.subject, d.body) for d in drafts]
@@ -615,6 +642,9 @@ def approve_sequence(db: Session, sequence_id: int) -> Sequence:
 
     for msg in outbound:
         check = lint_draft(msg.step, msg.subject, msg.body)
+        if not check.passed and msg.step == 1 and check.issues == ["Step 1 should include a polite opt-out line"]:
+            msg.body = f"{msg.body.rstrip()}\n\n{OPT_OUT_LINE}"
+            check = lint_draft(msg.step, msg.subject, msg.body)
         if not check.passed:
             raise ValueError(
                 f"Step {msg.step} failed safety lint: {'; '.join(check.issues)}"

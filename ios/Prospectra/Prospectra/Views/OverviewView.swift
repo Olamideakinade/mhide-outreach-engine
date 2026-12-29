@@ -31,7 +31,6 @@ struct OverviewView: View {
     @State private var chartRevealed = false
     @State private var revealedStageCount: Int = 0
     @State private var dotHaloPulse = false
-    @State private var waveStageIndex: Int = 0
     @State private var iconSonarPulse = false
     @State private var progressAnimated: Double = 0
     @State private var heroDrag: CGSize = .zero
@@ -47,7 +46,6 @@ struct OverviewView: View {
 
     private let liveSyncTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     private let clockTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
-    private let chartWaveTimer = Timer.publish(every: 0.65, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationStack {
@@ -132,12 +130,6 @@ struct OverviewView: View {
         }
         .onReceive(clockTimer) { t in
             nowTick = t
-        }
-        .onReceive(chartWaveTimer) { _ in
-            guard scenePhase == .active else { return }
-            withAnimation(.spring(response: 0.48, dampingFraction: 0.68)) {
-                waveStageIndex = (waveStageIndex + 1) % 6
-            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
@@ -565,16 +557,7 @@ struct OverviewView: View {
             }
         }
         .designerCard(radius: 22, padding: 16)
-        .overlay {
-            AnimatedBorderBeam(
-                cornerRadius: 22,
-                color: ProspectraPalette.modernGreen.opacity(0.85),
-                initialAngle: 120,
-                duration: 6.2
-            )
-        }
-        .cardLightSweep(radius: 22, delay: 0.35)
-        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: isHuntingInstant)
+        .animation(.spring(response: 0.36, dampingFraction: 0.78), value: isHuntingInstant)
     }
 
     // MARK: - Self-Serve Campaigns & Pipeline Generator Studio Card
@@ -668,15 +651,6 @@ struct OverviewView: View {
             }
         }
         .designerCard(radius: 22, padding: 16)
-        .overlay {
-            AnimatedBorderBeam(
-                cornerRadius: 22,
-                color: ProspectraPalette.modernGreen.opacity(0.80),
-                initialAngle: 240,
-                duration: 6.8
-            )
-        }
-        .cardLightSweep(radius: 22, delay: 1.2)
     }
 
     // MARK: - Interactive Swift Charts Analytics Card with Animated Reveal
@@ -769,26 +743,21 @@ struct OverviewView: View {
                         )
                     )
 
-                    // Outer traveling emerald telemetry wave halo across the 6 pipeline dots
-                    let isWaveSpotlight = (selectedStage == nil && rawStages[waveStageIndex % rawStages.count].0 == pt.stage)
+                    // Outer breathing emerald halo around each node (Zero timer invalidation — silky 120Hz)
                     PointMark(
                         x: .value("Stage", pt.stage),
                         y: .value("Count", pt.value)
                     )
-                    .symbolSize(selectedStage == pt.stage ? 210 : (isWaveSpotlight ? 205 : (dotHaloPulse ? 115 : 68)))
-                    .foregroundStyle(
-                        ProspectraPalette.emerald.opacity(
-                            (selectedStage == pt.stage || isWaveSpotlight) ? 0.34 : (dotHaloPulse ? 0.16 : 0.28)
-                        )
-                    )
+                    .symbolSize(selectedStage == pt.stage ? 195 : (dotHaloPulse ? 125 : 68))
+                    .foregroundStyle(ProspectraPalette.emerald.opacity(selectedStage == pt.stage ? 0.36 : (dotHaloPulse ? 0.16 : 0.32)))
 
-                    // Crisp Emerald Green Core Dot (pops brightly as the wave travels past!)
+                    // Crisp Emerald Green Core Dot
                     PointMark(
                         x: .value("Stage", pt.stage),
                         y: .value("Count", pt.value)
                     )
-                    .symbolSize(selectedStage == pt.stage ? 98 : (isWaveSpotlight ? 82 : 46))
-                    .foregroundStyle(isWaveSpotlight ? ProspectraPalette.modernGreenMint : ProspectraPalette.emerald)
+                    .symbolSize(selectedStage == pt.stage ? 96 : 48)
+                    .foregroundStyle(ProspectraPalette.emerald)
                 } else {
                     BarMark(
                         x: .value("Stage", pt.stage),
@@ -1449,6 +1418,69 @@ private struct RecentHuntedClientsSheet: View {
                     PillTag(text: "SENT ✓", color: ProspectraPalette.modernGreen)
                 }
                 Spacer()
+            }
+
+            // Tappable Quick-Copy Email, Phone & Safari/Share Website Pills
+            if (lead.primaryEmail != nil && !(lead.primaryEmail ?? "").isEmpty)
+                || (lead.phone != nil && !(lead.phone ?? "").isEmpty)
+                || (lead.websiteUrl != nil && !(lead.websiteUrl ?? "").isEmpty) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        if let em = lead.primaryEmail, !em.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = em
+                                Haptics.success()
+                                showToast("Copied email: \(em)")
+                            } label: {
+                                Label(em, systemImage: "doc.on.doc.fill")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                        }
+                        if let ph = lead.phone, !ph.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = ph
+                                Haptics.success()
+                                showToast("Copied number: \(ph)")
+                            } label: {
+                                Label(ph, systemImage: "phone.fill")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                        }
+                        if let rawSite = lead.websiteUrl, !rawSite.isEmpty,
+                           let siteURL = URL(string: rawSite.hasPrefix("http") ? rawSite : "https://\(rawSite)") {
+                            Button {
+                                Haptics.tap()
+                                openURL(siteURL)
+                            } label: {
+                                Label(siteURL.host ?? "Open Safari", systemImage: "safari.fill")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.modernGreenMint)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(ProspectraPalette.modernGreen.opacity(0.14)))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+
+                            ShareLink(item: siteURL) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 28, height: 26)
+                                    .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                            }
+                        }
+                    }
+                }
             }
 
             HStack(spacing: 8) {
