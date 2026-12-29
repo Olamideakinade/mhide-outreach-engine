@@ -146,7 +146,7 @@ def main() -> int:
             mailer=mailer,
             now_utc=now,
             dry_run_override=dry_run,
-            max_to_send_this_tick=2,
+            max_to_send_this_tick=3,
             settings=cfg,
         )
         result["dry_run"] = dry_run

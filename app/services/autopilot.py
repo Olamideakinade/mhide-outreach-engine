@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -265,7 +266,7 @@ def auto_create_next_campaign(
         city_preset_key=city_preset.key,
         timezone=city_preset.timezone,
         niche_key=niche_preset.key,
-        sources_json=["overpass", "nominatim"],
+        sources_json=["overpass", "search_api"],
         daily_cap=daily_cap,
         review_mode=review_mode,
         status="active",
@@ -426,6 +427,17 @@ def _auto_approve_clean_drafts(db: Session) -> int:
         lead = seq.lead
         if lead is None or lead.need_bucket not in ("hot", "warm"):
             continue
+        meta = lead.metadata_json or {}
+        is_high_signal_special = bool(
+            meta.get("mobile_app_opportunity")
+            or lead.opportunity_type == "MOBILE_APP_OPPORTUNITY"
+            or meta.get("urgent_sniper_target")
+            or meta.get("marketplace_commission_trap")
+            or not lead.website_url
+        )
+        # Never auto-approve lukewarm score 45-55 existing websites (prevents weak/unconvincing pitches)
+        if int(lead.need_score or 0) < 60 and not is_high_signal_special:
+            continue
         if lead.audit is not None:
             ws = (lead.audit.website_status or "").upper()
             if ws in _BLOCKED_AUTOSEND_WEBSITE_STATUSES:
@@ -509,9 +521,10 @@ async def run_autopilot_cycle(
         except Exception as exc:
             logger.warning("Autopilot pre-cycle cloud sync failed: %s", exc)
 
-    # 1. Poll mailbox for replies / bounces / unsubscribes first (if credentials configured)
+    # 1. Poll mailbox for replies / bounces / unsubscribes first (skip on Render Free container where outbound 993/465 is firewalled; GitHub Actions handles SMTP/IMAP)
+    is_render_firewall = bool(os.getenv("RENDER")) and cfg.app_env == "production"
     mailer = GmailSMTPAdapter(settings=cfg)
-    if mailer.is_configured:
+    if mailer.is_configured and not is_render_firewall:
         try:
             in_sum = poll_inbox_once(db, mailer=mailer, settings=cfg)
             result.inbox_polled = True
@@ -526,28 +539,42 @@ async def run_autopilot_cycle(
     if bool(get_runtime_setting(db, "autopilot_auto_approve_clean", False)):
         result.drafts_auto_approved = _auto_approve_clean_drafts(db)
 
-    # 3. Dispatch due email FIRST so slow discovery/enrichment never misses a local morning window!
-    tick = run_scheduler_tick(
-        db,
-        mailer=mailer,
-        now_utc=now,
-        dry_run_override=dry_run,
-        max_to_send_this_tick=1,
-        settings=cfg,
-    )
-    result.scheduler_sent = tick.sent
-    result.scheduler_paused = tick.paused
-    cap_reached = tick.daily_cap > 0 and tick.sent_today >= tick.daily_cap
-    result.after_cap_mode = cap_reached
-    result.scheduler_note = (
-        tick.pause_reason
-        if tick.paused
-        else (
-            f"sent={tick.sent} skipped_window={tick.skipped_window} "
-            f"({tick.sent_today}/{tick.daily_cap})"
+    # 3. Dispatch due email FIRST (on Render Free container, leave approved messages untouched for GitHub Actions SMTP sender so Errno 101 never happens!)
+    if is_render_firewall:
+        from app.services.scheduler import _get_effective_global_cap, count_sent_today
+
+        s_today = count_sent_today(db, now_utc=now)
+        d_cap = _get_effective_global_cap(db, cfg)
+        cap_reached = d_cap > 0 and s_today >= d_cap
+        result.after_cap_mode = cap_reached
+        result.scheduler_sent = 0
+        result.scheduler_paused = False
+        result.scheduler_note = (
+            f"cloud_mailer_queued ({s_today}/{d_cap})"
             + (" [after_cap_prep]" if cap_reached else "")
         )
-    )
+    else:
+        tick = run_scheduler_tick(
+            db,
+            mailer=mailer,
+            now_utc=now,
+            dry_run_override=dry_run,
+            max_to_send_this_tick=1,
+            settings=cfg,
+        )
+        result.scheduler_sent = tick.sent
+        result.scheduler_paused = tick.paused
+        cap_reached = tick.daily_cap > 0 and tick.sent_today >= tick.daily_cap
+        result.after_cap_mode = cap_reached
+        result.scheduler_note = (
+            tick.pause_reason
+            if tick.paused
+            else (
+                f"sent={tick.sent} skipped_window={tick.skipped_window} "
+                f"({tick.sent_today}/{tick.daily_cap})"
+                + (" [after_cap_prep]" if cap_reached else "")
+            )
+        )
 
     # 4. Replenish active campaigns running low on draft/approved/active sequences
     #    After daily email cap is reached, pre-stage a full day's queue for tomorrow!
@@ -645,10 +672,10 @@ async def run_autopilot_cycle(
                         exc,
                     )
 
-        # Enrich up to 3 unrated hot/warm leads with Google review signals BEFORE auto-approval
-        if cfg.google_places_api_key.strip() or (
-            cfg.search_api_provider == "brave" and cfg.search_api_key.strip()
-        ):
+        # Enrich up to 4 unrated hot/warm leads with Google review signals BEFORE auto-approval
+        from app.adapters.search_api import SearchAPIAdapter
+
+        if cfg.google_places_api_key.strip() or SearchAPIAdapter().is_configured:
             review_candidates = (
                 db.execute(
                     select(Lead)
@@ -733,8 +760,8 @@ async def run_autopilot_cycle(
                     continue
         db.commit()
 
-        # If newly approved drafts appeared in this cycle and nothing sent yet, dispatch immediately!
-        if newly_approved > 0 and result.scheduler_sent == 0 and not result.scheduler_paused:
+        # If newly approved drafts appeared in this cycle and nothing sent yet, dispatch immediately (when SMTP is reachable)!
+        if not is_render_firewall and newly_approved > 0 and result.scheduler_sent == 0 and not result.scheduler_paused:
             tick2 = run_scheduler_tick(
                 db,
                 mailer=mailer,
@@ -754,9 +781,9 @@ async def run_autopilot_cycle(
                 )
             )
 
-    # Live Buyer-Intent Radar: scan fresh Reddit/IndieHackers posts hiring a web developer right now!
-    # Runs every 30 min (or every cycle in After-Cap Mode) when Brave Search is configured.
-    if cfg.app_env != "test" and cfg.search_api_provider == "brave" and cfg.search_api_key.strip():
+    # Live Buyer-Intent Radar: scan fresh Reddit/IndieHackers posts hiring a web or mobile app developer right now!
+    # Runs every 30 min (or every cycle in After-Cap Mode) via Yep / Brave / DDGS.
+    if cfg.app_env != "test":
         last_radar_raw = get_runtime_setting(db, "buyer_radar_last_scan_at", None)
         should_scan_radar = cap_reached or not last_radar_raw
         if not should_scan_radar and isinstance(last_radar_raw, str):

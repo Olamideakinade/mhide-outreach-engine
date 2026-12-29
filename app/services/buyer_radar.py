@@ -46,9 +46,55 @@ _RADAR_QUERIES: tuple[tuple[str, str], ...] = (
 _RADAR_EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
 
 _FOR_HIRE_RE = re.compile(
-    r"\[\s*for\s+hire\s*\]|\bfor\s+hire\b|\bi\s+am\s+an?\s+(?:web|ios|mobile|app|full[- ]?stack)\s+developer\b",
+    r"\[\s*for\s+hire\s*\]|\bfor\s+hire\b|\bi\s+am\s+an?\s+(?:web|ios|mobile|app|full[- ]?stack)\s+developer\b"
+    r"|\bhire\s+freelance\s+(?:web|app|mobile|ios)\s+developer\s+in\b"
+    r"|\b(?:ask|show|tell)\s+hn\s*:"
+    r"|\btop\s+\d+\s+(?:web|app|mobile)\s+developers\b",
     re.I,
 )
+_BUYER_HIRING_INTENT_RE = re.compile(
+    r"\[\s*hiring\s*\]|\bhiring\s+(?:a|an|freelance|remote|contract|part[- ]time|full[- ]time|web|ios|mobile|app)\b"
+    r"|\blooking\s+(?:for|to\s+hire)\s+(?:a|an|some|freelance)?\s*(?:web|website|shopify|wordpress|webflow|ios|swift|swiftui|react\s+native|flutter|mobile|app|frontend|full[- ]?stack|software|mvp)?\s*(?:developer|designer|engineer|agency|freelancer|contractor|builder)\b"
+    r"|\bneed\s+(?:a|an|help\s+with\s+my)\s+(?:website|web\s+developer|web\s+designer|mobile\s+app|ios\s+app|app\s+developer|shopify|wordpress|redesign)\b"
+    r"|\b(?:redesign|rebuild|build)\s+(?:my|our)\s+(?:website|site|app|mobile\s+app|store)\b"
+    r"|\b(?:developer|web\s+designer)\s+(?:needed|wanted|ghosted)\b"
+    r"|\bseeking\s+(?:a|an|freelance)\s+(?:web|ios|mobile|app|full[- ]?stack)?\s*developer\b",
+    re.I,
+)
+_ALLOWED_RADAR_HOSTS: tuple[str, ...] = (
+    "reddit.com",
+    "indiehackers.com",
+    "news.ycombinator.com",
+    "x.com",
+    "twitter.com",
+    "threads.net",
+    "linkedin.com",
+    "wellfound.com",
+    "weworkremotely.com",
+    "remotive.com",
+    "github.com",
+)
+
+
+def is_genuine_buyer_hiring_post(url: str, title: str, snippet: str) -> bool:
+    """Ensure radar items are genuine buyer hiring posts on real community/job boards (never agency SEO spam or Ask HN chatter)."""
+    from urllib.parse import urlparse
+
+    u = (url or "").strip()
+    if not u:
+        return False
+    try:
+        host = (urlparse(u).hostname or "").lower().removeprefix("www.")
+    except Exception:
+        return False
+    if not any(host == d or host.endswith(f".{d}") for d in _ALLOWED_RADAR_HOSTS):
+        return False
+    combined = f"{title or ''} {snippet or ''}"
+    if _FOR_HIRE_RE.search(combined):
+        return False
+    if not _BUYER_HIRING_INTENT_RE.search(combined):
+        return False
+    return True
 _BUDGET_RE = re.compile(r"(?:[$£€]\s?\d[\d,]*(?:\s*[-–]\s*[$£€]?\d[\d,]*)?k?|\b\d{3,5}\s*(?:usd|gbp|eur)\b)", re.I)
 _APP_INTENT_KEYWORDS: tuple[str, ...] = (
     "ios",
@@ -138,7 +184,17 @@ def list_radar_opportunities(db: Session, *, include_dismissed: bool = False) ->
     raw = get_runtime_setting(db, RADAR_SETTING_KEY, [])
     if not isinstance(raw, list):
         return []
-    items = [item for item in raw if isinstance(item, dict) and item.get("url")]
+    items = [
+        item
+        for item in raw
+        if isinstance(item, dict)
+        and item.get("url")
+        and is_genuine_buyer_hiring_post(
+            str(item.get("url") or ""),
+            str(item.get("title") or ""),
+            str(item.get("snippet") or ""),
+        )
+    ]
     if not include_dismissed:
         items = [item for item in items if item.get("status") != "dismissed"]
     return items
@@ -197,9 +253,22 @@ async def run_buyer_radar_scan(
     use_brave = bool(brave_key)
     prefer_yep_first = (rt_provider == "yep" and use_yep) or (use_yep and not use_brave)
 
-    existing = get_runtime_setting(db, RADAR_SETTING_KEY, [])
-    if not isinstance(existing, list):
-        existing = []
+    existing_raw = get_runtime_setting(db, RADAR_SETTING_KEY, [])
+    if not isinstance(existing_raw, list):
+        existing_raw = []
+    # Automatically purge any legacy non-buyer junk entries
+    existing = [
+        x
+        for x in existing_raw
+        if isinstance(x, dict)
+        and is_genuine_buyer_hiring_post(
+            str(x.get("url") or ""),
+            str(x.get("title") or ""),
+            str(x.get("snippet") or ""),
+        )
+    ]
+    if len(existing) != len(existing_raw):
+        set_runtime_setting(db, RADAR_SETTING_KEY, existing)
     seen_urls = {str(x.get("url") or "").strip().lower() for x in existing if isinstance(x, dict)}
 
     headers = {
@@ -282,8 +351,8 @@ async def run_buyer_radar_scan(
                     continue
                 if url.lower() in seen_urls:
                     continue
-                # Filter out other freelancers advertising themselves
-                if _FOR_HIRE_RE.search(f"{title} {snippet}"):
+                # Strict buyer hiring filter (blocks freelancer SEO sites, Ask HN chatter, and [For Hire] posts)
+                if not is_genuine_buyer_hiring_post(url, title, snippet):
                     continue
 
                 budget_match = _BUDGET_RE.search(f"{title} {snippet}")

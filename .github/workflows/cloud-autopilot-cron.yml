@@ -19,7 +19,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Wake Render Cloud
+      - name: Check out repository for cloud SMTP tick
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
+        run: pip install -r requirements.txt
+
+      - name: Run 24/7 Gmail SMTP Send & IMAP Reply Tick FIRST (zero Render firewall errors)
+        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
+        env:
+          APP_ENV: production
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+          SENDER_EMAIL: ${{ env.SENDER_EMAIL }}
+          SENDER_NAME: ${{ env.SENDER_NAME }}
+          SMTP_PASSWORD: ${{ env.SMTP_PASSWORD }}
+          DRY_RUN: "false"
+          BOUNCE_MIN_SENT_SAMPLE: "20"
+          BOUNCE_RATE_PAUSE_THRESHOLD: "0.12"
+          TELEGRAM_BOT_TOKEN: ${{ env.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ env.TELEGRAM_CHAT_ID }}
+          DASHBOARD_PASSWORD: ${{ env.DASHBOARD_PASSWORD }}
+        run: python -m scripts.run_cloud_send_tick
+
+      - name: Report skipped cloud sender
+        if: ${{ env.DATABASE_URL == '' || env.SMTP_PASSWORD == '' }}
+        run: echo "::warning::DATABASE_URL and SMTP_PASSWORD must both be configured for cloud email sending."
+
+      - name: Wake Render Cloud & Replenish Leads
         env:
           CLOUD_URL: https://mhide-outreach-engine.onrender.com
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
@@ -39,51 +74,16 @@ jobs:
           done
 
           if [ "${awake}" -ne 1 ]; then
-            echo "::warning::Render did not respond to /healthz after 5 attempts; continuing to cloud SMTP tick."
+            echo "::warning::Render did not respond to /healthz after 5 attempts."
           elif [ -n "${DASHBOARD_PASSWORD}" ]; then
-            echo "Triggering autonomous Render Autopilot cycle (discovery, audit, drafts, Telegram)..."
-            if ! curl -fsS --max-time 180 -X POST \
+            echo "Triggering autonomous Render Autopilot replenishment (discovery, audit, drafts, Telegram)..."
+            if ! curl -fsS --max-time 110 -X POST \
               -H "X-Dashboard-Password: ${DASHBOARD_PASSWORD}" \
               "${CLOUD_URL}/outreach/autopilot/run-now"; then
-              echo "::warning::Render /outreach/autopilot/run-now returned a transient error; continuing to cloud SMTP tick."
+              echo "::warning::Render /outreach/autopilot/run-now timed out while working in background (safe)."
             fi
             echo ""
-          else
-            echo "::warning::DASHBOARD_PASSWORD is not configured; only the Render wake-up ran."
           fi
-
-      - name: Check out repository for cloud SMTP tick
-        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install dependencies
-        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
-        run: pip install -r requirements.txt
-
-      - name: Run 24/7 Gmail SMTP Send & IMAP Reply Tick (bypasses Render SMTP firewall)
-        if: ${{ env.DATABASE_URL != '' && env.SMTP_PASSWORD != '' }}
-        env:
-          APP_ENV: production
-          DATABASE_URL: ${{ env.DATABASE_URL }}
-          SENDER_EMAIL: ${{ env.SENDER_EMAIL }}
-          SENDER_NAME: ${{ env.SENDER_NAME }}
-          SMTP_PASSWORD: ${{ env.SMTP_PASSWORD }}
-          DRY_RUN: "false"
-          TELEGRAM_BOT_TOKEN: ${{ env.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ env.TELEGRAM_CHAT_ID }}
-          DASHBOARD_PASSWORD: ${{ env.DASHBOARD_PASSWORD }}
-        run: python -m scripts.run_cloud_send_tick
-
-      - name: Report skipped cloud sender
-        if: ${{ env.DATABASE_URL == '' || env.SMTP_PASSWORD == '' }}
-        run: echo "::warning::DATABASE_URL and SMTP_PASSWORD must both be configured for cloud email sending."
     env:
       CLOUD_URL: https://mhide-outreach-engine.onrender.com
       DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
