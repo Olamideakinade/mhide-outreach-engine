@@ -140,23 +140,39 @@ def main() -> int:
         result["direct_failed"] = direct_failed
 
         # 3. Respect dashboard global_pause / dry_run / daily_cap / local send windows
+        # Dispatch up to 6 due emails per cloud run (with gentle spacing) so GitHub's cron throttling never starves daily quota
+        import time as _time
+
         dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
-        tick = run_scheduler_tick(
-            db,
-            mailer=mailer,
-            now_utc=now,
-            dry_run_override=dry_run,
-            max_to_send_this_tick=3,
-            settings=cfg,
-        )
+        total_sent = 0
+        total_failed = 0
+        last_tick = None
+        for step_idx in range(6):
+            tick = run_scheduler_tick(
+                db,
+                mailer=mailer,
+                now_utc=datetime.now(timezone.utc),
+                dry_run_override=dry_run,
+                max_to_send_this_tick=1,
+                settings=cfg,
+            )
+            last_tick = tick
+            total_sent += tick.sent
+            total_failed += tick.failed
+            if tick.paused or tick.sent == 0:
+                break
+            if step_idx < 5:
+                _time.sleep(6)
+
+        assert last_tick is not None
         result["dry_run"] = dry_run
-        result["sent"] = tick.sent
-        result["failed"] = tick.failed
-        result["skipped_window"] = tick.skipped_window
-        result["sent_today"] = tick.sent_today
-        result["daily_cap"] = tick.daily_cap
-        result["paused"] = tick.paused
-        result["pause_reason"] = tick.pause_reason
+        result["sent"] = total_sent
+        result["failed"] = total_failed
+        result["skipped_window"] = last_tick.skipped_window
+        result["sent_today"] = last_tick.sent_today
+        result["daily_cap"] = last_tick.daily_cap
+        result["paused"] = last_tick.paused
+        result["pause_reason"] = last_tick.pause_reason
 
     print(json.dumps(result, indent=2))
     return 0

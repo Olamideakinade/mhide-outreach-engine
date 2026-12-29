@@ -268,10 +268,28 @@ def process_inbound_messages(
                 continue
 
         if incoming.is_bounce:
+            # Ignore temporary delay warnings ("Delivery incomplete" / "will retry") so only real bounces stop a lead
+            subj_low = (incoming.subject or "").lower()
+            body_low = (incoming.body or "").lower()
+            if "delay" in subj_low or "delivery incomplete" in body_low or "will retry" in body_low:
+                summary.duplicates_ignored += 1
+                continue
             match = _match_bounce_recipient(db, incoming.body)
             if match is None:
                 continue
             contact, lead = match
+            already_bounced = db.execute(
+                select(Message.id)
+                .where(
+                    Message.lead_id == lead.id,
+                    Message.direction == "in",
+                    Message.status == "bounced",
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if already_bounced is not None and contact.verification_status == "bounced":
+                summary.duplicates_ignored += 1
+                continue
             contact.verification_status = "bounced"
             lead.status = "bounced"
             seq = db.execute(
