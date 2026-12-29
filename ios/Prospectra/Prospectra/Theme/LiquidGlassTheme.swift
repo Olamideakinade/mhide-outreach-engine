@@ -102,12 +102,13 @@ struct LiquidGlassCardModifier: ViewModifier {
     }
 }
 
-// MARK: - Pure Monochrome Elevated Card Modifier
+// MARK: - Pure Monochrome Elevated Card Modifier (With Subtle Titanium Rim Breath)
 
 struct DesignerCardModifier: ViewModifier {
     var radius: CGFloat = 22
     var padding: CGFloat = 18
     var accent: Color? = nil
+    @State private var rimBreath = false
 
     func body(content: Content) -> some View {
         content
@@ -117,9 +118,24 @@ struct DesignerCardModifier: ViewModifier {
                     .fill(ProspectraPalette.surface)
                     .overlay(
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(ProspectraPalette.borderGradient, lineWidth: 0.9)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        (accent ?? Color.white).opacity(rimBreath ? 0.20 : 0.10),
+                                        Color.white.opacity(0.03)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.95
+                            )
                     )
             )
+            .onAppear {
+                withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
+                    rimBreath = true
+                }
+            }
     }
 }
 
@@ -270,7 +286,7 @@ struct StaggerEntranceModifier: ViewModifier {
     }
 }
 
-// MARK: - Smooth Counting Number Roll-Up
+// MARK: - Smooth Counting Number Roll-Up + Kinetic Scale Pop
 
 struct AnimatedCountText: View {
     let value: Int
@@ -278,44 +294,53 @@ struct AnimatedCountText: View {
     var color: Color = .white
     @State private var displayed: Int = 0
     @State private var appeared = false
+    @State private var pop = false
 
     var body: some View {
         Text("\(displayed)")
             .font(font)
             .foregroundStyle(color)
             .contentTransition(.numericText(value: Double(displayed)))
+            .scaleEffect(pop ? 1.07 : 1.0)
             .onAppear {
                 guard !appeared else {
                     displayed = value
                     return
                 }
                 appeared = true
-                withAnimation(.spring(response: 0.65, dampingFraction: 0.80).delay(0.06)) {
+                withAnimation(.spring(response: 0.62, dampingFraction: 0.72).delay(0.05)) {
                     displayed = value
                 }
             }
             .onChange(of: value) { _, newVal in
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.80)) {
+                pop = true
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.68)) {
                     displayed = newVal
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
+                        pop = false
+                    }
                 }
             }
     }
 }
 
-// MARK: - Bouncy 3D Spring Press Button Style
+// MARK: - Bouncy 3D Magnetic Spring Press Button Style
 
 struct TactileButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.935
+    var scale: CGFloat = 0.925
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
             .rotation3DEffect(
-                .degrees(configuration.isPressed ? 2.0 : 0.0),
-                axis: (x: 1, y: 0, z: 0),
-                perspective: 0.7
+                .degrees(configuration.isPressed ? 3.2 : 0.0),
+                axis: (x: 1, y: -0.25, z: 0),
+                perspective: 0.65
             )
-            .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.56), value: configuration.isPressed)
+            .brightness(configuration.isPressed ? 0.05 : 0.0)
+            .opacity(configuration.isPressed ? 0.90 : 1.0)
+            .animation(.spring(response: 0.20, dampingFraction: 0.50), value: configuration.isPressed)
     }
 }
 
@@ -344,12 +369,13 @@ struct LivePulseDot: View {
     }
 }
 
-// MARK: - Pure Monochrome Brand Emblem
+// MARK: - Pure Monochrome Brand Emblem (3D Banking Flight Hover)
 
 struct BrandLogoView: View {
     var size: CGFloat = 44
     var animated: Bool = false
     @State private var floatUp = false
+    @State private var bankRoll = false
 
     var body: some View {
         ZStack {
@@ -357,19 +383,27 @@ struct BrandLogoView: View {
                 .fill(ProspectraPalette.surfaceHigh)
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                        .strokeBorder(Color.white.opacity(floatUp ? 0.28 : 0.14), lineWidth: 1)
                 )
             Image(systemName: "paperplane.fill")
                 .font(.system(size: size * 0.42, weight: .semibold))
                 .foregroundStyle(.white)
-                .rotationEffect(.degrees(floatUp ? -4 : -9))
+                .rotationEffect(.degrees(floatUp ? -3 : -11))
+                .rotation3DEffect(
+                    .degrees(bankRoll ? 14 : -10),
+                    axis: (x: 0.4, y: 1.0, z: 0.2)
+                )
+                .scaleEffect(floatUp ? 1.06 : 0.96)
         }
         .frame(width: size, height: size)
-        .offset(y: (animated && floatUp) ? -3.5 : 0)
+        .offset(y: (animated && floatUp) ? -3.2 : 1.2)
         .onAppear {
             guard animated else { return }
-            withAnimation(.easeInOut(duration: 2.3).repeatForever(autoreverses: true)) {
+            withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) {
                 floatUp = true
+            }
+            withAnimation(.easeInOut(duration: 2.9).repeatForever(autoreverses: true)) {
+                bankRoll = true
             }
         }
     }
@@ -523,7 +557,7 @@ struct FloatingCapsuleDock: View {
     }
 }
 
-// MARK: - Modern Emerald Green Circular Quota Ring Gauge with Breathing Halo & Tip Orb
+// MARK: - Modern Emerald Green Circular Quota Ring Gauge with Dual Orbit & Tip Orb
 
 struct AnimatedRingGauge: View {
     let progress: Double
@@ -532,6 +566,7 @@ struct AnimatedRingGauge: View {
     var accent: Color = ProspectraPalette.modernGreen
     @State private var animatedProgress: Double = 0
     @State private var glowPulse = false
+    @State private var orbitSpin = false
 
     var body: some View {
         let clamped = max(0.03, min(animatedProgress, 1.0))
@@ -542,8 +577,21 @@ struct AnimatedRingGauge: View {
         ZStack {
             // Subtle breathing modern green ambient halo
             Circle()
-                .stroke(accent.opacity(glowPulse ? 0.28 : 0.08), lineWidth: lineWidth + 4.5)
-                .scaleEffect(glowPulse ? 1.08 : 0.96)
+                .stroke(accent.opacity(glowPulse ? 0.30 : 0.08), lineWidth: lineWidth + 5.0)
+                .scaleEffect(glowPulse ? 1.10 : 0.95)
+
+            // Counter-rotating micro-satellite outer precision arc
+            Circle()
+                .trim(from: 0.0, to: 0.22)
+                .stroke(
+                    AngularGradient(
+                        colors: [.clear, accent.opacity(0.45), Color.white.opacity(0.75)],
+                        center: .center
+                    ),
+                    style: StrokeStyle(lineWidth: 1.2, lineCap: .round)
+                )
+                .frame(width: size + 9, height: size + 9)
+                .rotationEffect(.degrees(orbitSpin ? 360 : 0))
 
             // Track
             Circle()
@@ -561,13 +609,14 @@ struct AnimatedRingGauge: View {
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: accent.opacity(0.45), radius: 7, x: 0, y: 0)
+                .shadow(color: accent.opacity(0.50), radius: 7.5, x: 0, y: 0)
 
             // Glowing Leading Tip Dot
             Circle()
                 .fill(Color.white)
-                .frame(width: lineWidth + 1.8, height: lineWidth + 1.8)
-                .shadow(color: accent, radius: 5.5)
+                .frame(width: lineWidth + 2.0, height: lineWidth + 2.0)
+                .shadow(color: accent, radius: 6.0)
+                .scaleEffect(glowPulse ? 1.15 : 0.92)
                 .offset(
                     x: cos(tipAngle) * radius,
                     y: sin(tipAngle) * radius
@@ -581,15 +630,18 @@ struct AnimatedRingGauge: View {
         }
         .frame(width: size, height: size)
         .onAppear {
-            withAnimation(.spring(response: 0.95, dampingFraction: 0.76).delay(0.08)) {
+            withAnimation(.spring(response: 0.90, dampingFraction: 0.68).delay(0.08)) {
                 animatedProgress = progress
             }
-            withAnimation(.easeInOut(duration: 1.9).repeatForever(autoreverses: true)) {
+            withAnimation(.easeInOut(duration: 1.75).repeatForever(autoreverses: true)) {
                 glowPulse = true
+            }
+            withAnimation(.linear(duration: 5.2).repeatForever(autoreverses: false)) {
+                orbitSpin = true
             }
         }
         .onChange(of: progress) { _, newValue in
-            withAnimation(.spring(response: 0.65, dampingFraction: 0.78)) {
+            withAnimation(.spring(response: 0.62, dampingFraction: 0.70)) {
                 animatedProgress = newValue
             }
         }

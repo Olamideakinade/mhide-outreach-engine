@@ -321,10 +321,15 @@ struct OverviewView: View {
                             }
                             .clipShape(Capsule())
                             .overlay(alignment: .trailing) {
-                                Circle()
-                                    .fill(Color.white)
-                                    .frame(width: 6.5, height: 6.5)
-                                    .shadow(color: ProspectraPalette.modernGreen, radius: 4.5)
+                                ZStack {
+                                    Circle()
+                                        .fill(ProspectraPalette.modernGreen.opacity(dotHaloPulse ? 0.45 : 0.12))
+                                        .frame(width: dotHaloPulse ? 14 : 8, height: dotHaloPulse ? 14 : 8)
+                                    Circle()
+                                        .fill(Color.white)
+                                        .frame(width: 6.5, height: 6.5)
+                                        .shadow(color: ProspectraPalette.modernGreen, radius: 5)
+                                }
                             }
                     }
                 }
@@ -934,10 +939,12 @@ struct OverviewView: View {
                                 )
                             )
                             .frame(width: 34, height: 34)
+                            .scaleEffect(dotHaloPulse ? 1.05 : 0.97)
                         Image(systemName: icon)
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(color)
-                            .symbolEffect(.bounce, value: api.syncPulseCount)
+                            .symbolEffect(.bounce.up.byLayer, value: api.syncPulseCount)
+                            .floatingIcon(amplitude: 1.3, duration: 2.3)
                     }
                     Spacer()
                     Image(systemName: "chevron.right")

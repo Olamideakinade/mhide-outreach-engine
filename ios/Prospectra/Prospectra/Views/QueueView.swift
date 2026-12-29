@@ -275,10 +275,16 @@ struct QueueView: View {
                         onEdit: { editingDraft = draft }
                     )
                     .scaleEffect(liveScale)
+                    .blur(radius: idx == 0 ? 0 : CGFloat(idx) * 1.4 * (1.0 - lift))
+                    .rotation3DEffect(
+                        .degrees(idx == 0 ? 0 : Double(idx) * -3.5 * Double(1.0 - lift)),
+                        axis: (x: 1, y: 0, z: 0),
+                        perspective: 0.65
+                    )
                     .offset(y: liveOffset)
                     .opacity(idx == 0 ? 1.0 : (idx == 1 ? (0.76 + 0.24 * Double(lift)) : 0.46))
                     .allowsHitTesting(idx == 0)
-                    .animation(.spring(response: 0.38, dampingFraction: 0.78), value: drafts.map(\.id))
+                    .animation(.spring(response: 0.36, dampingFraction: 0.72), value: drafts.map(\.id))
                 }
             }
             .padding(.horizontal, 18)

@@ -172,18 +172,20 @@ _PRIORITY_AUTO_CITY_KEYS: tuple[str, ...] = (
 )
 
 _PRIORITY_AUTO_NICHE_KEYS: tuple[str, ...] = (
-    "dentist",
-    "med_spa",
+    # Owner-operated, direct-inbox & repeat-booking niches FIRST (bypassing front-desk gatekeepers!)
     "roofer_contractor",
-    "plumber",
-    "hvac",
-    "law_firm",
-    "accountant",
-    "clinic",
     "salon_spa",
+    "med_spa",
     "interior_design",
     "gym_fitness",
+    "plumber",
+    "hvac",
     "boutique_hotel",
+    "real_estate",
+    "clinic",
+    "accountant",
+    "dentist",
+    "law_firm",
 )
 
 
@@ -220,6 +222,10 @@ def auto_create_next_campaign(
         (str(city or "").strip().lower(), str(cc or "").strip().upper(), str(nk))
         for _cpk, city, cc, nk in existing_rows
     }
+    niche_usage_counts: dict[str, int] = {}
+    for _cpk, _city, _cc, nk in existing_rows:
+        if nk:
+            niche_usage_counts[str(nk)] = niche_usage_counts.get(str(nk), 0) + 1
 
     ordered_city_keys = list(_PRIORITY_AUTO_CITY_KEYS) + [
         k for k in INTERNATIONAL_CITIES if k not in _PRIORITY_AUTO_CITY_KEYS
@@ -228,28 +234,32 @@ def auto_create_next_campaign(
         k for k in NICHES if k not in _PRIORITY_AUTO_NICHE_KEYS
     ]
 
-    candidates: list[tuple[int, int, str, str]] = []
+    # Interleave (city, niche) round-robin AND penalize over-represented niches (like dentist!)
+    # so Autopilot diversifies across Roofers, Salons, Med-Spas, Interior Design, Fitness, Plumbers & Hotels.
+    candidates: list[tuple[int, int, int, str, str]] = []
     idx_rank = 0
-    for n_key in ordered_niche_keys:
-        if get_niche_preset(n_key) is None:
+    for c_idx, c_key in enumerate(ordered_city_keys):
+        c_preset = get_city_preset(c_key)
+        if c_preset is None:
             continue
-        for c_key in ordered_city_keys:
-            c_preset = get_city_preset(c_key)
-            if c_preset is None:
+        tz_rank = _timezone_window_rank(c_preset.timezone, now_utc)
+        for n_idx, n_key in enumerate(ordered_niche_keys):
+            if get_niche_preset(n_key) is None:
                 continue
             if (c_key, n_key) in existing_preset_pairs:
                 continue
             if (c_preset.city.lower(), c_preset.country_code.upper(), n_key) in existing_city_pairs:
                 continue
-            tz_rank = _timezone_window_rank(c_preset.timezone, now_utc)
-            candidates.append((tz_rank, idx_rank, c_key, n_key))
+            overuse_penalty = niche_usage_counts.get(n_key, 0) * 3 + n_idx
+            round_robin_rank = (c_idx + n_idx) * 2 + n_idx
+            candidates.append((tz_rank, overuse_penalty, round_robin_rank + idx_rank, c_key, n_key))
             idx_rank += 1
 
     if not candidates:
         return None
 
-    candidates.sort(key=lambda item: (item[0], item[1]))
-    _tz_r, _idx_r, chosen_city_key, chosen_niche_key = candidates[0]
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    _tz_r, _pen, _idx_r, chosen_city_key, chosen_niche_key = candidates[0]
     city_preset = get_city_preset(chosen_city_key)
     niche_preset = get_niche_preset(chosen_niche_key)
     if city_preset is None or niche_preset is None:

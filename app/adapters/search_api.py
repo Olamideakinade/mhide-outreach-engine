@@ -908,8 +908,9 @@ class SearchAPIAdapter(LeadSourceAdapter):
         if niche_key in ("salon_spa", "med_spa", "clinic", "gym_fitness"):
             mp_site = "treatwell.co.uk/place" if cc == "GB" else "fresha.com/a"
             queries.append(f"site:{mp_site} {city} {primary_term}".strip())
-        queries.append(f'{primary_term} {city} {country_hint} ("@gmail.com" OR "@hotmail.com" OR "@outlook.com")'.strip())
-        queries.append(f'{primary_term} {city} ("linktr.ee" OR "wixsite.com" OR "square.site" OR "godaddysites.com")'.strip())
+        queries.append(f'{primary_term} {city} {country_hint} ("@gmail.com" OR "@hotmail.com" OR "@outlook.com" OR "@icloud.com")'.strip())
+        queries.append(f'{primary_term} {city} ("linktr.ee" OR "wixsite.com" OR "square.site" OR "godaddysites.com" OR "weebly.com")'.strip())
+        queries.append(f'{primary_term} {city} ("2019" OR "2020" OR "2021") contact'.strip())
         queries.append(f"{primary_term} {city} {country_hint} contact".strip())
         queries.append(f"{secondary_term} {city} {country_hint}".strip())
 
