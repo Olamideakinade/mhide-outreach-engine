@@ -295,14 +295,20 @@ def _extract_marketplace_profile(url: str, title: str) -> tuple[str, str] | None
 
     if not platform:
         return None
-    clean_name = _extract_business_name_from_title(title)
+    # Marketplace titles always put the merchant name FIRST before '|' or ' - Platform'
+    first_seg = re.split(r"\s*\|\s*", (title or "").strip(), maxsplit=1)[0].strip()
     clean_name = re.sub(
-        r"\s*(?:on\s+)?(?:Treatwell|Fresha|Booksy|Vagaro|StyleSeat|Linktree)\b.*$",
+        r"\s*(?:[-–—:]\s*)?(?:on\s+)?(?:Treatwell|Fresha|Booksy|Vagaro|StyleSeat|Linktree)\b.*$",
         "",
-        clean_name,
+        first_seg,
         flags=re.I,
     ).strip(" -|–—:")
-    if len(clean_name) < 3:
+    if re.search(r"\b(?:hair\s+salon|beauty\s+salon|barber|spa|clinic)\s+in\s+", clean_name, re.I):
+        # Fallback to slug (e.g. place/aspire-hair-beauty -> Aspire Hair Beauty)
+        slug = path.rsplit("/", 1)[-1]
+        slug = re.sub(r"^\d+_", "", slug)
+        clean_name = " ".join(w.capitalize() for w in slug.split("-") if w)
+    if len(clean_name) < 2:
         return None
     return platform, clean_name
 
