@@ -1149,6 +1149,7 @@ async def run_email_finding(
         .limit(limit)
     )
     leads = db.execute(stmt).scalars().all()
+    db.commit()
 
     summary = EmailFinderSummary(campaign_id=campaign_id)
     total = len(leads)
@@ -1161,6 +1162,7 @@ async def run_email_finding(
             verifier=active_verifier,
             transport=transport,
         )
+        db.commit()
         summary.processed += 1
         summary.contacts_saved += saved
         summary.invalid_filtered += invalid

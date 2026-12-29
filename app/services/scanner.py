@@ -1641,6 +1641,7 @@ async def run_campaign_scan(
         stmt = stmt.where(Lead.need_bucket == "unscored")
     stmt = stmt.order_by(Lead.id.asc()).limit(limit)
     leads = db.execute(stmt).scalars().all()
+    db.commit()
 
     summary = ScanSummary(campaign_id=campaign_id)
     total = len(leads)
@@ -1655,6 +1656,7 @@ async def run_campaign_scan(
                         select(Contact.email).where(Contact.lead_id == lead.id)
                     ).scalars().all()
                 )
+                db.commit()
                 found_site: str | None = None
                 found_root: str | None = None
                 if transport is None and get_settings().app_env != "test":
@@ -1686,6 +1688,7 @@ async def run_campaign_scan(
             continue
 
         persist_lead_audit(db, lead, result)
+        db.commit()
         if result.need_bucket == "hot":
             summary.hot += 1
         elif result.need_bucket == "warm":

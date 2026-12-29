@@ -582,6 +582,7 @@ async def run_campaign_places_enrichment(
     unrated = [
         l for l in leads if not (l.metadata_json or {}).get("google_rating")
     ][:limit]
+    db.commit()
 
     total = len(unrated)
     for idx, lead in enumerate(unrated, start=1):
@@ -590,6 +591,7 @@ async def run_campaign_places_enrichment(
         enriched, boosted, site_filled = await enrich_lead_reviews(
             db, lead, settings=cfg, transport=transport
         )
+        db.commit()
         summary.processed += 1
         if enriched:
             summary.enriched += 1
