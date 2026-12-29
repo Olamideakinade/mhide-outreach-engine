@@ -135,9 +135,17 @@ def classify_situation(ctx: CopyContext) -> str:
 
     if "mobile_app_opportunity" in joined:
         return "APP"
-    if not ctx.website_url or "no website listed" in joined:
+    if not ctx.website_url:
         return "A"
-    if "social/link-in-bio" in joined or "redirects straight to a social" in joined:
+    # Only classify as social-only / no-website when website_url itself is social/marketplace or missing
+    low_site = ctx.website_url.lower()
+    if any(
+        s in low_site
+        for s in (
+            "facebook.com", "instagram.com", "linktr.ee", "beacons.ai", "bio.site",
+            "treatwell.", "fresha.com", "booksy.com", "vagaro.com", "styleseat.com",
+        )
+    ):
         return "A"
     if any(
         k in joined

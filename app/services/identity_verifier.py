@@ -60,7 +60,10 @@ _STOP_TOKENS: set[str] = {
     "home", "welcome", "local", "city", "metro", "premier", "professional", "family",
     "modern", "care", "health", "medical", "dental", "dentist", "dentistry",
     "orthodontics", "spa", "medspa", "beauty", "salon", "hair", "nails", "nail",
-    "barber", "fitness", "gym", "pilates", "yoga", "roofing", "roofer", "plumbing",
+    "barber", "barbershop", "bar", "lounge", "club", "shop", "store", "place",
+    "spot", "house", "room", "lab", "labs", "smile", "smiles", "glow", "touch",
+    "elite", "prime", "royal", "urban", "classic", "luxury", "aesthetic",
+    "aesthetics", "wellness", "fitness", "gym", "pilates", "yoga", "roofing", "roofer", "plumbing",
     "plumber", "hvac", "heating", "cooling", "accounting", "accountant", "tax",
     "law", "legal", "attorney", "attorneys", "solicitor", "hotel", "boutique",
     "guesthouse", "restaurant", "cafe", "bistro", "interior", "design", "architect",
@@ -138,6 +141,16 @@ def is_directory_or_booking_domain(domain: str | None) -> bool:
     if d in _DIRECTORY_OR_BOOKING_DOMAINS:
         return True
     return any(d.endswith(f".{dd}") for dd in _DIRECTORY_OR_BOOKING_DOMAINS)
+
+
+def _truly_distinctive_tokens(name: str | None, city: str | None = None) -> list[str]:
+    """Return ONLY non-generic, non-city tokens >= 4 chars (empty list if name is purely generic words)."""
+    norm = normalize_business_name(name or "")
+    city_toks = set(normalize_business_name(city or "").split()) if city else set()
+    return [
+        t for t in norm.split()
+        if len(t) >= 4 and t not in _STOP_TOKENS and t not in city_toks
+    ]
 
 
 def _distinctive_tokens(name: str | None, city: str | None = None) -> list[str]:
@@ -431,11 +444,20 @@ def verify_email_ownership(
     if em_root in free_mail:
         if source in ("website", "manual", "osm", "overpass", "nominatim"):
             return True, 0.72, "Free webmail published directly on business site or official map listing."
-        distinct = _distinctive_tokens(business_name, city)
+        truly_distinct = _truly_distinctive_tokens(business_name, city)
         local_compact = re.sub(r"[^a-z0-9]", "", local)
-        if distinct and any(tok in local_compact for tok in distinct):
-            return True, 0.45, "Free webmail local-part matches distinctive business name token (search snippet)."
-        return False, 0.1, "Unverified free webmail from external search does not match business name."
+        if truly_distinct and any(tok in local_compact for tok in truly_distinct):
+            return True, 0.48, "Free webmail local-part matches truly distinctive coined business token."
+        # Generic brand names (e.g. 'The Beauty Bar Salon' in Austin): require compact brand + city in local-part!
+        brand_words = [
+            t for t in normalize_business_name(business_name).split()
+            if len(t) >= 3 and t not in {"the", "and", "inc", "llc", "ltd"}
+        ]
+        city_compact = re.sub(r"[^a-z0-9]", "", normalize_business_name(city))
+        compact_core = "".join(brand_words[:2])
+        if len(compact_core) >= 6 and compact_core in local_compact and city_compact and city_compact in local_compact:
+            return True, 0.50, "Free webmail local-part matches generic brand phrase + target city."
+        return False, 0.08, "Unverified external search webmail lacks distinctive brand+city ownership evidence."
 
     if lead_root and ".business.site" not in lead_root:
         if em_root == lead_root:

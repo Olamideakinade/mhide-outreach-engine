@@ -312,7 +312,23 @@ def build_copy_context(
     niche = get_niche_preset(lead.niche_key)
     niche_label = niche.label if niche else lead.niche_key.replace("_", " ").title()
     audit = lead.audit
-    reasons = list(audit.reasons_json) if (audit and audit.reasons_json) else []
+    raw_reasons = list(audit.reasons_json) if (audit and audit.reasons_json) else []
+    if lead.website_url and not bool(audit and audit.redirects_to_social):
+        reasons = [
+            r
+            for r in raw_reasons
+            if not any(
+                stale in (r or "").lower()
+                for stale in (
+                    "no website listed",
+                    "no official standalone website",
+                    "only uses a social/link-in-bio",
+                    "redirects straight to a social",
+                )
+            )
+        ]
+    else:
+        reasons = raw_reasons
     if lead.website_url and ".business.site" in lead.website_url.lower():
         note = "Listed link uses Google's discontinued .business.site service, which now leads to a dead 404 page"
         if not any("business.site" in r.lower() for r in reasons):

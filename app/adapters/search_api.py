@@ -231,7 +231,11 @@ _MATCH_STOPWORDS = {
     "corp", "co", "company", "group", "services", "service", "solutions", "clinic",
     "clinics", "studio", "center", "centre", "dental", "dentist", "dentistry",
     "orthodontics", "medical", "health", "care", "family", "cosmetic", "spa",
-    "medspa", "beauty", "salon", "hair", "nails", "nail", "barber", "fitness",
+    "medspa", "beauty", "salon", "hair", "nails", "nail", "barber", "barbershop",
+    "bar", "lounge", "club", "shop", "store", "place", "spot", "house", "room",
+    "lab", "labs", "smile", "smiles", "glow", "touch", "elite", "prime", "royal",
+    "urban", "classic", "luxury", "premier", "modern", "aesthetic", "aesthetics",
+    "wellness", "fitness",
     "gym", "pilates", "yoga", "roofing", "roofer", "plumbing", "plumber", "hvac",
     "heating", "accounting", "accountant", "tax", "law", "legal", "attorney",
     "hotel", "boutique", "restaurant", "cafe", "interior", "design", "architects",
@@ -396,8 +400,9 @@ def _candidate_site_matches_business(
     root_domain: str,
     *,
     country_code: str = "",
+    snippet: str = "",
 ) -> bool:
-    """Verify that a search result URL/title genuinely belongs to `business_name`."""
+    """Verify that a search result URL/title genuinely belongs to `business_name` in `city`."""
     from app.services.scanner import (
         CORPORATE_CHAIN_DOMAINS,
         is_domain_country_compatible,
@@ -429,17 +434,26 @@ def _candidate_site_matches_business(
 
     distinctive_tokens = [
         t for t in all_target_tokens
-        if t not in _MATCH_STOPWORDS and t not in city_tokens
+        if len(t) >= 4 and t not in _MATCH_STOPWORDS and t not in city_tokens
     ]
 
     root_label = re.sub(r"[^a-z0-9]", "", root_lower.split(".", 1)[0])
     norm_title = normalize_business_name(title)
+    norm_snippet = normalize_business_name(snippet)
     title_tokens = set(norm_title.split())
+    combined_context = f"{norm_title} {norm_snippet} {root_label}"
+    city_confirmed = (not norm_city) or (norm_city in combined_context) or any(
+        ct in combined_context for ct in city_tokens if len(ct) >= 4
+    )
 
-    # 1. Compact full brand name matches domain label directly (e.g. "austinsmilestudio" in domain)
+    # 1. Compact full brand name matches domain label directly:
+    # If the brand name has NO truly distinctive token (e.g. 'The Beauty Bar Salon' -> 'beautybar'),
+    # REQUIRE city confirmation so Michigan's 'thebeautybarmi.com' never attaches to Austin!
     compact_target = "".join(all_target_tokens)
     if len(compact_target) >= 6 and compact_target in root_label:
-        return True
+        if distinctive_tokens or city_confirmed:
+            return True
+        return False
 
     # 2. If the brand has distinctive non-generic tokens, at least one MUST appear in the domain or title
     if distinctive_tokens:
@@ -448,8 +462,7 @@ def _candidate_site_matches_business(
         total_title_hits = sum(1 for tok in all_target_tokens if tok in title_tokens)
         if domain_hit and (not title_tokens or total_title_hits >= 1):
             return True
-        if title_distinct_hits >= 1 and total_title_hits >= min(2, len(all_target_tokens)):
-            # Also require domain label to share at least one brand token or acronym so random blog posts don't match
+        if title_distinct_hits >= 1 and total_title_hits >= min(2, len(all_target_tokens)) and city_confirmed:
             acronym = "".join(t[0] for t in all_target_tokens if t)
             if any(tok in root_label for tok in all_target_tokens) or (
                 len(acronym) >= 3 and acronym in root_label
@@ -457,7 +470,10 @@ def _candidate_site_matches_business(
                 return True
         return False
 
-    # 3. Purely generic/geographic brand name (e.g. "Austin Orthodontics"): require exact phrase in domain or title+domain
+    # 3. Purely generic/geographic brand name (e.g. "The Beauty Bar Salon", "Austin Orthodontics"):
+    # MUST confirm target city AND match full phrase!
+    if not city_confirmed:
+        return False
     return (
         all(tok in root_label for tok in all_target_tokens)
         or (norm_target in norm_title and sum(1 for tok in all_target_tokens if tok in root_label) >= min(2, len(all_target_tokens)))
@@ -1047,7 +1063,12 @@ class SearchAPIAdapter(LeadSourceAdapter):
                     site
                     and root
                     and _candidate_site_matches_business(
-                        business_name, city, title, root, country_code=country_code
+                        business_name,
+                        city,
+                        title,
+                        root,
+                        country_code=country_code,
+                        snippet=snippet,
                     )
                 )
                 if discovered_site is None and site_matches:

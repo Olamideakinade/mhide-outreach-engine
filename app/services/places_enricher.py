@@ -426,6 +426,19 @@ async def enrich_lead_reviews(
             lead.website_url = site
             lead.root_domain = root
             website_backfilled = True
+            if transport is None:
+                try:
+                    from app.services.scanner import audit_lead_website, persist_lead_audit
+
+                    audit_res = await audit_lead_website(lead, use_pagespeed=False)
+                    if audit_res.website_status == "IDENTITY_MISMATCH":
+                        lead.website_url = None
+                        lead.root_domain = None
+                        website_backfilled = False
+                    else:
+                        persist_lead_audit(db, lead, audit_res)
+                except Exception as exc:
+                    logger.debug("Re-audit after Places website backfill skipped for lead %s: %s", lead.id, exc)
         elif social and not lead.social_url:
             lead.social_url = social
 

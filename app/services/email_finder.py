@@ -997,8 +997,22 @@ async def find_and_verify_for_lead(
         try:
             from app.services.scanner import audit_lead_website, persist_lead_audit
 
+            attached_root = lead.root_domain
             audit_res = await audit_lead_website(lead, use_pagespeed=False)
-            persist_lead_audit(db, lead, audit_res)
+            if audit_res.website_status == "IDENTITY_MISMATCH":
+                # Wrong business/city website! Detach immediately and drop emails from that domain.
+                lead.website_url = None
+                lead.root_domain = None
+                if attached_root:
+                    candidates = {
+                        em: src
+                        for em, src in candidates.items()
+                        if (extract_root_domain(em.split("@", 1)[1]) or "") != attached_root
+                    }
+                no_site_audit = await audit_lead_website(lead, use_pagespeed=False)
+                persist_lead_audit(db, lead, no_site_audit)
+            else:
+                persist_lead_audit(db, lead, audit_res)
         except Exception as exc:
             logger.debug("Re-audit after website discovery skipped for lead %s: %s", lead.id, exc)
 

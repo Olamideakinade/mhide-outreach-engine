@@ -1459,6 +1459,17 @@ async def audit_lead_website(
     elif opp_type == "WELL_BUILT_WEBSITE" and parsed.need_score < 45:
         parsed.qualification_label = "COLD"
         parsed.need_bucket = "skip"
+    elif (
+        parsed.website_status in ("WORKING", "WORKING_WITH_REDIRECT")
+        and parsed.has_https
+        and parsed.ssl_valid is not False
+        and not parsed.is_parked_or_dead
+        and not parsed.redirects_to_social
+        and parsed.need_score < 60
+    ):
+        # Working HTTPS standalone website without severe broken/security/speed failure -> skip so only real potentials remain
+        parsed.qualification_label = "COLD"
+        parsed.need_bucket = "skip"
     elif opp_rec == "REVIEW" and parsed.qualification_label == "HOT":
         parsed.qualification_label = "NEEDS_REVIEW"
 

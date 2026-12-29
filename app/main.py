@@ -1295,6 +1295,23 @@ def create_app() -> FastAPI:
             stmt = stmt.where(Lead.call_dm_only.is_(call_dm_only))
         if status:
             stmt = stmt.where(Lead.status == status)
+        elif not telemetry_filter and not q:
+            # Never pollute the operational Leads list with skipped, rejected, suppressed, or non-potential leads
+            # (while keeping leads that already have sent outreach history accessible).
+            has_sent_msg = select(Message.lead_id).where(
+                Message.direction == "out",
+                Message.status == "sent",
+            )
+            stmt = stmt.where(
+                Lead.status.not_in(("skipped", "rejected", "suppressed"))
+                | Lead.id.in_(has_sent_msg)
+            ).where(
+                (Lead.need_bucket != "skip") | Lead.id.in_(has_sent_msg)
+            )
+            if hide_contacted and not opened_only:
+                stmt = stmt.where(
+                    Lead.status.not_in(("sent", "replied", "won", "bounced", "suppressed"))
+                )
         elif hide_contacted and not opened_only and not telemetry_filter:
             stmt = stmt.where(
                 Lead.status.not_in(("sent", "replied", "won", "bounced", "suppressed"))
@@ -4198,6 +4215,10 @@ def create_app() -> FastAPI:
             recent_rows = (
                 active_db.execute(
                     select(Lead)
+                    .where(
+                        Lead.status.not_in(("skipped", "rejected", "suppressed")),
+                        Lead.need_bucket != "skip",
+                    )
                     .order_by(Lead.id.desc())
                     .limit(20)
                 )

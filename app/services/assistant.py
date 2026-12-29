@@ -21,7 +21,24 @@ def build_dm_script(lead: Lead) -> str:
     cfg = get_settings()
     brand = lead.business_name.strip()
     city = lead.city.strip()
-    reasons = lead.audit.reasons_json if (lead.audit and lead.audit.reasons_json) else []
+    raw_reasons = lead.audit.reasons_json if (lead.audit and lead.audit.reasons_json) else []
+    redirects_soc = bool(lead.audit and lead.audit.redirects_to_social)
+    if lead.website_url and not redirects_soc:
+        reasons = [
+            r
+            for r in raw_reasons
+            if not any(
+                stale in (r or "").lower()
+                for stale in (
+                    "no website listed",
+                    "no official standalone website",
+                    "only uses a social/link-in-bio",
+                    "redirects straight to a social",
+                )
+            )
+        ]
+    else:
+        reasons = list(raw_reasons)
     port = cfg.sender_portfolio_url.strip()
     seed = int(hashlib.sha256(f"{lead.id}|{brand}".encode("utf-8")).hexdigest()[:8], 16)
     variant = seed % 4
@@ -188,7 +205,24 @@ def build_concept_brief(lead: Lead) -> dict[str, str]:
     cfg = get_settings()
     niche = get_niche_preset(lead.niche_key)
     niche_label = niche.label if niche else lead.niche_key.replace("_", " ").title()
-    reasons = lead.audit.reasons_json if (lead.audit and lead.audit.reasons_json) else []
+    raw_reasons = lead.audit.reasons_json if (lead.audit and lead.audit.reasons_json) else []
+    redirects_soc = bool(lead.audit and lead.audit.redirects_to_social)
+    if lead.website_url and not redirects_soc:
+        reasons = [
+            r
+            for r in raw_reasons
+            if not any(
+                stale in (r or "").lower()
+                for stale in (
+                    "no website listed",
+                    "no official standalone website",
+                    "only uses a social/link-in-bio",
+                    "redirects straight to a social",
+                )
+            )
+        ]
+    else:
+        reasons = list(raw_reasons)
 
     primary_fix = (
         reasons[0]
