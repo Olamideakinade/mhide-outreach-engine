@@ -44,8 +44,8 @@ class Settings(BaseSettings):
     max_custom_domain_daily_cap: int = Field(default=50, ge=1, le=150)
     review_mode: bool = True
 
-    bounce_rate_pause_threshold: float = Field(default=0.05, ge=0.01, le=0.5)
-    bounce_min_sent_sample: int = Field(default=10, ge=1, le=500)
+    bounce_rate_pause_threshold: float = Field(default=0.10, ge=0.01, le=0.5)
+    bounce_min_sent_sample: int = Field(default=20, ge=1, le=500)
 
     # Lead local send window (weekday business hours: 8:30 AM – 5:00 PM local time)
     send_window_start_hour: int = Field(default=8, ge=0, le=23)
