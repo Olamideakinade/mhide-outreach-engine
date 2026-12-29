@@ -49,11 +49,15 @@ def create_db_engine(database_url: str | None = None) -> Engine:
                 else:
                     url = "postgresql+psycopg://" + url[len("postgresql://") :]
         engine_kwargs["pool_pre_ping"] = True
-        engine_kwargs["pool_recycle"] = 300
+        engine_kwargs["pool_recycle"] = 180
         engine_kwargs["pool_size"] = 5
         engine_kwargs["max_overflow"] = 10
-        engine_kwargs["pool_timeout"] = 10
-        connect_args["connect_timeout"] = 5
+        engine_kwargs["pool_timeout"] = 15
+        connect_args["connect_timeout"] = 10
+        connect_args["keepalives"] = 1
+        connect_args["keepalives_idle"] = 20
+        connect_args["keepalives_interval"] = 10
+        connect_args["keepalives_count"] = 3
 
     engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
 

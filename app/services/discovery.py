@@ -342,6 +342,9 @@ async def run_discovery(
         or 0
     )
     fetch_limit = min(200, limit + existing_count) if adapters is None else limit
+    # Release any idle DB transaction back to the pool before long external HTTP discovery calls
+    # so cloud PgBouncer/Neon never drops an idle-in-transaction SSL socket!
+    db.commit()
 
     for adapter in active_adapters:
         try:
@@ -451,7 +454,11 @@ async def run_discovery(
         )
     )
 
-    # Refresh dedup snapshot AFTER slow network discovery calls so concurrent cloud/local runs don't collide
+    # Refresh dedup snapshot on a fresh pre-pinged connection AFTER slow network discovery calls
+    db.commit()
+    campaign = db.get(Campaign, campaign_id)
+    if campaign is None:
+        raise ValueError(f"Campaign {campaign_id} not found.")
     dedup = _preload_dedup_state(db)
     summary.fetched = len(raw_batch)
 
