@@ -1068,6 +1068,12 @@ async def audit_lead_website(
     target_url = lead.website_url
     alt_url = _alternate_www_url(target_url)
     candidate_urls = [target_url] + ([alt_url] if alt_url else [])
+    parsed_target = urlparse(target_url)
+    root_origin_url = (
+        f"{parsed_target.scheme}://{parsed_target.netloc}/"
+        if (parsed_target.scheme and parsed_target.netloc and parsed_target.path.strip("/"))
+        else None
+    )
 
     ssl_valid: bool | None = True if target_url.lower().startswith("https://") else None
     ssl_error: str | None = None
@@ -1130,6 +1136,20 @@ async def audit_lead_website(
                         all_nxdomain = False
                     break
             if response is not None:
+                # If a deep subpath (e.g. /old-page/) returned 404/410, check the root homepage
+                # before ever classifying the entire business website as CONFIRMED_OFFLINE!
+                if (
+                    response.status_code in (404, 410)
+                    and root_origin_url
+                    and cand_url != root_origin_url
+                    and transport is None
+                ):
+                    try:
+                        root_resp = await client.get(root_origin_url)
+                        if root_resp.status_code < 400:
+                            response = root_resp
+                    except httpx.HTTPError:
+                        pass
                 break
             # Do not retry alternate www URL on pure timeout in mock transport tests
             if isinstance(last_exc, (httpx.ConnectTimeout, httpx.ReadTimeout)) and transport is not None:

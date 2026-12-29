@@ -19,7 +19,7 @@ from app.adapters.llm import (
     get_copywriter,
 )
 from app.config import get_settings
-from app.models import Campaign, Contact, Lead, Message, Sequence
+from app.models import Campaign, Contact, Lead, Message, Sequence, WebsiteAudit
 from app.presets import get_niche_preset
 
 logger = logging.getLogger(__name__)
@@ -579,12 +579,18 @@ async def generate_drafts_for_campaign(
 
     writer = copywriter or get_copywriter()
     has_seq_subq = select(Sequence.lead_id)
+    unverified_timeout_sites = select(WebsiteAudit.lead_id).where(
+        WebsiteAudit.website_status.in_(
+            ("CONNECTION_TIMEOUT", "TEMPORARILY_UNAVAILABLE", "BOT_PROTECTED", "ACCESS_RESTRICTED")
+        )
+    )
     stmt = (
         select(Lead)
         .where(
             Lead.campaign_id == campaign_id,
             Lead.status.in_(("qualified", "warm", "queued")),
             Lead.call_dm_only.is_(False),
+            Lead.id.notin_(unverified_timeout_sites),
         )
         .order_by(
             Lead.id.in_(has_seq_subq).asc(),

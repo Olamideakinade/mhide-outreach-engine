@@ -1296,17 +1296,24 @@ def create_app() -> FastAPI:
         if status:
             stmt = stmt.where(Lead.status == status)
         elif not telemetry_filter and not q:
-            # Never pollute the operational Leads list with skipped, rejected, suppressed, or non-potential leads
+            # Never pollute the operational Leads list with skipped, rejected, suppressed, or unverified-timeout/working sites
             # (while keeping leads that already have sent outreach history accessible).
             has_sent_msg = select(Message.lead_id).where(
                 Message.direction == "out",
                 Message.status == "sent",
             )
-            stmt = stmt.where(
-                Lead.status.not_in(("skipped", "rejected", "suppressed"))
-                | Lead.id.in_(has_sent_msg)
-            ).where(
-                (Lead.need_bucket != "skip") | Lead.id.in_(has_sent_msg)
+            timeout_or_waf_sites = select(WebsiteAudit.lead_id).where(
+                WebsiteAudit.website_status.in_(
+                    ("CONNECTION_TIMEOUT", "TEMPORARILY_UNAVAILABLE", "BOT_PROTECTED", "ACCESS_RESTRICTED")
+                )
+            )
+            stmt = (
+                stmt.where(
+                    Lead.status.not_in(("skipped", "rejected", "suppressed"))
+                    | Lead.id.in_(has_sent_msg)
+                )
+                .where((Lead.need_bucket != "skip") | Lead.id.in_(has_sent_msg))
+                .where(Lead.id.notin_(timeout_or_waf_sites) | Lead.id.in_(has_sent_msg))
             )
             if hide_contacted and not opened_only:
                 stmt = stmt.where(
