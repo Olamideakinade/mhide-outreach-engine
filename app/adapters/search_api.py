@@ -1031,32 +1031,53 @@ class SearchAPIAdapter(LeadSourceAdapter):
 
         emails: list[str] = []
         discovered_site: str | None = None
-        for item in items:
-            snippet = item.get("snippet") or ""
-            title = item.get("title") or ""
-            url = (item.get("url") or "").strip()
-            site, root, _soc = split_website_and_social(url) if (url and not _host_is_directory(url)) else (None, None, None)
-            site_matches = bool(
-                site
-                and root
-                and _candidate_site_matches_business(
-                    business_name, city, title, root, country_code=country_code
-                )
-            )
-            if discovered_site is None and site_matches:
-                discovered_site = site
 
-            # Only harvest snippet emails if the result actually mentions this business
-            hay = normalize_business_name(f"{title} {snippet}")
-            mentions_brand = site_matches or (
-                bool(brand_toks) and any(tok in hay.split() for tok in brand_toks)
+        def _harvest(result_items: list[dict[str, Any]]) -> None:
+            nonlocal discovered_site
+            for item in result_items:
+                snippet = item.get("snippet") or ""
+                title = item.get("title") or ""
+                url = (item.get("url") or "").strip()
+                site, root, _soc = (
+                    split_website_and_social(url)
+                    if (url and not _host_is_directory(url))
+                    else (None, None, None)
+                )
+                site_matches = bool(
+                    site
+                    and root
+                    and _candidate_site_matches_business(
+                        business_name, city, title, root, country_code=country_code
+                    )
+                )
+                if discovered_site is None and site_matches:
+                    discovered_site = site
+
+                hay = normalize_business_name(f"{title} {snippet}")
+                mentions_brand = site_matches or (
+                    bool(brand_toks) and any(tok in hay.split() for tok in brand_toks)
+                )
+                if not mentions_brand:
+                    continue
+                for match in _EMAIL_RE.findall(f"{title} {snippet}"):
+                    clean = normalize_email(match)
+                    if clean and clean not in emails:
+                        emails.append(clean)
+
+        _harvest(items)
+
+        # Second targeted owner-inbox pass for no-website / social-only / small owner-operated businesses
+        if not emails:
+            owner_query = (
+                f'"{business_name}" {city} '
+                '("@gmail.com" OR "@outlook.com" OR "@hotmail.com" OR "@icloud.com" OR "@yahoo.com")'
             )
-            if not mentions_brand:
-                continue
-            for match in _EMAIL_RE.findall(snippet):
-                clean = normalize_email(match)
-                if clean and clean not in emails:
-                    emails.append(clean)
+            try:
+                owner_items = await self._search_raw(owner_query, count=6)
+                _harvest(owner_items)
+            except Exception as exc:
+                logger.debug("Owner-webmail fallback skipped for %s: %s", business_name, exc)
+
         return emails, discovered_site
 
     async def find_business_website(

@@ -44,7 +44,8 @@ def test_config_safe_defaults_for_gmail() -> None:
     assert cfg.effective_daily_cap(100) == 30
     assert cfg.effective_daily_cap(10) == 10
     assert cfg.effective_daily_cap(0) == 1
-    assert cfg.bounce_rate_pause_threshold == 0.05
+    assert cfg.bounce_rate_pause_threshold == 0.10
+    assert cfg.bounce_min_sent_sample == 20
 
 
 def test_config_custom_domain_higher_ceiling() -> None:

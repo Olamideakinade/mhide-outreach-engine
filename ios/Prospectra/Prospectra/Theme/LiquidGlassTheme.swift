@@ -159,12 +159,12 @@ struct CreativeScrollMotionModifier: ViewModifier {
     }
 }
 
-// MARK: - Subtle Ambient Specular Light Glint Across Existing Dark Cards
+// MARK: - Ambient Specular Glass Sheen Across Existing Dark Cards
 
 struct CardSpecularSweepModifier: ViewModifier {
     var radius: CGFloat = 22
     var delay: Double = 0.0
-    @State private var sweep: CGFloat = -1.3
+    @State private var sweep: CGFloat = -1.35
 
     func body(content: Content) -> some View {
         content
@@ -173,23 +173,24 @@ struct CardSpecularSweepModifier: ViewModifier {
                     LinearGradient(
                         colors: [
                             .clear,
-                            Color.white.opacity(0.035),
-                            Color.white.opacity(0.085),
-                            Color.white.opacity(0.025),
+                            Color.white.opacity(0.03),
+                            Color.white.opacity(0.115),
+                            ProspectraPalette.modernGreenMint.opacity(0.055),
+                            Color.white.opacity(0.03),
                             .clear,
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    .frame(width: max(80, geo.size.width * 0.48))
+                    .frame(width: max(90, geo.size.width * 0.52))
                     .offset(x: sweep * geo.size.width)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .allowsHitTesting(false)
             }
             .onAppear {
-                withAnimation(.easeInOut(duration: 4.2).delay(delay).repeatForever(autoreverses: false)) {
-                    sweep = 1.65
+                withAnimation(.easeInOut(duration: 3.4).delay(delay).repeatForever(autoreverses: false)) {
+                    sweep = 1.7
                 }
             }
     }
@@ -198,7 +199,7 @@ struct CardSpecularSweepModifier: ViewModifier {
 // MARK: - Luxury Monochrome Silver Light Glint for Primary White Capsule Buttons
 
 struct MetallicShimmerModifier: ViewModifier {
-    @State private var phase: CGFloat = -1.1
+    @State private var phase: CGFloat = -1.15
 
     func body(content: Content) -> some View {
         content
@@ -207,14 +208,15 @@ struct MetallicShimmerModifier: ViewModifier {
                     LinearGradient(
                         colors: [
                             .clear,
-                            Color.black.opacity(0.06),
-                            Color.white.opacity(0.55),
+                            Color.black.opacity(0.08),
+                            Color.white.opacity(0.85),
+                            Color.black.opacity(0.05),
                             .clear
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    .frame(width: max(44, geo.size.width * 0.36))
+                    .frame(width: max(48, geo.size.width * 0.40))
                     .offset(x: phase * geo.size.width)
                     .blendMode(.softLight)
                 }
@@ -222,8 +224,8 @@ struct MetallicShimmerModifier: ViewModifier {
                 .allowsHitTesting(false)
             }
             .onAppear {
-                withAnimation(.easeInOut(duration: 2.8).delay(0.6).repeatForever(autoreverses: false)) {
-                    phase = 1.45
+                withAnimation(.easeInOut(duration: 2.35).delay(0.35).repeatForever(autoreverses: false)) {
+                    phase = 1.5
                 }
             }
     }
@@ -503,7 +505,7 @@ struct FloatingCapsuleDock: View {
                 Button {
                     guard selectedTab != tab.index else { return }
                     Haptics.tap()
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.63)) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.56)) {
                         selectedTab = tab.index
                     }
                 } label: {
@@ -536,11 +538,25 @@ struct FloatingCapsuleDock: View {
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(Color.white.opacity(0.16))
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.11)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
                                 .overlay(
                                     Capsule()
-                                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+                                        .strokeBorder(
+                                            LinearGradient(
+                                                colors: [Color.white.opacity(0.42), Color.white.opacity(0.14)],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            ),
+                                            lineWidth: 0.9
+                                        )
                                 )
+                                .shadow(color: Color.white.opacity(0.14), radius: 8, x: 0, y: 2)
                                 .matchedGeometryEffect(id: "dock_glass_pill", in: dockNS)
                         }
                     }
@@ -1263,11 +1279,13 @@ struct RadarRippleRings: View {
     }
 }
 
-// MARK: - Subtle Animated Emerald Perimeter Light Beam (Visible, Restrained Motion)
+// MARK: - Dual-Comet Animated Emerald/Silver Perimeter Light Beam
 
 struct AnimatedBorderBeam: View {
     var cornerRadius: CGFloat = 26
     var color: Color = ProspectraPalette.modernGreen
+    var initialAngle: Double = 0
+    var duration: Double = 5.4
     @State private var angle: Double = 0
 
     var body: some View {
@@ -1276,25 +1294,110 @@ struct AnimatedBorderBeam: View {
                 AngularGradient(
                     gradient: Gradient(colors: [
                         .clear,
-                        .clear,
-                        color.opacity(0.05),
-                        color.opacity(0.55),
-                        Color.white.opacity(0.75),
+                        color.opacity(0.08),
+                        color.opacity(0.70),
+                        Color.white.opacity(0.92),
                         color.opacity(0.25),
                         .clear,
                         .clear,
+                        Color.white.opacity(0.08),
+                        Color.white.opacity(0.42),
+                        color.opacity(0.22),
+                        .clear,
                     ]),
                     center: .center,
-                    angle: .degrees(angle)
+                    angle: .degrees(initialAngle + angle)
                 ),
-                lineWidth: 1.25
+                lineWidth: 1.35
             )
             .allowsHitTesting(false)
             .onAppear {
-                withAnimation(.linear(duration: 6.5).repeatForever(autoreverses: false)) {
+                withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
                     angle = 360
                 }
             }
+    }
+}
+
+// MARK: - 60fps Liquid-Plasma Progress Bar (Continuous Traveling Light Wave + Breathing Comet Tip)
+
+struct LiquidPlasmaProgressBar: View {
+    let progress: Double
+    @State private var haloPulse = false
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 36.0)) { timeline in
+            GeometryReader { geo in
+                let clamped = min(max(progress, 0.0), 1.0)
+                let fillW = max(10, geo.size.width * clamped)
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let waveA = CGFloat(fmod(t * 0.72, 1.45) - 0.25)
+                let waveB = CGFloat(fmod(t * 0.72 + 0.72, 1.45) - 0.25)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.11))
+
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    ProspectraPalette.modernGreenDeep,
+                                    ProspectraPalette.modernGreen,
+                                    ProspectraPalette.modernGreenMint
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: fillW)
+                        .shadow(color: ProspectraPalette.modernGreen.opacity(0.46), radius: 7)
+                        .overlay(alignment: .leading) {
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [.clear, Color.white.opacity(0.78), .clear],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: max(28, fillW * 0.34))
+                                    .offset(x: waveA * fillW)
+
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [.clear, ProspectraPalette.modernGreenMint.opacity(0.65), Color.white.opacity(0.45), .clear],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: max(22, fillW * 0.24))
+                                    .offset(x: waveB * fillW)
+                            }
+                        }
+                        .clipShape(Capsule())
+                        .overlay(alignment: .trailing) {
+                            ZStack {
+                                Circle()
+                                    .fill(ProspectraPalette.modernGreen.opacity(haloPulse ? 0.55 : 0.16))
+                                    .frame(width: haloPulse ? 16 : 9, height: haloPulse ? 16 : 9)
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: 7, height: 7)
+                                    .shadow(color: ProspectraPalette.modernGreen, radius: 6)
+                            }
+                        }
+                }
+            }
+        }
+        .frame(height: 6)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+                haloPulse = true
+            }
+        }
     }
 }
 

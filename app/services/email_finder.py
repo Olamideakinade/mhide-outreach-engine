@@ -809,7 +809,9 @@ class MXOnlyVerifier(EmailVerifierAdapter):
                 detail=f"Likely typo (did you mean {_TYPO_DOMAINS[domain]}?)",
             )
 
-        mx_valid, mx_hosts, detail = self._lookup_mx(domain)
+        import asyncio
+
+        mx_valid, mx_hosts, detail = await asyncio.to_thread(self._lookup_mx, domain)
         if mx_valid is True:
             status = "valid"
             if not detail:
@@ -910,6 +912,35 @@ async def find_and_verify_for_lead(
             )
             for email in crawled:
                 candidates.setdefault(email, "website")
+
+    # 2b. Crawl direct link-in-bio / public profile URL when no standalone website email was found yet
+    if not candidates and lead.social_url and transport is None:
+        soc_low = lead.social_url.lower()
+        is_direct_bio = any(
+            h in soc_low for h in ("linktr.ee/", "beacons.ai/", "carrd.co", "bio.site/", "lnk.bio/")
+        )
+        if is_direct_bio or any(
+            h in soc_low for h in ("treatwell.", "fresha.com/", "booksy.com/")
+        ):
+            try:
+                async with httpx.AsyncClient(
+                    timeout=6.0,
+                    follow_redirects=True,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                ) as bio_client:
+                    b_resp = await bio_client.get(lead.social_url)
+                    if b_resp.status_code < 400 and b_resp.text:
+                        from app.services.scanner import is_email_plausibly_owned_by_lead
+
+                        src_kind = "website" if is_direct_bio else "search"
+                        for em in extract_emails_from_html(b_resp.text):
+                            if is_email_plausibly_owned_by_lead(lead, em, source=src_kind):
+                                candidates.setdefault(em, src_kind)
+            except Exception as exc:
+                logger.debug("Bio/social email check skipped for lead %s: %s", lead.id, exc)
 
     # 3. Automatic enrichment (official Search API + Clearbit + custom email domain inference)
     newly_attached_site = False
@@ -1012,6 +1043,15 @@ async def find_and_verify_for_lead(
         )
 
         # Downgrade conflicting or low-confidence third-party search webmail guesses
+        # (Except when the lead's custom domain is dead/SSL-broken, where owners reply via Gmail!)
+        site_is_dead_or_broken = bool(
+            lead.audit
+            and (
+                lead.audit.is_parked_or_dead
+                or (lead.audit.website_status or "")
+                in ("SSL_OR_TLS_ERROR", "DNS_FAILURE", "CONFIRMED_OFFLINE", "CONNECTION_TIMEOUT")
+            )
+        )
         effective_status = ver.status
         email_root = extract_root_domain(email.split("@", 1)[1]) or email.split("@", 1)[1]
         if not ownership_ok:
@@ -1022,6 +1062,7 @@ async def find_and_verify_for_lead(
             and source == "search"
             and email_root in _FREE_WEBMAIL_DOMAINS
             and lead.root_domain
+            and not site_is_dead_or_broken
         ):
             effective_status = "risky"
 

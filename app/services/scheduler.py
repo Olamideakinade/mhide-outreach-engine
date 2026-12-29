@@ -274,7 +274,8 @@ def run_scheduler_tick(
     active_mailer = mailer or GmailSMTPAdapter(settings=cfg)
 
     # Candidate sequences: active follow-ups (including hot-open escalated follow-ups) FIRST,
-    # then highest Need/Revenue Score leads (4.0★+ Google review businesses rise to top!).
+    # then highest reply-likelihood leads (direct owner/personal inboxes, owner-operated niches,
+    # broken/no-website/marketplace-trapped pain, and 4.0★+ review businesses ahead of front-desk gatekeepers!).
     candidates = (
         db.execute(
             select(Sequence)
@@ -293,11 +294,61 @@ def run_scheduler_tick(
                 Sequence.next_send_at.asc().nulls_first(),
                 Sequence.id.asc(),
             )
-            .limit(50)
+            .limit(80)
         )
         .scalars()
         .all()
     )
+
+    _OWNER_FAST_REPLY_NICHES = {
+        "roofer_contractor",
+        "salon_spa",
+        "med_spa",
+        "interior_design",
+        "gym_fitness",
+        "plumber",
+        "hvac",
+        "auto_detailing",
+        "landscaping",
+        "boutique_hotel",
+    }
+    _GATEKEEPER_PREFIXES = (
+        "reception",
+        "frontdesk",
+        "concierge",
+        "checkin",
+        "appointments",
+        "patients",
+        "billing",
+        "accounts",
+        "admin",
+        "office",
+    )
+
+    def _reply_priority_key(seq_item: Sequence) -> tuple[int, float, int]:
+        is_step1 = 1 if seq_item.current_step == 1 else 0
+        ld = seq_item.lead
+        ct = db.get(Contact, seq_item.contact_id)
+        score = float(ld.need_score or 0)
+        if ld.niche_key in _OWNER_FAST_REPLY_NICHES:
+            score += 14.0
+        opp = ((ld.opportunity_type or "") + " " + str((ld.metadata_json or {}).get("situation_code") or "")).upper()
+        if any(k in opp for k in ("NO_WEBSITE", "SOCIAL_ONLY", "BROKEN", "SSL", "OFFLINE", "DEAD")):
+            score += 16.0
+        soc = (ld.social_url or "").lower()
+        if any(m in soc for m in ("treatwell", "fresha", "booksy", "vagaro", "mindbody")):
+            score += 18.0
+        if ct is not None:
+            local = (ct.local_part or ct.email.split("@", 1)[0]).lower()
+            if ct.contact_type == "personal" or any(
+                k in local for k in ("owner", "founder", "director", "studio", "manager")
+            ):
+                score += 18.0
+            elif local.startswith(_GATEKEEPER_PREFIXES):
+                score -= 22.0
+        return (is_step1, -score, int(seq_item.id))
+
+    candidates.sort(key=_reply_priority_key)
 
     tick_limit = min(remaining, max(1, max_to_send_this_tick))
     for seq in candidates:

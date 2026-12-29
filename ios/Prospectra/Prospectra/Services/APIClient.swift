@@ -79,14 +79,32 @@ final class APIClient: ObservableObject {
         self.isAuthenticated = false
     }
 
-    // MARK: - Core Request with Render Cold-Start Retry
+    // MARK: - Core Request with Render Cold-Start & Deploy Retry
+
+    private static func sanitizeErrorMessage(statusCode: Int, raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.contains("<!doctype") || lower.contains("<html") || lower.contains("<head") {
+            if (502...504).contains(statusCode) {
+                return "Cloud engine is waking up or finishing an update — tap Retry in a moment."
+            }
+            return "Temporary cloud gateway response (\(statusCode)) — please retry."
+        }
+        if let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let detail = obj["detail"] as? String, !detail.isEmpty {
+            return detail
+        }
+        return trimmed.isEmpty ? "Unexpected response (\(statusCode))" : String(trimmed.prefix(180))
+    }
 
     func request<T: Decodable>(
         _ method: String,
         path: String,
         body: [String: Any]? = nil,
-        retries: Int = 1
+        retries: Int? = nil
     ) async throws -> T {
+        let remainingRetries = retries ?? (method.uppercased() == "GET" ? 3 : 1)
         let cleanBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: cleanBase + path) else {
             throw APIError.invalidURL
@@ -112,13 +130,17 @@ final class APIClient: ObservableObject {
                 self.isAuthenticated = false
                 throw APIError.unauthorized
             }
-            if (502...504).contains(http.statusCode), retries > 0 {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-                return try await request(method, path: path, body: body, retries: retries - 1)
+            if (502...504).contains(http.statusCode), remainingRetries > 0 {
+                let delayNs: UInt64 = remainingRetries >= 3 ? 2_200_000_000 : (remainingRetries == 2 ? 3_800_000_000 : 5_500_000_000)
+                try await Task.sleep(nanoseconds: delayNs)
+                return try await request(method, path: path, body: body, retries: remainingRetries - 1)
             }
             guard (200...299).contains(http.statusCode) else {
-                let text = String(data: data, encoding: .utf8) ?? "Unknown error"
-                throw APIError.serverError(http.statusCode, String(text.prefix(180)))
+                let text = String(data: data, encoding: .utf8) ?? ""
+                throw APIError.serverError(
+                    http.statusCode,
+                    Self.sanitizeErrorMessage(statusCode: http.statusCode, raw: text)
+                )
             }
             do {
                 return try JSONDecoder().decode(T.self, from: data)
@@ -128,15 +150,15 @@ final class APIClient: ObservableObject {
         } catch let err as APIError {
             throw err
         } catch {
-            if retries > 0 {
-                try await Task.sleep(nanoseconds: 1_500_000_000)
-                return try await request(method, path: path, body: body, retries: retries - 1)
+            if remainingRetries > 0 {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                return try await request(method, path: path, body: body, retries: remainingRetries - 1)
             }
             throw error
         }
     }
 
-    func requestNoContent(_ method: String, path: String, body: [String: Any]? = nil) async throws {
+    func requestNoContent(_ method: String, path: String, body: [String: Any]? = nil, retries: Int = 2) async throws {
         let cleanBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: cleanBase + path) else { throw APIError.invalidURL }
         var req = URLRequest(url: url)
@@ -154,9 +176,17 @@ final class APIClient: ObservableObject {
             self.isAuthenticated = false
             throw APIError.unauthorized
         }
+        if (502...504).contains(http.statusCode), retries > 0 {
+            try await Task.sleep(nanoseconds: 2_500_000_000)
+            try await requestNoContent(method, path: path, body: body, retries: retries - 1)
+            return
+        }
         guard (200...299).contains(http.statusCode) else {
-            let msg = String(data: data, encoding: .utf8) ?? "Error"
-            throw APIError.serverError(http.statusCode, String(msg.prefix(180)))
+            let msg = String(data: data, encoding: .utf8) ?? ""
+            throw APIError.serverError(
+                http.statusCode,
+                Self.sanitizeErrorMessage(statusCode: http.statusCode, raw: msg)
+            )
         }
     }
 

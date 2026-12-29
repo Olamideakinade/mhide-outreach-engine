@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -54,6 +55,10 @@ from app.services.whatsapp_verifier import probe_and_save_lead_whatsapp
 from app.services.buyer_radar import run_buyer_radar_scan
 
 logger = logging.getLogger(__name__)
+
+# Global mutex shared by AutopilotLoop and POST /outreach/autopilot/run-now
+# so two heavy cycles NEVER run concurrently on Render's 512MB / 0.1-vCPU container!
+autopilot_run_lock = threading.Lock()
 
 
 @dataclass
@@ -951,10 +956,16 @@ class AutopilotLoop:
                             except ValueError:
                                 due = True
                         if due:
-                            logger.info("Autopilot executing scheduled cycle in worker thread…")
-                            asyncio.run(run_autopilot_cycle(db, settings=cfg))
-                            ran_cycle = True
-                            updated_sync = datetime.now(timezone.utc)
+                            if autopilot_run_lock.acquire(blocking=False):
+                                try:
+                                    logger.info("Autopilot executing scheduled cycle in worker thread…")
+                                    asyncio.run(run_autopilot_cycle(db, settings=cfg))
+                                    ran_cycle = True
+                                    updated_sync = datetime.now(timezone.utc)
+                                finally:
+                                    autopilot_run_lock.release()
+                            else:
+                                logger.info("Autopilot scheduled tick skipped — cycle already running.")
 
                     auto_sync = (
                         cfg.is_sqlite

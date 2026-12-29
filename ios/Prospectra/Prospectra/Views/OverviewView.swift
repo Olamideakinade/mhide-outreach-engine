@@ -31,6 +31,8 @@ struct OverviewView: View {
     @State private var chartRevealed = false
     @State private var revealedStageCount: Int = 0
     @State private var dotHaloPulse = false
+    @State private var waveStageIndex: Int = 0
+    @State private var iconSonarPulse = false
     @State private var progressAnimated: Double = 0
     @State private var heroDrag: CGSize = .zero
     @State private var burstTrigger = 0
@@ -45,6 +47,7 @@ struct OverviewView: View {
 
     private let liveSyncTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     private let clockTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+    private let chartWaveTimer = Timer.publish(every: 0.65, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationStack {
@@ -129,6 +132,12 @@ struct OverviewView: View {
         }
         .onReceive(clockTimer) { t in
             nowTick = t
+        }
+        .onReceive(chartWaveTimer) { _ in
+            guard scenePhase == .active else { return }
+            withAnimation(.spring(response: 0.48, dampingFraction: 0.68)) {
+                waveStageIndex = (waveStageIndex + 1) % 6
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
@@ -291,62 +300,18 @@ struct OverviewView: View {
                     }
                 }
 
-                // Refined Progress Bar
-                GeometryReader { geo in
-                    let fillW = max(8, geo.size.width * progressAnimated)
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.11))
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [ProspectraPalette.modernGreenDeep, ProspectraPalette.modernGreen, ProspectraPalette.modernGreenMint],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: fillW)
-                            .shadow(color: ProspectraPalette.modernGreen.opacity(0.32), radius: 5)
-                            .overlay {
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [.clear, Color.white.opacity(0.68), .clear],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: 44)
-                                    .offset(x: trackSweep * fillW)
-                            }
-                            .clipShape(Capsule())
-                            .overlay(alignment: .trailing) {
-                                ZStack {
-                                    Circle()
-                                        .fill(ProspectraPalette.modernGreen.opacity(dotHaloPulse ? 0.45 : 0.12))
-                                        .frame(width: dotHaloPulse ? 14 : 8, height: dotHaloPulse ? 14 : 8)
-                                    Circle()
-                                        .fill(Color.white)
-                                        .frame(width: 6.5, height: 6.5)
-                                        .shadow(color: ProspectraPalette.modernGreen, radius: 5)
-                                }
-                            }
+                // 60fps Liquid-Plasma Progress Bar (Dual Traveling Light Waves + Breathing Comet Tip)
+                LiquidPlasmaProgressBar(progress: progressAnimated)
+                    .onAppear {
+                        withAnimation(.spring(response: 0.85, dampingFraction: 0.78).delay(0.10)) {
+                            progressAnimated = targetProgress
+                        }
                     }
-                }
-                .frame(height: 6)
-                .onAppear {
-                    withAnimation(.spring(response: 0.85, dampingFraction: 0.80).delay(0.12)) {
-                        progressAnimated = targetProgress
+                    .onChange(of: targetProgress) { _, newVal in
+                        withAnimation(.spring(response: 0.65, dampingFraction: 0.78)) {
+                            progressAnimated = newVal
+                        }
                     }
-                    withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: false)) {
-                        trackSweep = 1.25
-                    }
-                }
-                .onChange(of: targetProgress) { _, newVal in
-                    withAnimation(.spring(response: 0.65, dampingFraction: 0.80)) {
-                        progressAnimated = newVal
-                    }
-                }
 
                 // Crisp White Primary CTA + Pure Liquid Glass Secondary CTA
                 HStack(spacing: 10) {
@@ -461,9 +426,16 @@ struct OverviewView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.white.opacity(0.08))
                         .frame(width: 40, height: 40)
+                        .overlay {
+                            Circle()
+                                .stroke(Color.white.opacity(iconSonarPulse ? 0.0 : 0.38), lineWidth: 1.3)
+                                .frame(width: 16, height: 16)
+                                .scaleEffect(iconSonarPulse ? 2.35 : 0.65)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(globeSpin ? 0.22 : 0.10), lineWidth: 0.85)
+                                .strokeBorder(Color.white.opacity(globeSpin ? 0.28 : 0.11), lineWidth: 0.85)
                         )
                     if isHuntingInstant {
                         OrbitalRadarRing(size: 22, color: .white)
@@ -472,15 +444,18 @@ struct OverviewView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(capReached ? ProspectraPalette.emerald : .white)
                             .rotation3DEffect(
-                                .degrees(globeSpin ? 18 : -18),
-                                axis: (x: 0.15, y: 1.0, z: 0.0)
+                                .degrees(globeSpin ? 24 : -24),
+                                axis: (x: 0.18, y: 1.0, z: 0.08)
                             )
-                            .floatingIcon(amplitude: 2.0, duration: 2.4)
+                            .floatingIcon(amplitude: 2.2, duration: 2.2)
                     }
                 }
                 .onAppear {
-                    withAnimation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true)) {
+                    withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) {
                         globeSpin = true
+                    }
+                    withAnimation(.easeOut(duration: 1.85).repeatForever(autoreverses: false)) {
+                        iconSonarPulse = true
                     }
                 }
 
@@ -590,7 +565,15 @@ struct OverviewView: View {
             }
         }
         .designerCard(radius: 22, padding: 16)
-        .cardLightSweep(radius: 22, delay: 0.4)
+        .overlay {
+            AnimatedBorderBeam(
+                cornerRadius: 22,
+                color: ProspectraPalette.modernGreen.opacity(0.85),
+                initialAngle: 120,
+                duration: 6.2
+            )
+        }
+        .cardLightSweep(radius: 22, delay: 0.35)
         .animation(.spring(response: 0.38, dampingFraction: 0.78), value: isHuntingInstant)
     }
 
@@ -603,15 +586,22 @@ struct OverviewView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(ProspectraPalette.modernGreen.opacity(targetPulse ? 0.22 : 0.12))
                         .frame(width: 40, height: 40)
+                        .overlay {
+                            Circle()
+                                .stroke(ProspectraPalette.modernGreen.opacity(iconSonarPulse ? 0.0 : 0.55), lineWidth: 1.35)
+                                .frame(width: 15, height: 15)
+                                .scaleEffect(iconSonarPulse ? 2.4 : 0.65)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(ProspectraPalette.modernGreen.opacity(targetPulse ? 0.46 : 0.22), lineWidth: 0.85)
+                                .strokeBorder(ProspectraPalette.modernGreen.opacity(targetPulse ? 0.52 : 0.22), lineWidth: 0.9)
                         )
                     Image(systemName: "target")
                         .font(.system(size: 16.5, weight: .semibold))
                         .foregroundStyle(ProspectraPalette.modernGreen)
-                        .scaleEffect(targetPulse ? 1.10 : 0.96)
-                        .floatingIcon(amplitude: 1.8, duration: 2.2)
+                        .scaleEffect(targetPulse ? 1.13 : 0.95)
+                        .floatingIcon(amplitude: 2.0, duration: 2.0)
                 }
                 .onAppear {
                     withAnimation(.easeInOut(duration: 2.0).repeatForever(autoreverses: true)) {
@@ -678,7 +668,15 @@ struct OverviewView: View {
             }
         }
         .designerCard(radius: 22, padding: 16)
-        .cardLightSweep(radius: 22, delay: 1.3)
+        .overlay {
+            AnimatedBorderBeam(
+                cornerRadius: 22,
+                color: ProspectraPalette.modernGreen.opacity(0.80),
+                initialAngle: 240,
+                duration: 6.8
+            )
+        }
+        .cardLightSweep(radius: 22, delay: 1.2)
     }
 
     // MARK: - Interactive Swift Charts Analytics Card with Animated Reveal
@@ -771,21 +769,26 @@ struct OverviewView: View {
                         )
                     )
 
-                    // Outer breathing emerald halo around each node
+                    // Outer traveling emerald telemetry wave halo across the 6 pipeline dots
+                    let isWaveSpotlight = (selectedStage == nil && rawStages[waveStageIndex % rawStages.count].0 == pt.stage)
                     PointMark(
                         x: .value("Stage", pt.stage),
                         y: .value("Count", pt.value)
                     )
-                    .symbolSize(selectedStage == pt.stage ? 185 : (dotHaloPulse ? 125 : 68))
-                    .foregroundStyle(ProspectraPalette.emerald.opacity(dotHaloPulse ? 0.16 : 0.34))
+                    .symbolSize(selectedStage == pt.stage ? 210 : (isWaveSpotlight ? 205 : (dotHaloPulse ? 115 : 68)))
+                    .foregroundStyle(
+                        ProspectraPalette.emerald.opacity(
+                            (selectedStage == pt.stage || isWaveSpotlight) ? 0.34 : (dotHaloPulse ? 0.16 : 0.28)
+                        )
+                    )
 
-                    // Crisp Emerald Green Core Dot
+                    // Crisp Emerald Green Core Dot (pops brightly as the wave travels past!)
                     PointMark(
                         x: .value("Stage", pt.stage),
                         y: .value("Count", pt.value)
                     )
-                    .symbolSize(selectedStage == pt.stage ? 95 : 46)
-                    .foregroundStyle(ProspectraPalette.emerald)
+                    .symbolSize(selectedStage == pt.stage ? 98 : (isWaveSpotlight ? 82 : 46))
+                    .foregroundStyle(isWaveSpotlight ? ProspectraPalette.modernGreenMint : ProspectraPalette.emerald)
                 } else {
                     BarMark(
                         x: .value("Stage", pt.stage),

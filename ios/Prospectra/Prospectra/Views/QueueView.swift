@@ -16,6 +16,7 @@ struct QueueView: View {
     @State private var pulseApprove = false
     @State private var topDragRatio: CGFloat = 0
     @State private var activeStepIndex: Int = 0
+    @State private var approvedReadyCount: Int = 0
     @Namespace private var queueNS
     @Namespace private var stateNS
 
@@ -517,38 +518,84 @@ struct QueueView: View {
     private var emptyQueueState: some View {
         VStack(spacing: 14) {
             ZStack {
+                RadarRippleRings(color: ProspectraPalette.emerald, size: 52)
                 Circle()
                     .fill(Color.white.opacity(0.08))
                     .frame(width: 64, height: 64)
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 28))
                     .foregroundStyle(ProspectraPalette.emerald)
+                    .floatingIcon(amplitude: 2.2, duration: 2.1)
             }
-            Text("No Mails in This View")
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(ProspectraPalette.textPrimary)
-            Text("Autopilot is actively discovering and drafting new personalized web & mobile app outreach in the background.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(ProspectraPalette.textSecondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 14)
+            Text(
+                stateFilter == "draft" && approvedReadyCount > 0
+                    ? "All Clean Drafts Auto-Approved"
+                    : "No Mails in This View"
+            )
+            .font(.system(size: 18, weight: .bold, design: .rounded))
+            .foregroundStyle(ProspectraPalette.textPrimary)
 
-            Button {
-                Haptics.tap()
-                Task { await loadDrafts() }
-            } label: {
-                Text("Refresh")
-                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
-                    .background(Capsule().fill(Color.white))
+            Text(
+                stateFilter == "draft" && approvedReadyCount > 0
+                    ? "Autopilot already approved \(approvedReadyCount) personalized outreach sequence(s) queued for automatic Gmail delivery."
+                    : "Autopilot is actively discovering and drafting new personalized web & mobile app outreach in the background."
+            )
+            .font(.system(size: 13.5))
+            .foregroundStyle(ProspectraPalette.textSecondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14)
+
+            HStack(spacing: 10) {
+                if stateFilter == "draft" && approvedReadyCount > 0 {
+                    Button {
+                        Haptics.impact()
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                            stateFilter = "approved"
+                            viewMode = 1
+                        }
+                        Task { await loadDrafts() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "tray.full.fill")
+                                .font(.system(size: 12, weight: .bold))
+                            Text("View \(approvedReadyCount) Approved")
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(Color.white))
+                        .metallicShimmer()
+                    }
+                    .buttonStyle(TactileButtonStyle())
+                }
+
+                Button {
+                    Haptics.tap()
+                    Task { await loadDrafts() }
+                } label: {
+                    Text("Refresh")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(stateFilter == "draft" && approvedReadyCount > 0 ? .white : Color.black)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(
+                            Capsule().fill(
+                                stateFilter == "draft" && approvedReadyCount > 0
+                                    ? ProspectraPalette.surfaceHigh
+                                    : Color.white
+                            )
+                        )
+                }
+                .buttonStyle(TactileButtonStyle())
             }
-            .buttonStyle(TactileButtonStyle())
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
         .designerCard(radius: 26, padding: 30)
+        .overlay {
+            AnimatedBorderBeam(cornerRadius: 26, color: ProspectraPalette.modernGreen, initialAngle: 45, duration: 6.5)
+        }
     }
 
     // MARK: - Actions
@@ -569,8 +616,15 @@ struct QueueView: View {
         errorMessage = nil
         do {
             let list = try await api.fetchDrafts(state: stateFilter, limit: 60)
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            var approvedCount = self.approvedReadyCount
+            if stateFilter == "draft" && list.isEmpty {
+                if let appList = try? await api.fetchDrafts(state: "approved", limit: 60) {
+                    approvedCount = appList.count
+                }
+            }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.80)) {
                 self.drafts = list
+                self.approvedReadyCount = approvedCount
                 self.checkedIds = self.checkedIds.intersection(Set(list.map(\.id)))
                 self.activeStepIndex = 0
             }

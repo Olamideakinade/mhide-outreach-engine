@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -163,17 +164,23 @@ class JobManager:
                 status="running",
             )
 
-        async def _runner() -> None:
+        def _thread_main() -> None:
             self.update(job.id, status="running", percent=4)
             try:
-                result = await coro_factory(_progress)
+                result = asyncio.run(coro_factory(_progress))
                 self.finish(job.id, result)
             except Exception as exc:
                 logger.exception("Background job %s (%s) failed", job.id, job.kind)
                 self.fail(job.id, f"{type(exc).__name__}: {exc}")
 
-        task = asyncio.create_task(_runner())
-        self._tasks[job.id] = task
+        # Run every heavy pipeline job in its own daemon worker thread with an isolated event loop
+        # so Uvicorn's main event loop & Render's 5-second /healthz check NEVER block or 502!
+        worker = threading.Thread(
+            target=_thread_main,
+            name=f"job-{job.kind}-{job.id}",
+            daemon=True,
+        )
+        worker.start()
         return job
 
 

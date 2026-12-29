@@ -2716,9 +2716,17 @@ def create_app() -> FastAPI:
     @app.post("/outreach/autopilot/run-now", tags=["outreach"])
     async def run_autopilot_now(
         force_replenish: bool = Query(default=False),
+        wait: bool = Query(default=False),
     ) -> dict[str, Any]:
-        """Run one Autopilot cycle in a worker thread with a mutex so uvicorn's event loop & /health NEVER freeze."""
-        if not _autopilot_run_lock.acquire(blocking=False):
+        """Run one Autopilot cycle safely using the shared global mutex.
+
+        In production (unless wait=true), launches in a background daemon thread and returns
+        immediately (<5ms) so Render never holds long connections or times out 5s health checks.
+        """
+        from app.services.autopilot import autopilot_run_lock
+
+        cfg = get_settings()
+        if not autopilot_run_lock.acquire(blocking=False):
             return {
                 "ok": True,
                 "busy": True,
@@ -2733,7 +2741,16 @@ def create_app() -> FastAPI:
                         run_autopilot_cycle(worker_db, force_replenish=force_replenish)
                     ).to_dict()
             finally:
-                _autopilot_run_lock.release()
+                autopilot_run_lock.release()
+
+        if cfg.app_env == "production" and not wait:
+            threading.Thread(target=_worker, name="autopilot-run-now", daemon=True).start()
+            return {
+                "ok": True,
+                "queued": True,
+                "busy": False,
+                "message": "Autopilot cycle started in background.",
+            }
 
         return await asyncio.to_thread(_worker)
 
@@ -4062,146 +4079,173 @@ def create_app() -> FastAPI:
         from app.services.whatsapp_verifier import probe_and_save_lead_whatsapp
 
         cfg = get_settings()
-        now_utc = datetime.now(timezone.utc)
 
-        # 1. Sweep Past-24h Live Hiring Radar (Web + Mobile App buyers)
-        radar_res = await run_buyer_radar_scan(
-            db,
-            settings=cfg,
-            notify_telegram=(cfg.app_env != "test"),
-        )
+        async def _execute_hunt(active_db: Session) -> dict[str, Any]:
+            now_utc = datetime.now(timezone.utc)
 
-        # 2. Pick active campaign or spin up a fresh global market
-        camp: Campaign | None = None
-        if not fresh_market:
-            camp = (
-                db.execute(
-                    select(Campaign)
-                    .where(Campaign.status == "active")
-                    .order_by(Campaign.last_scan_at.asc().nulls_first(), Campaign.id.desc())
-                    .limit(1)
-                )
-                .scalars()
-                .first()
+            # 1. Sweep Past-24h Live Hiring Radar (Web + Mobile App buyers)
+            radar_res = await run_buyer_radar_scan(
+                active_db,
+                settings=cfg,
+                notify_telegram=(cfg.app_env != "test"),
             )
-        if camp is None:
-            camp = auto_create_next_campaign(db, now_utc, settings=cfg)
 
-        leads_found = 0
-        hot_or_urgent = 0
-        drafts_created = 0
-        wa_verified = 0
-        camp_id: int | None = None
-        camp_name = "Global Radar Sweep"
-
-        if camp is not None:
-            camp_id = int(camp.id)
-            camp_name = camp.name
-            if cfg.app_env != "test":
-                try:
-                    d_sum = await run_discovery(db, camp_id, limit=12, use_cache=True)
-                    leads_found = int(d_sum.inserted)
-                except Exception:
-                    logger.exception("Instant hunt discovery warning on campaign %s", camp_id)
-                try:
-                    s_sum = await run_campaign_scan(db, camp_id, limit=12, use_pagespeed=False)
-                    hot_or_urgent = int(s_sum.hot)
-                except Exception:
-                    logger.exception("Instant hunt scan warning on campaign %s", camp_id)
-                try:
-                    await run_campaign_places_enrichment(db, camp_id, limit=10, settings=cfg)
-                except Exception:
-                    pass
-                try:
-                    await run_email_finding(db, camp_id, limit=12)
-                except Exception:
-                    pass
-            try:
-                c_sum = await generate_drafts_for_campaign(db, camp_id, limit=10)
-                drafts_created = int(c_sum.sequences_created)
-            except Exception:
-                logger.exception("Instant hunt draft generation warning on campaign %s", camp_id)
-
-        # 3. Probe up to 4 unprobed hot/warm phone numbers for instant 1-tap WhatsApp outreach
-        if cfg.app_env != "test":
-            wa_candidates = (
-                db.execute(
-                    select(Lead)
-                    .where(
-                        Lead.phone.isnot(None),
-                        Lead.need_bucket.in_(("hot", "warm")),
+            # 2. Pick high-reply owner-operated active campaign or spin up a fresh global market
+            camp: Campaign | None = None
+            if not fresh_market:
+                active_camps = (
+                    active_db.execute(
+                        select(Campaign)
+                        .where(Campaign.status == "active")
+                        .order_by(Campaign.last_scan_at.asc().nulls_first(), Campaign.id.desc())
+                        .limit(12)
                     )
-                    .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
-                    .limit(12)
+                    .scalars()
+                    .all()
+                )
+                high_reply_niches = {
+                    "roofer_contractor",
+                    "salon_spa",
+                    "med_spa",
+                    "interior_design",
+                    "gym_fitness",
+                    "plumber",
+                    "hvac",
+                    "boutique_hotel",
+                    "auto_detailing",
+                    "landscaping",
+                }
+                camp = next(
+                    (c for c in active_camps if c.niche_key in high_reply_niches),
+                    active_camps[0] if active_camps else None,
+                )
+            if camp is None:
+                camp = auto_create_next_campaign(active_db, now_utc, settings=cfg)
+
+            leads_found = 0
+            hot_or_urgent = 0
+            drafts_created = 0
+            wa_verified = 0
+            camp_id: int | None = None
+            camp_name = "Global Radar Sweep"
+
+            if camp is not None:
+                camp_id = int(camp.id)
+                camp_name = camp.name
+                if cfg.app_env != "test":
+                    try:
+                        d_sum = await run_discovery(active_db, camp_id, limit=12, use_cache=True)
+                        leads_found = int(d_sum.inserted)
+                    except Exception:
+                        logger.exception("Instant hunt discovery warning on campaign %s", camp_id)
+                    try:
+                        s_sum = await run_campaign_scan(active_db, camp_id, limit=12, use_pagespeed=False)
+                        hot_or_urgent = int(s_sum.hot)
+                    except Exception:
+                        logger.exception("Instant hunt scan warning on campaign %s", camp_id)
+                    try:
+                        await run_campaign_places_enrichment(active_db, camp_id, limit=10, settings=cfg)
+                    except Exception:
+                        pass
+                    try:
+                        await run_email_finding(active_db, camp_id, limit=12)
+                    except Exception:
+                        pass
+                try:
+                    c_sum = await generate_drafts_for_campaign(active_db, camp_id, limit=10)
+                    drafts_created = int(c_sum.sequences_created)
+                except Exception:
+                    logger.exception("Instant hunt draft generation warning on campaign %s", camp_id)
+
+            # 3. Probe up to 4 unprobed hot/warm phone numbers for instant 1-tap WhatsApp outreach
+            if cfg.app_env != "test":
+                wa_candidates = (
+                    active_db.execute(
+                        select(Lead)
+                        .where(
+                            Lead.phone.isnot(None),
+                            Lead.need_bucket.in_(("hot", "warm")),
+                        )
+                        .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
+                        .limit(12)
+                    )
+                    .scalars()
+                    .all()
+                )
+                probed = 0
+                for lead in wa_candidates:
+                    if probed >= 4:
+                        break
+                    if (lead.metadata_json or {}).get("whatsapp_probe_status"):
+                        continue
+                    try:
+                        pr = await probe_and_save_lead_whatsapp(lead, timeout_seconds=5.0)
+                        probed += 1
+                        if pr.get("confirmed"):
+                            wa_verified += 1
+                    except Exception:
+                        continue
+                active_db.commit()
+
+            if hot_or_urgent == 0:
+                hot_or_urgent = int(
+                    active_db.execute(
+                        select(func.count(Lead.id)).where(Lead.need_bucket == "hot")
+                    ).scalar()
+                    or 0
+                )
+
+            recent_rows = (
+                active_db.execute(
+                    select(Lead)
+                    .order_by(Lead.id.desc())
+                    .limit(20)
                 )
                 .scalars()
                 .all()
             )
-            probed = 0
-            for lead in wa_candidates:
-                if probed >= 4:
-                    break
-                if (lead.metadata_json or {}).get("whatsapp_probe_status"):
-                    continue
-                try:
-                    pr = await probe_and_save_lead_whatsapp(lead, timeout_seconds=5.0)
-                    probed += 1
-                    if pr.get("confirmed"):
-                        wa_verified += 1
-                except Exception:
-                    continue
-            db.commit()
-
-        if hot_or_urgent == 0:
-            hot_or_urgent = int(
-                db.execute(
-                    select(func.count(Lead.id)).where(Lead.need_bucket == "hot")
-                ).scalar()
-                or 0
-            )
-
-        # Fetch the most recently discovered / updated leads so the user can inspect them immediately with exact timestamps
-        recent_rows = (
-            db.execute(
-                select(Lead)
-                .order_by(Lead.id.desc())
-                .limit(20)
-            )
-            .scalars()
-            .all()
-        )
-        recent_ids = [l.id for l in recent_rows]
-        recent_contacts: dict[int, Contact] = {}
-        if recent_ids:
-            for c in db.execute(
-                select(Contact).where(
-                    Contact.lead_id.in_(recent_ids),
-                    Contact.is_primary.is_(True),
+            recent_ids = [l.id for l in recent_rows]
+            recent_contacts: dict[int, Contact] = {}
+            if recent_ids:
+                for c in active_db.execute(
+                    select(Contact).where(
+                        Contact.lead_id.in_(recent_ids),
+                        Contact.is_primary.is_(True),
+                    )
+                ).scalars().all():
+                    recent_contacts[c.lead_id] = c
+            recent_leads = [
+                _serialize_lead(
+                    l,
+                    primary_email=recent_contacts[l.id].email if l.id in recent_contacts else None,
+                    primary_contact=recent_contacts.get(l.id),
                 )
-            ).scalars().all():
-                recent_contacts[c.lead_id] = c
-        recent_leads = [
-            _serialize_lead(
-                l,
-                primary_email=recent_contacts[l.id].email if l.id in recent_contacts else None,
-                primary_contact=recent_contacts.get(l.id),
-            )
-            for l in recent_rows
-        ]
+                for l in recent_rows
+            ]
 
-        return {
-            "ok": True,
-            "campaign_id": camp_id,
-            "campaign_name": camp_name,
-            "hunted_at": now_utc.isoformat(),
-            "leads_found": leads_found,
-            "hot_or_urgent": hot_or_urgent,
-            "whatsapp_verified": wa_verified,
-            "drafts_created": drafts_created,
-            "radar_new": int(radar_res.get("new_found") or 0),
-            "radar_total": int(radar_res.get("total_stored") or 0),
-            "recent_leads": recent_leads,
-        }
+            return {
+                "ok": True,
+                "campaign_id": camp_id,
+                "campaign_name": camp_name,
+                "hunted_at": now_utc.isoformat(),
+                "leads_found": leads_found,
+                "hot_or_urgent": hot_or_urgent,
+                "whatsapp_verified": wa_verified,
+                "drafts_created": drafts_created,
+                "radar_new": int(radar_res.get("new_found") or 0),
+                "radar_total": int(radar_res.get("total_stored") or 0),
+                "recent_leads": recent_leads,
+            }
+
+        if cfg.app_env == "test":
+            return await _execute_hunt(db)
+
+        def _worker() -> dict[str, Any]:
+            sf = make_session_factory()
+            with sf() as worker_db:
+                return asyncio.run(_execute_hunt(worker_db))
+
+        return await asyncio.to_thread(_worker)
 
     @app.get("/settings/search-provider", tags=["config"])
     def get_search_provider_config(db: Session = Depends(get_db)) -> dict[str, Any]:
