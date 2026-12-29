@@ -1131,13 +1131,21 @@ async def run_email_finding(
         raise ValueError(f"Campaign {campaign_id} not found.")
 
     active_verifier = verifier or MXOnlyVerifier()
+    already_has_valid_primary = select(Contact.lead_id).where(
+        Contact.is_primary.is_(True),
+        Contact.verification_status == "valid",
+    )
     stmt = (
         select(Lead)
         .where(
             Lead.campaign_id == campaign_id,
             Lead.status.in_(("qualified", "warm")),
         )
-        .order_by(Lead.need_score.desc().nulls_last(), Lead.id.asc())
+        .order_by(
+            Lead.id.in_(already_has_valid_primary).asc(),
+            Lead.need_score.desc().nulls_last(),
+            Lead.id.asc(),
+        )
         .limit(limit)
     )
     leads = db.execute(stmt).scalars().all()

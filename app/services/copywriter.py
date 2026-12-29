@@ -535,6 +535,7 @@ async def generate_drafts_for_campaign(
         raise ValueError(f"Campaign {campaign_id} not found.")
 
     writer = copywriter or get_copywriter()
+    has_seq_subq = select(Sequence.lead_id)
     stmt = (
         select(Lead)
         .where(
@@ -542,7 +543,11 @@ async def generate_drafts_for_campaign(
             Lead.status.in_(("qualified", "warm", "queued")),
             Lead.call_dm_only.is_(False),
         )
-        .order_by(Lead.need_score.desc().nulls_last(), Lead.id.asc())
+        .order_by(
+            Lead.id.in_(has_seq_subq).asc(),
+            Lead.need_score.desc().nulls_last(),
+            Lead.id.asc(),
+        )
         .limit(limit)
     )
     leads = db.execute(stmt).scalars().all()

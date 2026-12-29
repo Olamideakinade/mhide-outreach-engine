@@ -422,7 +422,10 @@ def verify_email_ownership(
     free_mail = {
         "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "outlook.com",
         "hotmail.com", "hotmail.co.uk", "live.com", "icloud.com", "me.com", "aol.com",
-        "proton.me", "protonmail.com",
+        "proton.me", "protonmail.com", "btconnect.com", "btinternet.com", "sky.com",
+        "virginmedia.com", "optusnet.com.au", "bigpond.com", "bigpond.net.au",
+        "comcast.net", "att.net", "verizon.net", "cox.net", "shaw.ca", "rogers.com",
+        "gmx.de", "web.de", "t-online.de", "orange.fr", "free.fr",
     }
 
     if em_root in free_mail:

@@ -34,11 +34,30 @@ PLACES_FIELD_MASK = (
 )
 
 _RATING_SNIPPET_PATTERNS = (
-    # e.g. "4.8 (142)" or "4.9 ★ (85 reviews)"
-    re.compile(r"\b([3-5]\.\d)\s*(?:★|stars?|out of 5)?\s*\(\s*([\d,]{1,6})\s*(?:reviews?|ratings?)?\s*\)", re.I),
-    # e.g. "Rated 4.7 out of 5 based on 64 reviews" or "4.8 · 120 Google reviews"
-    re.compile(r"\b([3-5]\.\d)\s*(?:★|stars?|out of 5|/\s*5)?\s*(?:·|-|based on|from)?\s*([\d,]{1,6})\s*(?:google\s+)?(?:reviews?|ratings?)\b", re.I),
+    # e.g. "4.8 (142)" or "4.9 ★ (85 reviews)" or "4.8/5 (64)"
+    re.compile(r"\b([3-5]\.\d)\s*(?:/\s*5)?\s*(?:★|stars?|out of 5)?\s*\(\s*([\d,]{1,6})\s*(?:reviews?|ratings?|votes?)?\s*\)", re.I),
+    # e.g. "Rating: 4.8 · 120 reviews" or "Rated 4.7 out of 5 based on 64 reviews" or "TrustScore 4.8 | 190 reviews"
+    re.compile(r"\b(?:rating\s*:?\s*|trustscore\s+)?([3-5]\.\d)\s*(?:/\s*5|★|stars?|out of 5)?\s*(?:[·|\-–—]|based on|from)?\s*([\d,]{1,6})\s*(?:google\s+|client\s+|customer\s+)?(?:reviews?|ratings?|votes?)\b", re.I),
 )
+
+
+def extract_rating_from_text(text: str) -> tuple[float | None, int | None]:
+    """Parse (rating, review_count) from search snippets when Places API key is absent."""
+    if not text:
+        return None, None
+    cleaned = text.replace("\u200e", "").replace("\u200f", "")
+    for pat in _RATING_SNIPPET_PATTERNS:
+        m = pat.search(cleaned)
+        if not m:
+            continue
+        try:
+            rating = float(m.group(1))
+            count = int(m.group(2).replace(",", ""))
+        except ValueError:
+            continue
+        if 1.0 <= rating <= 5.0 and count >= 1:
+            return round(rating, 1), count
+    return None, None
 
 
 _REVIEW_PAIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -112,24 +131,6 @@ def _place_name_matches(lead_name: str, place_name: str) -> bool:
         return False
     overlap = len(ta & tb)
     return overlap >= 2 or (overlap == 1 and min(len(ta), len(tb)) == 1)
-
-
-def extract_rating_from_text(text: str) -> tuple[float | None, int | None]:
-    """Parse (rating, review_count) from search snippets when Places API key is absent."""
-    if not text:
-        return None, None
-    for pat in _RATING_SNIPPET_PATTERNS:
-        m = pat.search(text)
-        if not m:
-            continue
-        try:
-            rating = float(m.group(1))
-            count = int(m.group(2).replace(",", ""))
-        except ValueError:
-            continue
-        if 1.0 <= rating <= 5.0 and count >= 1:
-            return round(rating, 1), count
-    return None, None
 
 
 async def lookup_google_place(

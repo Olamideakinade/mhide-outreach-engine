@@ -883,14 +883,20 @@ class SearchAPIAdapter(LeadSourceAdapter):
         local_term = (_LOCALIZED_NICHE_TERMS.get(lang_code or "") or {}).get(niche_key)
 
         country_hint = _COUNTRY_QUERY_HINT.get(cc, cc)
-        # Clean natural queries first (work cleanly across Yep, Brave, Google CSE & DDGS)
+        # Pain-first & high-conversion query mix across Yep, Brave, Google CSE & DDGS:
+        # 1) Direct owner Gmail/Outlook businesses & free-builder/Linktree/Marketplace-trapped prospects (HIGHEST reply rate!)
+        # 2) Established local businesses for Website fixes & Branded Mobile App pitches
         queries: list[str] = []
         if local_term:
+            queries.append(f'{local_term} {city} ("@gmail.com" OR "linktr.ee" OR "kontakt" OR "contacto")'.strip())
             queries.append(f"{local_term} {city}".strip())
-        queries.append(f"{primary_term} {city} {country_hint}".strip())
-        queries.append(f"{secondary_term} {city} {country_hint} contact".strip())
-        queries.append(f"{primary_term} {city} book appointment".strip())
-        queries.append(f"{primary_term} {city}".strip())
+        if niche_key in ("salon_spa", "med_spa", "clinic", "gym_fitness"):
+            mp_site = "treatwell.co.uk/place" if cc == "GB" else "fresha.com/a"
+            queries.append(f"site:{mp_site} {city} {primary_term}".strip())
+        queries.append(f'{primary_term} {city} {country_hint} ("@gmail.com" OR "@hotmail.com" OR "@outlook.com")'.strip())
+        queries.append(f'{primary_term} {city} ("linktr.ee" OR "wixsite.com" OR "square.site" OR "godaddysites.com")'.strip())
+        queries.append(f"{primary_term} {city} {country_hint} contact".strip())
+        queries.append(f"{secondary_term} {city} {country_hint}".strip())
 
         per_query = min(max(limit, 12), 20)
         raw_items: list[dict[str, str]] = []
