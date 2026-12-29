@@ -257,7 +257,7 @@ _ENGLISH_NICHE_SEARCH_TERMS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _extract_marketplace_profile(url: str, title: str) -> tuple[str, str] | None:
+def _extract_marketplace_profile(url: str, title: str, city: str = "", snippet: str = "") -> tuple[str, str] | None:
     """Detect individual business booking profiles on high-commission marketplaces (not category listicles).
 
     Returns (platform_name, clean_business_name) when a URL is a single-merchant profile on
@@ -279,6 +279,14 @@ def _extract_marketplace_profile(url: str, title: str) -> tuple[str, str] | None
     ):
         return None
 
+    # Ensure marketplace profile actually matches the target city when city is provided (prevents foreign Fresha hits)
+    if city and host != "linktr.ee":
+        city_low = city.strip().lower()
+        city_slug = re.sub(r"[^a-z0-9]+", "-", city_low).strip("-")
+        hay_low = f"{title} {path_low} {snippet}".lower()
+        if city_low not in hay_low and (not city_slug or city_slug not in hay_low):
+            return None
+
     platform: str | None = None
     if (host == "treatwell.co.uk" or host.startswith("treatwell.")) and path_low.startswith("place/"):
         platform = "Treatwell"
@@ -295,7 +303,7 @@ def _extract_marketplace_profile(url: str, title: str) -> tuple[str, str] | None
 
     if not platform:
         return None
-    # Marketplace titles always put the merchant name FIRST before '|' or ' - Platform'
+    # Marketplace titles always put the merchant name FIRST before '|' or ' - Platform' or ' - 123 Street'
     first_seg = re.split(r"\s*\|\s*", (title or "").strip(), maxsplit=1)[0].strip()
     clean_name = re.sub(
         r"\s*(?:[-–—:]\s*)?(?:on\s+)?(?:Treatwell|Fresha|Booksy|Vagaro|StyleSeat|Linktree)\b.*$",
@@ -303,8 +311,9 @@ def _extract_marketplace_profile(url: str, title: str) -> tuple[str, str] | None
         first_seg,
         flags=re.I,
     ).strip(" -|–—:")
+    # Strip trailing street address appended by Fresha ("ULALA Med Spa - 1722 W Anderson Ln., Austin, TX")
+    clean_name = re.split(r"\s+[-–—]\s+\d+\s+", clean_name, maxsplit=1)[0].strip(" -|–—:")
     if re.search(r"\b(?:hair\s+salon|beauty\s+salon|barber|spa|clinic)\s+in\s+", clean_name, re.I):
-        # Fallback to slug (e.g. place/aspire-hair-beauty -> Aspire Hair Beauty)
         slug = path.rsplit("/", 1)[-1]
         slug = re.sub(r"^\d+_", "", slug)
         clean_name = " ".join(w.capitalize() for w in slug.split("-") if w)
@@ -913,10 +922,11 @@ class SearchAPIAdapter(LeadSourceAdapter):
             for it in batch:
                 u = (it.get("url") or "").strip()
                 t = (it.get("title") or "").strip()
+                s = (it.get("snippet") or "").strip()
                 if u and u not in seen_urls:
                     seen_urls.add(u)
                     raw_items.append(it)
-                    if not _host_is_directory(u) or _extract_marketplace_profile(u, t) is not None:
+                    if not _host_is_directory(u) or _extract_marketplace_profile(u, t, city=city, snippet=s) is not None:
                         usable_candidates += 1
             if usable_candidates >= limit + 8:
                 break
@@ -934,7 +944,7 @@ class SearchAPIAdapter(LeadSourceAdapter):
             if is_listicle_or_directory_name(title):
                 continue
 
-            mp_profile = _extract_marketplace_profile(url, title)
+            mp_profile = _extract_marketplace_profile(url, title, city=city, snippet=snippet)
             if _host_is_directory(url) and mp_profile is None:
                 continue
 

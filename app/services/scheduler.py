@@ -281,8 +281,9 @@ def run_scheduler_tick(
             .join(Campaign, Sequence.campaign_id == Campaign.id)
             .join(Lead, Sequence.lead_id == Lead.id)
             .where(
-                Campaign.status == "active",
                 Sequence.state.in_(("active", "approved")),
+                # Active follow-up sequences preserved during campaign cleanup must still finish their steps!
+                (Campaign.status == "active") | (Sequence.state == "active"),
             )
             .order_by(
                 # step > 1 (follow-ups) before step == 1
