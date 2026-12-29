@@ -426,6 +426,53 @@ async def generate_drafts_for_lead(
     if campaign is None:
         return None, "no_email", 0, False
 
+    # ZERO-COST ACCURACY GATE: before drafting a "no website" email for any lead,
+    # double-check via free Search API (Yep -> Brave -> DDGS) + live audit so we NEVER
+    # pitch "you don't have a website" to a business that secretly has a working site!
+    cfg = get_settings()
+    meta_now = dict(lead.metadata_json or {})
+    if (
+        not lead.website_url
+        and not meta_now.get("website_double_checked")
+        and cfg.app_env != "test"
+    ):
+        try:
+            from app.adapters.search_api import SearchAPIAdapter
+            from app.services.scanner import audit_lead_website, persist_lead_audit
+
+            search = SearchAPIAdapter()
+            found_site, found_root = await search.find_business_website(
+                lead.business_name, lead.city, country_code=lead.country_code
+            )
+            if found_site and found_root:
+                lead.website_url = found_site
+                lead.root_domain = found_root
+                ares = await audit_lead_website(lead, use_pagespeed=False)
+                if ares.website_status == "IDENTITY_MISMATCH":
+                    lead.website_url = None
+                    lead.root_domain = None
+                    meta_now["website_double_checked"] = True
+                    meta_now["website_verified_at"] = datetime.now(timezone.utc).isoformat()
+                    lead.metadata_json = meta_now
+                else:
+                    persist_lead_audit(db, lead, ares)
+                    if ares.need_bucket == "skip" or ares.website_status in (
+                        "BOT_PROTECTED",
+                        "ACCESS_RESTRICTED",
+                        "CONNECTION_TIMEOUT",
+                        "TEMPORARILY_UNAVAILABLE",
+                    ):
+                        lead.status = "skipped"
+                        lead.need_bucket = "skip"
+                        db.commit()
+                        return None, "skipped_existing", 0, False
+            else:
+                meta_now["website_double_checked"] = True
+                meta_now["website_verified_at"] = datetime.now(timezone.utc).isoformat()
+                lead.metadata_json = meta_now
+        except Exception as exc:
+            logger.debug("Pre-draft free website verification skipped for lead %s: %s", lead.id, exc)
+
     from app.services.scheduler import get_runtime_setting
 
     offer_note = str(get_runtime_setting(db, "offer_summary", "") or "").strip() or None

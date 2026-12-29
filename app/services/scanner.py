@@ -132,7 +132,11 @@ _CORPORATE_CHAIN_NAME_RE = re.compile(
     r"european wax center|supercuts|great clips|sport clips|brident|affordable dentures|"
     r"h&r block|jackson hewitt|liberty tax|deloitte|kpmg|pricewaterhouse|ernst & young|"
     r"soulcycle|corepower yoga|solidcore|stretchlab|drybar|burn boot camp|9round|"
-    r"western dental|gentle dental|pacific dental)\b",
+    r"western dental|gentle dental|pacific dental|heartland dental|fitness connection|"
+    r"toni\s*&\s*guy|rush hair|headmasters|keller williams|re/max|century 21|coldwell banker|"
+    r"dental hospital|general hospital|medical university|state university|public school|"
+    r"dental association|medical association|ministry of|department of|city council|"
+    r"nhs dental|nhs trust)\b",
     re.IGNORECASE,
 )
 
@@ -551,12 +555,24 @@ def is_corporate_chain_lead(lead: Lead) -> bool:
     return False
 
 
+def is_institutional_or_chain_name(name: str | None) -> bool:
+    """Return True if business name matches a known franchise, chain, gov, hospital, or university."""
+    return bool(_CORPORATE_CHAIN_NAME_RE.search(name or ""))
+
+
 def classify_unsuitable_lead(lead: Lead) -> tuple[str, str] | None:
     """Classify why a lead should be excluded before website auditing, distinguishing chains from junk POIs."""
+    from app.services.identity_verifier import is_regulatory_or_government_domain
+
+    if lead.root_domain and is_regulatory_or_government_domain(lead.root_domain):
+        return (
+            "regulatory_or_gov",
+            "Government, educational, or regulatory domain — not a commercial prospect",
+        )
     if is_corporate_chain_lead(lead):
         return (
             "corporate_chain",
-            "Global chain/franchise — unlikely to buy a custom website",
+            "Global chain/franchise/institution — unlikely to buy a custom website",
         )
     if is_generic_facility_name(lead.business_name):
         return (
@@ -965,6 +981,35 @@ def _is_definitive_dns_nxdomain(exc: BaseException) -> bool:
     return any(m in msg for m in _DNS_NXDOMAIN_MARKERS)
 
 
+async def _confirm_nxdomain_via_doh(domain: str, *, timeout_seconds: float = 4.0) -> bool | None:
+    """Zero-cost global DNS verification via Google DNS-over-HTTPS.
+
+    Returns:
+      - True if globally confirmed NXDOMAIN (Status == 3 and no Answer)
+      - False if domain resolves globally (Answer present) or returns SERVFAIL/other non-NXDOMAIN
+      - None if DoH itself is unreachable
+    """
+    clean = (domain or "").strip().lower().rstrip(".")
+    if not clean:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            resp = await client.get(
+                "https://dns.google/resolve",
+                params={"name": clean, "type": "A"},
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            status = data.get("Status")
+            has_answer = bool(data.get("Answer"))
+            if status == 3 and not has_answer:
+                return True
+            return False
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
 async def audit_lead_website(
     lead: Lead,
     *,
@@ -982,6 +1027,11 @@ async def audit_lead_website(
     unsuitable = classify_unsuitable_lead(lead)
     if unsuitable is not None:
         kind, reason = unsuitable
+        ws_unsuit = (
+            "IDENTITY_MISMATCH"
+            if kind == "regulatory_or_gov"
+            else ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN")
+        )
         return AuditResult(
             final_url=lead.website_url,
             reachable=True,
@@ -989,10 +1039,10 @@ async def audit_lead_website(
             need_bucket="skip",
             is_corporate_chain=(kind == "corporate_chain"),
             failure_type=kind,
-            website_status="NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN",
-            identity_status="REJECTED",
+            website_status=ws_unsuit,
+            identity_status="IDENTITY_MISMATCH" if kind == "regulatory_or_gov" else "REJECTED",
             identity_confidence=0.0,
-            qualification_label="REJECTED",
+            qualification_label="NEEDS_REVIEW" if kind == "regulatory_or_gov" else "REJECTED",
             reasons=[reason],
         )
 
@@ -1195,23 +1245,48 @@ async def audit_lead_website(
                 reasons=["Website was slow or timed out during check — verify speed manually"],
             )
         if last_exc is not None and all_nxdomain and _is_definitive_dns_nxdomain(last_exc):
+            doh_confirmed = True
+            if transport is None:
+                dom_to_check = (urlparse(target_url).hostname or lead.root_domain or "").lower()
+                doh_res = await _confirm_nxdomain_via_doh(dom_to_check)
+                if doh_res is False:
+                    doh_confirmed = False
+            if doh_confirmed:
+                return AuditResult(
+                    final_url=target_url,
+                    reachable=False,
+                    is_parked_or_dead=True,
+                    ssl_valid=ssl_valid,
+                    ssl_error=str(last_exc)[:120],
+                    failure_type="dns_unregistered",
+                    website_status="DNS_FAILURE",
+                    existence_status="WEBSITE_LIKELY",
+                    availability_status="DNS_ERROR",
+                    opportunity_type="WEBSITE_WITH_OPPORTUNITIES",
+                    dns_status="nxdomain",
+                    identity_status="NEEDS_REVIEW",
+                    qualification_label="NEEDS_REVIEW",
+                    need_score=85,
+                    need_bucket="hot",
+                    reasons=["Listed website domain no longer resolves in DNS (globally confirmed expired/NXDOMAIN)"],
+                )
             return AuditResult(
                 final_url=target_url,
                 reachable=False,
-                is_parked_or_dead=True,
+                is_parked_or_dead=False,
                 ssl_valid=ssl_valid,
-                ssl_error=str(last_exc)[:120],
-                failure_type="dns_unregistered",
-                website_status="DNS_FAILURE",
+                ssl_error="Local DNS failed but global DNS did not confirm NXDOMAIN",
+                failure_type="transient_connection",
+                website_status="TEMPORARILY_UNAVAILABLE",
                 existence_status="WEBSITE_LIKELY",
-                availability_status="DNS_ERROR",
-                opportunity_type="WEBSITE_WITH_OPPORTUNITIES",
-                dns_status="nxdomain",
+                availability_status="TEMPORARILY_UNAVAILABLE",
+                opportunity_type="INSUFFICIENT_EVIDENCE",
+                dns_status="unknown",
                 identity_status="NEEDS_REVIEW",
                 qualification_label="NEEDS_REVIEW",
-                need_score=85,
-                need_bucket="hot",
-                reasons=["Listed website domain no longer resolves in DNS (expired or unregistered)"],
+                need_score=50,
+                need_bucket="warm",
+                reasons=["DNS could not be confirmed offline globally — verify manually"],
             )
         # Transient or unverified connection failure — NEVER claim definitively dead/offline!
         err_name = type(last_exc).__name__ if last_exc is not None else "ConnectionError"

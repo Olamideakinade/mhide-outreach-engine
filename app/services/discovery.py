@@ -463,12 +463,15 @@ async def run_discovery(
     summary.fetched = len(raw_batch)
 
     for raw in raw_batch:
+        from app.services.scanner import is_institutional_or_chain_name
+
         norm_name = normalize_business_name(raw.business_name)
         if (
             not raw.business_name.strip()
             or not norm_name
             or is_generic_facility_name(raw.business_name)
             or is_listicle_or_directory_name(raw.business_name)
+            or is_institutional_or_chain_name(raw.business_name)
         ):
             summary.invalid_skipped += 1
             continue
@@ -512,6 +515,19 @@ async def run_discovery(
         )
         if is_dup:
             summary.duplicates_skipped += 1
+            continue
+
+        # Never insert uncontactable ghost OSM records (no website, no phone, no address, no social, no email)
+        if not any(
+            (
+                (raw.website_url or "").strip(),
+                (raw.phone or "").strip(),
+                (raw.address or "").strip(),
+                (raw.social_url or "").strip(),
+                (raw.email or "").strip(),
+            )
+        ):
+            summary.invalid_skipped += 1
             continue
 
         try:
