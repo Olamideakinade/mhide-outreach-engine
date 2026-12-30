@@ -288,7 +288,7 @@ final class APIClient: ObservableObject {
             "body": body.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
         if let leadId { payload["lead_id"] = leadId }
-        let res: QuickSendEmailResponse = try await request("POST", path: "/email/quick-send", body: payload, retries: 0)
+        let res: QuickSendEmailResponse = try await request("POST", path: "/email/quick-send", body: payload, retries: 1)
         invalidateOpportunityCache()
         return res
     }

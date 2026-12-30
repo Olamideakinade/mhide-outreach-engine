@@ -1715,10 +1715,13 @@ struct QuickSendEmailSheet: View {
     }
 
     private func sendNow() {
-        let cleanTo = toEmail.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cleanTo.contains("@") else {
+        let cleanTo = toEmail
+            .replacingOccurrences(of: " ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard cleanTo.contains("@"), cleanTo.contains(".") else {
             Haptics.error()
-            errorText = "Enter a valid email address first."
+            errorText = "Enter a valid email address with no spaces."
             return
         }
         Haptics.send()

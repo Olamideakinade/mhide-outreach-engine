@@ -227,3 +227,79 @@ def test_complete_end_to_end_acquisition_lifecycle(tmp_path) -> None:
         # Historical email, WA sent, and reply all stay intact!
         all_msgs = db.execute(select(Message).where(Message.lead_id == lead_id)).scalars().all()
         assert len(all_msgs) == 3  # 1 email + 1 WA out + 1 WA reply
+
+
+def test_quick_send_prod_queues_instantly_without_smtp_hang(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    import app.main as main_mod
+    from app.adapters.gmail_smtp import GmailSMTPAdapter
+    from app.models import AppSetting
+
+    client, SessionCls = _make_env(tmp_path)
+    with SessionCls() as db:
+        camp = Campaign(name="London", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London")
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id, business_name="Quick Send Salon", normalized_name="quick send salon",
+            niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London",
+            status="warm", need_bucket="warm", need_score=65, qualification_label="WARM",
+            source="overpass", source_ref="qs/1",
+        )
+        db.add(lead)
+        db.merge(AppSetting(key="dry_run", value_json=False))
+        db.commit()
+        lead_id = lead.id
+
+    smtp_called = {"count": 0}
+
+    def _boom(*args, **kwargs):
+        smtp_called["count"] += 1
+        raise AssertionError("Production quick-send must NOT hang on blocked SMTP sockets!")
+
+    monkeypatch.setattr(GmailSMTPAdapter, "send", _boom)
+    monkeypatch.setattr(
+        main_mod,
+        "get_settings",
+        lambda: SimpleNamespace(
+            app_env="production",
+            dashboard_password="test-pw",
+            dry_run=False,
+            sender_email="mhide.dev@gmail.com",
+            sender_name="Mhide",
+            smtp_host="smtp.gmail.com",
+            smtp_port=465,
+            smtp_password="fake",
+            imap_host="imap.gmail.com",
+            imap_port=993,
+            public_base_url="https://mhide-outreach-engine.onrender.com",
+        ),
+    )
+
+    payload = {
+        "lead_id": lead_id,
+        "to_email": "owner@quicksendsalon.co.uk",
+        "subject": "Quick idea for Quick Send Salon",
+        "body": "Hello team, brief idea.",
+    }
+    headers = {"X-Dashboard-Password": "test-pw"}
+    r1 = client.post("/email/quick-send", json=payload, headers=headers)
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["ok"] is True
+    assert d1["queued"] is True
+    assert d1["duplicate_prevented"] is False
+    assert smtp_called["count"] == 0
+
+    # Double-tap duplicate guard
+    r2 = client.post("/email/quick-send", json=payload, headers=headers)
+    assert r2.status_code == 200
+    assert r2.json()["duplicate_prevented"] is True
+
+    with SessionCls() as db:
+        queued = db.execute(
+            select(Message).where(Message.lead_id == lead_id, Message.sequence_id.is_(None), Message.status == "approved")
+        ).scalars().all()
+        assert len(queued) == 1
+        assert queued[0].error_message == "to:owner@quicksendsalon.co.uk"
+

@@ -5083,21 +5083,29 @@ def create_app() -> FastAPI:
         is_dry_run = bool(get_runtime_setting(db, "dry_run", cfg.dry_run))
         now_utc = datetime.now(timezone.utc)
 
-        # Avoid hanging for 40s on Render Free Tier (which blocks outbound SMTP 465/587):
-        # In production, queue directly for our 24/7 cloud sender unless SMTP responds fast (<=5s).
-        adapter = GmailSMTPAdapter(settings=cfg)
-        fast_timeout = 5.0 if cfg.app_env == "production" else 10.0
-        result = adapter.send(
-            OutgoingEmail(
-                to_email=to_email,
-                subject=subj,
-                body=body_text,
-                from_email=cfg.sender_email,
-                from_name=cfg.sender_name,
-            ),
-            dry_run=is_dry_run,
-            socket_timeout=fast_timeout,
-        )
+        # Render Free Tier blocks outbound SMTP (465/587). Attempting SMTP with retries blocked
+        # the worker for 33s+ and caused iOS "The network connection was lost" (-1005).
+        # In production live mode, queue immediately (<200ms) for our 24/7 GitHub Actions Gmail sender
+        # (scripts/run_cloud_send_tick.py), with duplicate-tap protection.
+        queued_for_cloud = False
+        result = None
+        if cfg.app_env == "production" and not is_dry_run:
+            queued_for_cloud = True
+        else:
+            adapter = GmailSMTPAdapter(settings=cfg)
+            result = adapter.send(
+                OutgoingEmail(
+                    to_email=to_email,
+                    subject=subj,
+                    body=body_text,
+                    from_email=cfg.sender_email,
+                    from_name=cfg.sender_name,
+                ),
+                dry_run=is_dry_run,
+                socket_timeout=8.0,
+                max_attempts=1,
+                backoff_base_seconds=0.0,
+            )
 
         # Save contact if user manually typed an email not yet attached to this lead
         if lead is not None and contact is None:
@@ -5115,9 +5123,8 @@ def create_app() -> FastAPI:
             db.add(contact)
             db.flush()
 
-        # If direct SMTP was blocked/timed out by cloud firewall, queue cleanly instead of hanging/failing!
-        queued_for_cloud = False
-        if not result.success:
+        # If direct non-prod SMTP was blocked/timed out, queue cleanly instead of hanging/failing!
+        if result is not None and not result.success:
             err_low = (result.error or "").lower()
             is_network_block = any(
                 m in err_low
@@ -5131,6 +5138,31 @@ def create_app() -> FastAPI:
                     detail=result.error or "Email send failed.",
                 )
 
+        # Duplicate double-tap guard for queued quick-sends
+        if queued_for_cloud:
+            dup_q = select(Message).where(
+                Message.sequence_id.is_(None),
+                Message.direction == "out",
+                Message.channel == "email",
+                Message.status == "approved",
+                Message.error_message == f"to:{to_email}",
+                Message.subject == subj,
+            )
+            if lead is not None:
+                dup_q = dup_q.where(Message.lead_id == lead.id)
+            existing_queued = db.execute(dup_q.limit(1)).scalar_one_or_none()
+            if existing_queued is not None:
+                return {
+                    "ok": True,
+                    "queued": True,
+                    "duplicate_prevented": True,
+                    "sent_to": to_email,
+                    "dry_run": False,
+                    "sent_at": now_utc.isoformat(),
+                    "status_note": f"Already queued for {to_email} — cloud mailer will send via Gmail on the next tick.",
+                }
+
+        is_res_dry = bool(result.dry_run) if (result is not None and not queued_for_cloud) else False
         if lead is not None:
             db.add(
                 Message(
@@ -5142,8 +5174,8 @@ def create_app() -> FastAPI:
                     subject=subj,
                     body=body_text,
                     status="approved" if queued_for_cloud else "sent",
-                    dry_run=bool(result.dry_run) if not queued_for_cloud else False,
-                    rfc_message_id=None if queued_for_cloud else result.rfc_message_id,
+                    dry_run=is_res_dry,
+                    rfc_message_id=None if (queued_for_cloud or result is None) else result.rfc_message_id,
                     error_message=f"to:{to_email}" if queued_for_cloud else None,
                     sent_at=None if queued_for_cloud else now_utc,
                 )
@@ -5176,14 +5208,42 @@ def create_app() -> FastAPI:
                 )
             )
         db.commit()
+
+        # Optional non-blocking GitHub Actions wake-up (if GITHUB_TOKEN is configured on Render)
+        if queued_for_cloud:
+            import os as _os
+            import threading as _threading
+
+            gh_tok = (_os.environ.get("GITHUB_TOKEN") or "").strip()
+            gh_repo = (_os.environ.get("GITHUB_REPO") or "Olamideakinade/mhide-outreach-engine").strip()
+            if gh_tok:
+                def _dispatch_cloud_mailer() -> None:
+                    try:
+                        import httpx as _httpx
+
+                        _httpx.post(
+                            f"https://api.github.com/repos/{gh_repo}/dispatches",
+                            headers={
+                                "Authorization": f"Bearer {gh_tok}",
+                                "Accept": "application/vnd.github+json",
+                            },
+                            json={"event_type": "cloud_send_tick"},
+                            timeout=5.0,
+                        )
+                    except Exception:
+                        pass
+
+                _threading.Thread(target=_dispatch_cloud_mailer, daemon=True).start()
+
         return {
             "ok": True,
             "queued": queued_for_cloud,
+            "duplicate_prevented": False,
             "sent_to": to_email,
-            "dry_run": bool(result.dry_run) if not queued_for_cloud else False,
+            "dry_run": is_res_dry,
             "sent_at": now_utc.isoformat(),
             "status_note": (
-                "Queued — cloud mailer will deliver via Gmail within ~10 min!"
+                f"Queued for {to_email} — 24/7 cloud mailer will deliver via Gmail on the next tick."
                 if queued_for_cloud
                 else f"Sent live to {to_email}!"
             ),
