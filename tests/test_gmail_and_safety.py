@@ -352,7 +352,12 @@ def test_reply_stop_unsubscribe_bounce_and_circuit_breaker(tmp_path: Path) -> No
             ),
         ]
 
-        summary = process_inbound_messages(db, inbound)
+        cb_cfg = Settings(
+            _env_file=None,
+            bounce_rate_pause_threshold=0.05,
+            bounce_min_sent_sample=10,
+        )
+        summary = process_inbound_messages(db, inbound, settings=cb_cfg)
         assert summary.replies_matched == 2
         assert summary.unsubscribes_processed == 1
         assert summary.bounces_processed == 1

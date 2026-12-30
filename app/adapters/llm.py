@@ -33,9 +33,13 @@ _INTERNAL_NOTE_MARKERS = (
 
 def _short_brand(name: str) -> str:
     clean = re.sub(r"\s+", " ", (name or "").strip())
+    if " - " in clean and len(clean) > 28:
+        clean = clean.split(" - ", 1)[0].strip()
+    if " | " in clean:
+        clean = clean.split(" | ", 1)[0].strip()
     if len(clean) <= 42:
         return clean
-    return clean.split(" - ", 1)[0].split(" | ", 1)[0][:42].strip()
+    return clean[:42].rsplit(" ", 1)[0].strip() or clean[:42].strip()
 
 
 def _format_signature(ctx: CopyContext) -> str:

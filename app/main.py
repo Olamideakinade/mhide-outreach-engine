@@ -2446,6 +2446,50 @@ def create_app() -> FastAPI:
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    @app.post("/leads/{lead_id}/approve-to-queue", tags=["copy"])
+    async def approve_lead_to_queue(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Generate (if needed) and approve a hunted lead's outreach sequence in 1 tap."""
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+
+        existing_seq = db.execute(
+            select(Sequence).where(Sequence.lead_id == lead.id)
+        ).scalar_one_or_none()
+        if existing_seq is not None and existing_seq.state in ("approved", "active"):
+            return {
+                "ok": True,
+                "status": existing_seq.state,
+                "sequence": _serialize_sequence_review(existing_seq, db),
+            }
+
+        seq, outcome, warnings, used_fallback = await generate_drafts_for_lead(
+            db, lead, regenerate=(existing_seq is None or existing_seq.state == "stopped")
+        )
+        db.commit()
+        if seq is None:
+            raise HTTPException(
+                status_code=400,
+                detail="No verified email found for this lead yet. Use WhatsApp or run Email Finder first.",
+            )
+        try:
+            seq = approve_sequence(db, seq.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        return {
+            "ok": True,
+            "status": seq.state,
+            "outcome": outcome,
+            "lint_warnings": warnings,
+            "used_fallback": used_fallback,
+            "sequence": _serialize_sequence_review(seq, db),
+        }
+
     @app.post("/leads/{lead_id}/regenerate-drafts", tags=["copy"])
     async def regenerate_lead_drafts(
         lead_id: int, db: Session = Depends(get_db)

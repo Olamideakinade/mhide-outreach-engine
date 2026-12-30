@@ -283,6 +283,10 @@ final class APIClient: ObservableObject {
         try await requestNoContent("POST", path: "/leads/\(leadId)/regenerate-drafts")
     }
 
+    func approveLeadToQueue(leadId: Int) async throws {
+        try await requestNoContent("POST", path: "/leads/\(leadId)/approve-to-queue")
+    }
+
     func editMessage(messageId: Int, subject: String, body: String) async throws {
         try await requestNoContent("PATCH", path: "/messages/\(messageId)", body: [
             "subject": subject,

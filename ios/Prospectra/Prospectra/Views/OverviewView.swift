@@ -1224,6 +1224,8 @@ private struct RecentHuntedClientsSheet: View {
     @State private var isLoading = false
     @State private var quickEmailDraft: QuickEmailDraft?
     @State private var sentLeadIds: Set<Int> = []
+    @State private var approvedLeadIds: Set<Int> = []
+    @State private var busyLeadIds: Set<Int> = []
     @State private var toast: String?
     @Namespace private var recNS
 
@@ -1373,6 +1375,8 @@ private struct RecentHuntedClientsSheet: View {
 
     private func recentClientCard(_ lead: LeadItem) -> some View {
         let alreadySent = sentLeadIds.contains(lead.id) || lead.status.lowercased() == "sent"
+        let alreadyApproved = approvedLeadIds.contains(lead.id) || lead.status.lowercased() == "queued"
+        let isBusy = busyLeadIds.contains(lead.id)
         let isToday = FetchedDateFormatter.isToday(lead.createdAt)
         let isApp = (lead.opportunityType ?? "").uppercased().contains("MOBILE_APP")
 
@@ -1416,6 +1420,8 @@ private struct RecentHuntedClientsSheet: View {
                 }
                 if alreadySent {
                     PillTag(text: "SENT ✓", color: ProspectraPalette.modernGreen)
+                } else if alreadyApproved {
+                    PillTag(text: "APPROVED ✓", color: ProspectraPalette.emerald)
                 }
                 Spacer()
             }
@@ -1485,6 +1491,28 @@ private struct RecentHuntedClientsSheet: View {
 
             HStack(spacing: 8) {
                 Button {
+                    approveLead(lead)
+                } label: {
+                    HStack(spacing: 5) {
+                        if isBusy {
+                            ProgressView().scaleEffect(0.7).tint(.black)
+                        } else {
+                            Image(systemName: alreadyApproved ? "checkmark.circle.fill" : "checkmark")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        Text(alreadyApproved ? "Approved" : "Approve")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(Color.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(alreadyApproved ? ProspectraPalette.modernGreenMint : ProspectraPalette.emerald))
+                    .metallicShimmer()
+                }
+                .buttonStyle(TactileButtonStyle())
+                .disabled(isBusy || alreadyApproved || alreadySent)
+
+                Button {
                     Haptics.tap()
                     let subj = isApp ? "Branded mobile app for \(lead.businessName)" : "Quick note on \(lead.businessName)'s site"
                     let body = isApp
@@ -1498,13 +1526,12 @@ private struct RecentHuntedClientsSheet: View {
                         initialBody: body
                     )
                 } label: {
-                    Label(alreadySent ? "Email Again" : "Send Email", systemImage: "paperplane.fill")
+                    Label(alreadySent ? "Again" : "Email", systemImage: "paperplane.fill")
                         .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
-                        .metallicShimmer()
+                        .liquidGlassCapsule(interactive: true)
                 }
                 .buttonStyle(TactileButtonStyle())
 
@@ -1514,16 +1541,69 @@ private struct RecentHuntedClientsSheet: View {
                         openURL(url)
                     } label: {
                         Image(systemName: "message.fill")
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(ProspectraPalette.modernGreen)
-                            .frame(width: 40, height: 38)
+                            .frame(width: 38, height: 38)
                             .liquidGlassCapsule(interactive: true)
                     }
                     .buttonStyle(TactileButtonStyle())
                 }
+
+                Button {
+                    deleteLead(lead)
+                } label: {
+                    Image(systemName: "trash.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(ProspectraPalette.coral)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(ProspectraPalette.coral.opacity(0.14)))
+                }
+                .buttonStyle(TactileButtonStyle())
+                .disabled(isBusy)
             }
         }
         .designerCard(radius: 20, padding: 15)
+    }
+
+    private func approveLead(_ lead: LeadItem) {
+        Haptics.impact()
+        busyLeadIds.insert(lead.id)
+        Task {
+            do {
+                try await api.approveLeadToQueue(leadId: lead.id)
+                Haptics.success()
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                    approvedLeadIds.insert(lead.id)
+                }
+                showToast("Approved \(lead.businessName) into Queue ✓")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast(error.localizedDescription)
+            }
+            busyLeadIds.remove(lead.id)
+        }
+    }
+
+    private func deleteLead(_ lead: LeadItem) {
+        Haptics.warning()
+        busyLeadIds.insert(lead.id)
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+            leads.removeAll { $0.id == lead.id }
+            approvedLeadIds.remove(lead.id)
+        }
+        showToast("Deleted \(lead.businessName)")
+        Task {
+            do {
+                try await api.deleteLead(id: lead.id)
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast(error.localizedDescription)
+                await refreshNewest()
+            }
+            busyLeadIds.remove(lead.id)
+        }
     }
 
     private func refreshNewest() async {
