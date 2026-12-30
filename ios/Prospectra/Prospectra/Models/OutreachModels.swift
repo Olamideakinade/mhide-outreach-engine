@@ -948,3 +948,149 @@ struct JobStatusResponse: Codable, Identifiable {
         return low == "completed" || low == "done"
     }
 }
+
+// MARK: - Phase 7: Reachable-First Opportunity Queue
+
+struct OpportunityContactMethod: Codable, Equatable {
+    let type: String
+    let value: String
+    let verified: Bool
+    let status: String?
+    let source: String?
+}
+
+struct OpportunityItem: Codable, Identifiable {
+    let id: Int
+    let campaignId: Int?
+    let businessName: String
+    let nicheKey: String
+    let city: String
+    let countryCode: String
+    let timezone: String?
+    let phone: String?
+    let websiteUrl: String?
+    let rootDomain: String?
+    let socialUrl: String?
+    let primaryEmail: String?
+    let primaryEmailVerified: Bool?
+    let primaryEmailStatus: String?
+    let whatsappCapable: Bool?
+    let whatsappVerified: Bool?
+    let whatsappStatus: String?
+    let whatsappE164: String?
+    let whatsappUrl: String?
+    let status: String
+    let qualificationLabel: String
+    let needBucket: String?
+    let overallScore: Int
+    let identityStatus: String?
+    let identityConfidence: Double?
+    let opportunityType: String?
+    let websiteStatus: String?
+    let recommendedService: String
+    let evidenceSummary: String
+    let outreachAngle: String?
+    let contactMethods: [OpportunityContactMethod]?
+    let hasVerifiedContact: Bool
+    let detectedLanguage: String?
+    let googleRating: Double?
+    let googleReviewCount: Int?
+    let hasCachedDossier: Bool?
+    let positiveFactors: [String]?
+    let missingInformation: [String]?
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, city, phone, status, timezone
+        case campaignId = "campaign_id"
+        case businessName = "business_name"
+        case nicheKey = "niche_key"
+        case countryCode = "country_code"
+        case websiteUrl = "website_url"
+        case rootDomain = "root_domain"
+        case socialUrl = "social_url"
+        case primaryEmail = "primary_email"
+        case primaryEmailVerified = "primary_email_verified"
+        case primaryEmailStatus = "primary_email_status"
+        case whatsappCapable = "whatsapp_capable"
+        case whatsappVerified = "whatsapp_verified"
+        case whatsappStatus = "whatsapp_status"
+        case whatsappE164 = "whatsapp_e164"
+        case whatsappUrl = "whatsapp_url"
+        case qualificationLabel = "qualification_label"
+        case needBucket = "need_bucket"
+        case overallScore = "overall_score"
+        case identityStatus = "identity_status"
+        case identityConfidence = "identity_confidence"
+        case opportunityType = "opportunity_type"
+        case websiteStatus = "website_status"
+        case recommendedService = "recommended_service"
+        case evidenceSummary = "evidence_summary"
+        case outreachAngle = "outreach_angle"
+        case contactMethods = "contact_methods"
+        case hasVerifiedContact = "has_verified_contact"
+        case detectedLanguage = "detected_language"
+        case googleRating = "google_rating"
+        case googleReviewCount = "google_review_count"
+        case hasCachedDossier = "has_cached_dossier"
+        case positiveFactors = "positive_factors"
+        case missingInformation = "missing_information"
+        case createdAt = "created_at"
+    }
+
+    func asLeadItem() -> LeadItem {
+        LeadItem(
+            id: id,
+            campaignId: campaignId,
+            businessName: businessName,
+            nicheKey: nicheKey,
+            city: city,
+            countryCode: countryCode,
+            timezone: timezone,
+            phone: phone,
+            websiteUrl: websiteUrl,
+            rootDomain: rootDomain,
+            socialUrl: socialUrl,
+            primaryEmail: primaryEmail,
+            status: status,
+            needScore: overallScore,
+            needBucket: needBucket ?? qualificationLabel.lowercased(),
+            identityStatus: identityStatus,
+            identityConfidence: identityConfidence,
+            qualificationLabel: qualificationLabel,
+            websiteStatus: websiteStatus,
+            existenceStatus: nil,
+            availabilityStatus: nil,
+            opportunityType: opportunityType,
+            detectedLanguage: detectedLanguage,
+            whatsappCapable: whatsappCapable,
+            whatsappStatus: whatsappStatus,
+            whatsappE164: whatsappE164,
+            whatsappUrl: whatsappUrl,
+            googleRating: googleRating,
+            googleReviewCount: googleReviewCount,
+            verificationStatus: primaryEmailStatus,
+            verificationLabel: (primaryEmailVerified == true) ? "Verified" : nil,
+            identityEvidence: positiveFactors,
+            identityConflicts: missingInformation,
+            servicesFound: nil,
+            createdAt: createdAt
+        )
+    }
+}
+
+struct OpportunityQueueResponse: Codable {
+    let bucket: String
+    let total: Int
+    let limit: Int
+    let offset: Int
+    let hasMore: Bool
+    let bucketCounts: [String: Int]
+    let items: [OpportunityItem]
+
+    enum CodingKeys: String, CodingKey {
+        case bucket, total, limit, offset, items
+        case hasMore = "has_more"
+        case bucketCounts = "bucket_counts"
+    }
+}

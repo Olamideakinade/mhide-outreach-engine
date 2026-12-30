@@ -360,13 +360,16 @@
 
           <div class="card">
             <div class="pill-tabs" id="lead-quick-pills">
-              <button data-preset="all" class="active">Fresh Leads</button>
+              <button data-preset="priority" class="active">Priority <span class="tab-cnt" id="opp-cnt-priority">—</span></button>
+              <button data-preset="hot">Hot <span class="tab-cnt" id="opp-cnt-hot">—</span></button>
+              <button data-preset="warm">Warm <span class="tab-cnt" id="opp-cnt-warm">—</span></button>
+              <button data-preset="needs_review">Needs Review <span class="tab-cnt" id="opp-cnt-needs_review">—</span></button>
+              <button data-preset="unreachable">Unreachable <span class="tab-cnt" id="opp-cnt-unreachable">—</span></button>
+              <button data-preset="whatsapp">💬 WhatsApp Verified <span class="tab-cnt" id="opp-cnt-whatsapp">—</span></button>
+              <button data-preset="all">Fresh Leads</button>
               <button data-preset="sent">✉ Sent</button>
               <button data-preset="opened">📖 Opened Emails</button>
-              <button data-preset="hot">Hot (75–100)</button>
-              <button data-preset="warm">Warm (45–74)</button>
               <button data-preset="has_email">Has Email</button>
-              <button data-preset="whatsapp">💬 WhatsApp Verified</button>
               <button data-preset="call_dm">📸 WhatsApp / IG DM</button>
               <button data-preset="skipped">Skipped / Rejected</button>
               <button data-preset="replied">Replied</button>
@@ -378,9 +381,11 @@
               <select id="filter-lead-campaign"><option value="">All Campaigns</option></select>
               <select id="filter-lead-bucket">
                 <option value="">All Buckets</option>
-                <option value="hot">Hot (75–100)</option>
-                <option value="warm">Warm (45–74)</option>
-                <option value="skip">Skipped (&lt;45)</option>
+                <option value="hot">Hot</option>
+                <option value="warm">Warm</option>
+                <option value="needs_review">Needs Review</option>
+                <option value="unreachable">Unreachable</option>
+                <option value="skip">Skipped</option>
                 <option value="unscored">Unscored</option>
               </select>
               <select id="filter-lead-status">
@@ -431,6 +436,10 @@
                   <tr><td colspan="7" class="empty">No leads found yet.</td></tr>
                 </tbody>
               </table>
+            </div>
+            <div id="leads-pagination-bar" style="display:none;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+              <span class="muted" id="leads-pagination-info" style="font-size:12px;">Showing 0 of 0</span>
+              <button class="btn btn-sm" id="btn-leads-load-more" type="button">Load More</button>
             </div>
           </div>
         </section>

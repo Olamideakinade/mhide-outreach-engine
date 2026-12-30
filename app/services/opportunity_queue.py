@@ -18,14 +18,33 @@ from app.services.normalization import normalize_phone
 _TERMINAL_OUTREACH_STATUSES = ("sent", "replied", "won", "bounced", "suppressed")
 
 
-def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool]:
-    """Return (contact_methods, has_verified_contact) strictly honoring verification state.
+def _is_whatsapp_verified(meta: dict[str, Any]) -> bool:
+    """Strictly check whether WhatsApp reachability is explicitly verified (never treats 'unverified' as verified)."""
+    wa_capable = bool(meta.get("whatsapp_capable"))
+    wa_status = str(meta.get("whatsapp_status") or "").lower()
+    return (
+        wa_capable
+        and "unverified" not in wa_status
+        and "not_" not in wa_status
+        and "failed" not in wa_status
+        and "no_phone" not in wa_status
+        and any(
+            tok in wa_status for tok in ("verified", "confirmed", "active", "reachable", "live")
+        )
+    )
+
+
+def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool, dict[str, Any]]:
+    """Return (contact_methods, has_verified_contact, primary_summary) strictly honoring verification state.
 
     Hard rule: NEVER treat an unverified phone/mobile number as verified WhatsApp.
     """
     meta = lead.metadata_json or {}
     methods: list[dict[str, Any]] = []
     has_verified = False
+    primary_email: str | None = None
+    primary_email_verified = False
+    primary_email_status: str | None = None
 
     contacts = list(lead.contacts or [])
     contacts.sort(
@@ -41,12 +60,15 @@ def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool]:
         is_ver = vs == "valid"
         if is_ver:
             has_verified = True
+        primary_email = c.email
+        primary_email_verified = is_ver
+        primary_email_status = c.email_status or vs
         methods.append(
             {
                 "type": "email",
                 "value": c.email,
                 "verified": is_ver,
-                "status": c.email_status or vs,
+                "status": primary_email_status,
                 "source": c.source,
             }
         )
@@ -54,15 +76,7 @@ def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool]:
 
     wa_capable = bool(meta.get("whatsapp_capable"))
     wa_status = str(meta.get("whatsapp_status") or "").lower()
-    wa_explicitly_verified = (
-        wa_capable
-        and "unverified" not in wa_status
-        and "not_" not in wa_status
-        and "failed" not in wa_status
-        and any(
-            tok in wa_status for tok in ("verified", "confirmed", "active", "reachable", "live")
-        )
-    )
+    wa_explicitly_verified = _is_whatsapp_verified(meta)
     if wa_explicitly_verified:
         has_verified = True
         methods.append(
@@ -97,7 +111,17 @@ def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool]:
             }
         )
 
-    return methods, has_verified
+    summary = {
+        "primary_email": primary_email,
+        "primary_email_verified": primary_email_verified,
+        "primary_email_status": primary_email_status,
+        "whatsapp_capable": wa_capable,
+        "whatsapp_verified": wa_explicitly_verified,
+        "whatsapp_status": wa_status or None,
+        "whatsapp_e164": meta.get("whatsapp_e164") if wa_explicitly_verified else None,
+        "whatsapp_url": meta.get("whatsapp_url") if wa_capable else None,
+    }
+    return methods, has_verified, summary
 
 
 def build_opportunity_queue(
@@ -105,7 +129,9 @@ def build_opportunity_queue(
     *,
     bucket: str = "priority",  # priority | HOT | WARM | NEEDS_REVIEW | UNREACHABLE | ALL
     niche_key: str | None = None,
+    campaign_id: int | None = None,
     q: str | None = None,
+    whatsapp_only: bool = False,
     include_contacted: bool = False,
     limit: int = 40,
     offset: int = 0,
@@ -120,10 +146,14 @@ def build_opportunity_queue(
         # ALL explicitly excludes SKIP so junk doesn't clutter daily work
         target_labels = ("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE")
 
-    # Single aggregate query for live bucket tab counts (never includes SKIP in default totals)
+    # Single aggregate query for live bucket tab counts (never includes SKIP in PRIORITY)
     count_stmt = select(Lead.qualification_label, func.count(Lead.id)).group_by(Lead.qualification_label)
     if not include_contacted:
         count_stmt = count_stmt.where(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
+    if campaign_id is not None:
+        count_stmt = count_stmt.where(Lead.campaign_id == campaign_id)
+    if niche_key and niche_key.strip():
+        count_stmt = count_stmt.where(Lead.niche_key == niche_key.strip().lower())
     raw_counts = db.execute(count_stmt).all()
     bucket_counts: dict[str, int] = {
         "HOT": 0,
@@ -140,10 +170,40 @@ def build_opportunity_queue(
             bucket_counts[key] += int(cnt)
     bucket_counts["PRIORITY"] = bucket_counts["HOT"] + bucket_counts["WARM"]
 
+    # Cross-DB exact count of verified WhatsApp leads (never counts unverified mobile numbers!)
+    wa_meta_stmt = select(Lead.id, Lead.metadata_json).where(
+        Lead.qualification_label.in_(("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE"))
+    )
+    if not include_contacted:
+        wa_meta_stmt = wa_meta_stmt.where(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
+    if campaign_id is not None:
+        wa_meta_stmt = wa_meta_stmt.where(Lead.campaign_id == campaign_id)
+    if niche_key and niche_key.strip():
+        wa_meta_stmt = wa_meta_stmt.where(Lead.niche_key == niche_key.strip().lower())
+    wa_verified_ids: list[int] = []
+    for lid, lmeta in db.execute(wa_meta_stmt).all():
+        if _is_whatsapp_verified(lmeta if isinstance(lmeta, dict) else {}):
+            wa_verified_ids.append(int(lid))
+    bucket_counts["WHATSAPP_VERIFIED"] = len(wa_verified_ids)
+
     # Main paginated query with eager-loaded audit + contacts (zero N+1 roundtrips!)
     base_where = [Lead.qualification_label.in_(target_labels)]
+    if whatsapp_only:
+        if not wa_verified_ids:
+            return {
+                "bucket": norm_bucket,
+                "total": 0,
+                "limit": limit,
+                "offset": offset,
+                "has_more": False,
+                "bucket_counts": bucket_counts,
+                "items": [],
+            }
+        base_where.append(Lead.id.in_(wa_verified_ids))
     if not include_contacted:
         base_where.append(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
+    if campaign_id is not None:
+        base_where.append(Lead.campaign_id == campaign_id)
     if niche_key and niche_key.strip():
         base_where.append(Lead.niche_key == niche_key.strip().lower())
     if q and q.strip():
@@ -171,6 +231,9 @@ def build_opportunity_queue(
         else_=2,
     )
 
+    safe_limit = max(1, min(int(limit), 100))
+    safe_offset = max(0, int(offset))
+
     rows = (
         db.execute(
             select(Lead)
@@ -182,8 +245,8 @@ def build_opportunity_queue(
                 Lead.need_score.desc().nulls_last(),
                 Lead.id.desc(),
             )
-            .offset(max(0, int(offset)))
-            .limit(max(1, min(int(limit), 100)))
+            .offset(safe_offset)
+            .limit(safe_limit)
         )
         .unique()
         .scalars()
@@ -197,7 +260,7 @@ def build_opportunity_queue(
         recs = (dossier.get("ai_recommendations") or {}) if dossier else {}
         qual = meta.get("qualification") if isinstance(meta.get("qualification"), dict) else {}
 
-        methods, has_verified = _extract_contact_methods(lead)
+        methods, has_verified, csum = _extract_contact_methods(lead)
         evidence_summary = (
             str(recs.get("why_relevant") or "").strip()
             or str(lead.qualification_reason or "").strip()
@@ -209,18 +272,30 @@ def build_opportunity_queue(
         items.append(
             {
                 "id": lead.id,
+                "campaign_id": lead.campaign_id,
                 "business_name": lead.business_name,
                 "niche_key": lead.niche_key,
                 "city": lead.city,
                 "country_code": lead.country_code,
                 "timezone": lead.timezone,
+                "phone": lead.phone,
                 "website_url": lead.website_url,
+                "root_domain": lead.root_domain,
                 "social_url": lead.social_url,
+                "primary_email": csum["primary_email"],
+                "primary_email_verified": csum["primary_email_verified"],
+                "primary_email_status": csum["primary_email_status"],
+                "whatsapp_capable": csum["whatsapp_capable"],
+                "whatsapp_verified": csum["whatsapp_verified"],
+                "whatsapp_status": csum["whatsapp_status"],
+                "whatsapp_e164": csum["whatsapp_e164"],
+                "whatsapp_url": csum["whatsapp_url"],
                 "status": lead.status,
                 "qualification_label": lead.qualification_label or "NEEDS_REVIEW",
                 "need_bucket": lead.need_bucket,
                 "overall_score": int(lead.need_score or 0),
                 "identity_status": lead.identity_status or "UNVERIFIED",
+                "identity_confidence": lead.identity_confidence,
                 "opportunity_type": lead.opportunity_type,
                 "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
                 "recommended_service": recommended_service,
@@ -229,6 +304,8 @@ def build_opportunity_queue(
                 "contact_methods": methods,
                 "has_verified_contact": has_verified,
                 "detected_language": lead.preferred_language or meta.get("detected_language"),
+                "google_rating": meta.get("google_rating"),
+                "google_review_count": meta.get("google_review_count"),
                 "has_cached_dossier": dossier is not None,
                 "positive_factors": (qual.get("positive_factors") or [])[:3],
                 "missing_information": (qual.get("missing_information") or [])[:2],
@@ -239,9 +316,9 @@ def build_opportunity_queue(
     return {
         "bucket": norm_bucket,
         "total": total,
-        "limit": limit,
-        "offset": offset,
-        "has_more": (offset + len(items)) < total,
+        "limit": safe_limit,
+        "offset": safe_offset,
+        "has_more": (safe_offset + len(items)) < total,
         "bucket_counts": bucket_counts,
         "items": items,
     }

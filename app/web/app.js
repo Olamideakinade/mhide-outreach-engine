@@ -18,6 +18,11 @@ const state = {
   activeCityRegion: "popular",
   leadWhatsappOnly: false,
   leadOpenedOnly: false,
+  leadActivePreset: "priority",
+  leadQueueLimit: 30,
+  leadQueueOffset: 0,
+  leadQueueTotal: 0,
+  leadQueueHasMore: false,
   overview: null,
   activeJobId: null,
   jobPollTimer: null,
@@ -1025,26 +1030,93 @@ function toggleLeadSelect(leadId, checked) {
   updateLeadBulkUI();
 }
 
-async function loadLeads() {
+function updateOpportunityPillCounts(counts) {
+  if (!counts) return;
+  const map = {
+    "opp-cnt-priority": counts.PRIORITY,
+    "opp-cnt-hot": counts.HOT,
+    "opp-cnt-warm": counts.WARM,
+    "opp-cnt-needs_review": counts.NEEDS_REVIEW,
+    "opp-cnt-unreachable": counts.UNREACHABLE,
+    "opp-cnt-whatsapp": counts.WHATSAPP_VERIFIED,
+  };
+  for (const [id, val] of Object.entries(map)) {
+    const el = document.getElementById(id);
+    if (el && val != null) el.textContent = String(val);
+  }
+}
+
+function updateLeadsPaginationBar(visibleCount, total, hasMore, showBar) {
+  const bar = document.getElementById("leads-pagination-bar");
+  const info = document.getElementById("leads-pagination-info");
+  const btn = document.getElementById("btn-leads-load-more");
+  if (!bar || !info || !btn) return;
+  if (!showBar) {
+    bar.style.display = "none";
+    return;
+  }
+  bar.style.display = "flex";
+  info.textContent = `Showing ${visibleCount} of ${total} ranked opportunities (SKIP excluded)`;
+  btn.style.display = hasMore ? "" : "none";
+  btn.disabled = false;
+  btn.textContent = hasMore ? `Load More (${visibleCount} of ${total})` : "All loaded";
+}
+
+function renderOpportunityRowHtml(l) {
+  const isSel = state.selectedLeadIds.has(l.id);
+  const label = String(l.qualification_label || l.need_bucket || "NEEDS_REVIEW").toUpperCase();
+  const badgeClass = label === "HOT" ? "hot" : (label === "WARM" ? "warm" : (label === "SKIP" ? "skip" : "warn"));
+  const emailVerified = Boolean(l.primary_email_verified);
+  const waVerified = Boolean(l.whatsapp_verified);
+  let contactHtml = `<span class="badge warn">⌕ No verified contact</span>`;
+  if (l.primary_email) {
+    contactHtml = `<div>${esc(l.primary_email)} <span class="badge ${emailVerified ? "ok" : "warn"}">${emailVerified ? "Verified" : esc(l.primary_email_status || "unverified")}</span></div>`;
+    if (waVerified) {
+      contactHtml += `<div style="margin-top:3px;"><span class="badge ok">💬 WA Verified</span></div>`;
+    } else if (l.whatsapp_capable) {
+      contactHtml += `<div style="margin-top:3px;"><span class="badge warn">💬 WA Unverified</span></div>`;
+    }
+  } else if (waVerified) {
+    contactHtml = `<span class="badge ok">💬 WA Verified</span>`;
+  } else if (l.whatsapp_capable) {
+    contactHtml = `<span class="badge warn">💬 WA Unverified</span>`;
+  } else if (l.phone) {
+    contactHtml = `<span class="badge info">☎ ${esc(l.phone)}</span>`;
+  } else if (l.social_url) {
+    contactHtml = `<span class="badge info">📸 IG / Social</span>`;
+  }
+  return `<tr id="lead-row-${l.id}" class="clickable ${isSel ? "row-selected" : ""}" onclick="openLeadDrawer(${l.id})">
+    <td onclick="event.stopPropagation()">
+      <input type="checkbox" class="checkbox" ${isSel ? "checked" : ""} onchange="toggleLeadSelect(${l.id}, this.checked)" />
+    </td>
+    <td>
+      <strong>${esc(l.business_name)}</strong>${l.has_cached_dossier ? ' <span title="Cached AI Intelligence Card">✦</span>' : ""}
+      <div class="muted" style="font-size:11.5px;">${esc((l.niche_key || "").replaceAll("_", " "))}</div>
+    </td>
+    <td>${esc(l.city)}, ${esc(l.country_code)}</td>
+    <td>
+      <span class="badge ${esc(badgeClass)}">${esc(label)} ${l.overall_score ?? "—"}</span>
+      ${l.google_rating ? `<span class="badge rating-gold">★ ${esc(l.google_rating)} (${esc(l.google_review_count ?? 0)})</span>` : ""}
+      ${l.recommended_service ? `<div style="font-size:11.5px;font-weight:600;margin-top:4px;">${esc(l.recommended_service)}</div>` : ""}
+      ${l.evidence_summary ? `<div class="muted" style="font-size:11px;margin-top:2px;max-width:300px;">${esc(l.evidence_summary)}</div>` : ""}
+    </td>
+    <td class="mono">${l.website_url ? esc(l.root_domain || l.website_url) : (l.social_url ? "Social only" : "None")}</td>
+    <td class="mono">${contactHtml}</td>
+    <td>
+      <span class="badge ${esc(l.status)}">${esc(l.status)}</span>
+      ${l.identity_status === "VERIFIED" ? `<div style="margin-top:4px;"><span class="badge ok">ID Verified</span></div>` : ""}
+    </td>
+  </tr>`;
+}
+
+async function loadLeads(opts = {}) {
+  const append = Boolean(opts && opts.append);
   if (!state.campaigns.length) await loadCampaigns();
-  const params = new URLSearchParams();
   const q = document.getElementById("filter-lead-q").value.trim();
   const cid = document.getElementById("filter-lead-campaign").value;
   const bucket = document.getElementById("filter-lead-bucket").value;
   const status = document.getElementById("filter-lead-status").value;
   const hasEmail = document.getElementById("filter-lead-email").value;
-  if (q) params.set("q", q);
-  if (cid) params.set("campaign_id", cid);
-  if (bucket) params.set("need_bucket", bucket);
-  if (status) params.set("status", status);
-  if (hasEmail) params.set("has_email", hasEmail);
-  if (state.leadWhatsappOnly) params.set("whatsapp_only", "true");
-  if (state.leadOpenedOnly) params.set("opened_only", "true");
-  if (state.leadTelemetryFilter) {
-    params.set("telemetry_filter", state.leadTelemetryFilter);
-    params.set("limit", "300");
-  }
-  if (!status && !state.leadOpenedOnly && !state.leadTelemetryFilter && bucket !== "skip") params.set("hide_contacted", "true");
 
   const pillsBar = document.getElementById("lead-quick-pills");
   if (pillsBar) {
@@ -1061,6 +1133,94 @@ async function loadLeads() {
     }
   }
 
+  const queuePresets = new Set(["priority", "hot", "warm", "needs_review", "unreachable", "whatsapp"]);
+  const useOpportunityQueue =
+    !status &&
+    !hasEmail &&
+    !state.leadOpenedOnly &&
+    !state.leadTelemetryFilter &&
+    bucket !== "skip" &&
+    bucket !== "unscored" &&
+    (queuePresets.has(state.leadActivePreset) || ["hot", "warm", "needs_review", "unreachable"].includes(bucket));
+
+  const body = document.getElementById("leads-body");
+  if (useOpportunityQueue) {
+    const targetBucket =
+      bucket === "hot" ? "HOT" :
+      bucket === "warm" ? "WARM" :
+      bucket === "needs_review" ? "NEEDS_REVIEW" :
+      bucket === "unreachable" ? "UNREACHABLE" :
+      state.leadActivePreset === "hot" ? "HOT" :
+      state.leadActivePreset === "warm" ? "WARM" :
+      state.leadActivePreset === "needs_review" ? "NEEDS_REVIEW" :
+      state.leadActivePreset === "unreachable" ? "UNREACHABLE" :
+      state.leadActivePreset === "whatsapp" ? "ALL" :
+      "priority";
+    const offset = append ? state.visibleLeads.length : 0;
+    const qp = new URLSearchParams({
+      bucket: targetBucket,
+      limit: String(state.leadQueueLimit),
+      offset: String(offset),
+    });
+    if (q) qp.set("q", q);
+    if (cid) qp.set("campaign_id", cid);
+    if (state.leadWhatsappOnly || state.leadActivePreset === "whatsapp") {
+      qp.set("whatsapp_only", "true");
+    }
+    if (!append && body && !state.visibleLeads.length) {
+      body.innerHTML = `<tr><td colspan="7" class="empty">Loading ranked opportunities…</td></tr>`;
+    }
+    try {
+      const page = await api(`/opportunities/queue?${qp.toString()}`);
+      updateOpportunityPillCounts(page.bucket_counts);
+      const incoming = Array.isArray(page.items) ? page.items : [];
+      if (append) {
+        const seen = new Set(state.visibleLeads.map((x) => x.id));
+        state.visibleLeads = state.visibleLeads.concat(incoming.filter((x) => !seen.has(x.id)));
+      } else {
+        state.visibleLeads = incoming;
+      }
+      state.leadQueueOffset = offset + incoming.length;
+      state.leadQueueTotal = Number(page.total || 0);
+      state.leadQueueHasMore = Boolean(page.has_more);
+      const validIds = new Set(state.visibleLeads.map((l) => l.id));
+      for (const id of Array.from(state.selectedLeadIds)) {
+        if (!validIds.has(id)) state.selectedLeadIds.delete(id);
+      }
+      if (!state.visibleLeads.length) {
+        body.innerHTML = `<tr><td colspan="7" class="empty">No matching opportunities in this bucket.</td></tr>`;
+        updateLeadsPaginationBar(0, 0, false, false);
+        updateLeadBulkUI();
+        return;
+      }
+      body.innerHTML = state.visibleLeads.map(renderOpportunityRowHtml).join("");
+      updateLeadsPaginationBar(state.visibleLeads.length, state.leadQueueTotal, state.leadQueueHasMore, true);
+      updateLeadBulkUI();
+    } catch (e) {
+      if (!append) {
+        body.innerHTML = `<tr><td colspan="7" class="empty">Couldn't load opportunity queue: ${esc(e.message)} <button class="btn btn-sm" style="margin-left:8px;" onclick="loadLeads()">Retry</button></td></tr>`;
+        updateLeadsPaginationBar(0, 0, false, false);
+      }
+      toast(`Opportunity queue failed: ${e.message}`, "err");
+    }
+    return;
+  }
+
+  updateLeadsPaginationBar(0, 0, false, false);
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (cid) params.set("campaign_id", cid);
+  if (bucket) params.set("need_bucket", bucket);
+  if (status) params.set("status", status);
+  if (hasEmail) params.set("has_email", hasEmail);
+  if (state.leadWhatsappOnly) params.set("whatsapp_only", "true");
+  if (state.leadOpenedOnly) params.set("opened_only", "true");
+  if (state.leadTelemetryFilter) {
+    params.set("telemetry_filter", state.leadTelemetryFilter);
+    params.set("limit", "300");
+  }
+  if (!status && !state.leadOpenedOnly && !state.leadTelemetryFilter && bucket !== "skip") params.set("hide_contacted", "true");
+
   try {
     const leads = await api(`/leads?${params.toString()}`);
     state.visibleLeads = leads;
@@ -1068,7 +1228,6 @@ async function loadLeads() {
     for (const id of Array.from(state.selectedLeadIds)) {
       if (!validIds.has(id)) state.selectedLeadIds.delete(id);
     }
-    const body = document.getElementById("leads-body");
     if (!leads.length) {
       body.innerHTML = `<tr><td colspan="7" class="empty">No leads match your filters yet.</td></tr>`;
       updateLeadBulkUI();
@@ -2034,6 +2193,9 @@ document.querySelectorAll("#lead-quick-pills button").forEach((btn) => {
     document.querySelectorAll("#lead-quick-pills button").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     const p = btn.dataset.preset;
+    state.leadActivePreset = p;
+    state.leadTelemetryFilter = "";
+    state.leadTelemetryLabel = "";
     document.getElementById("filter-lead-bucket").value = "";
     document.getElementById("filter-lead-status").value = "";
     document.getElementById("filter-lead-email").value = "";
@@ -2041,6 +2203,8 @@ document.querySelectorAll("#lead-quick-pills button").forEach((btn) => {
     state.leadOpenedOnly = p === "opened";
     if (p === "hot") document.getElementById("filter-lead-bucket").value = "hot";
     if (p === "warm") document.getElementById("filter-lead-bucket").value = "warm";
+    if (p === "needs_review") document.getElementById("filter-lead-bucket").value = "needs_review";
+    if (p === "unreachable") document.getElementById("filter-lead-bucket").value = "unreachable";
     if (p === "skipped") document.getElementById("filter-lead-bucket").value = "skip";
     if (p === "has_email") document.getElementById("filter-lead-email").value = "true";
     if (p === "call_dm") document.getElementById("filter-lead-email").value = "false";
@@ -2050,9 +2214,17 @@ document.querySelectorAll("#lead-quick-pills button").forEach((btn) => {
     loadLeads();
   });
 });
+const btnLeadsLoadMore = document.getElementById("btn-leads-load-more");
+if (btnLeadsLoadMore) {
+  btnLeadsLoadMore.addEventListener("click", () => {
+    btnLeadsLoadMore.disabled = true;
+    btnLeadsLoadMore.textContent = "Loading…";
+    loadLeads({ append: true });
+  });
+}
 document.getElementById("filter-lead-q").addEventListener("input", () => {
   if (state.leadFilterTimer) clearTimeout(state.leadFilterTimer);
-  state.leadFilterTimer = setTimeout(loadLeads, 220);
+  state.leadFilterTimer = setTimeout(() => loadLeads(), 220);
 });
 
 document.getElementById("create-campaign-form").addEventListener("submit", async (e) => {

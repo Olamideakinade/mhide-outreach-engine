@@ -42,6 +42,12 @@ final class APIClient: ObservableObject {
     var cachedRecentJobs: [JobStatusResponse] = []
     var cachedCampaignsAt: Date? = nil
     var cachedLeadsByFilter: [String: [LeadItem]] = [:]
+    var cachedOpportunityPages: [String: OpportunityQueueResponse] = [:]
+
+    func invalidateOpportunityCache() {
+        cachedOpportunityPages.removeAll()
+        cachedLeadsByFilter.removeAll()
+    }
 
     private var passcode: String {
         KeychainStore.load(key: "dashboard_passcode") ?? ""
@@ -245,6 +251,31 @@ final class APIClient: ObservableObject {
         return res
     }
 
+    func fetchOpportunityQueue(
+        bucket: String = "priority",
+        query: String = "",
+        whatsappOnly: Bool = false,
+        limit: Int = 25,
+        offset: Int = 0
+    ) async throws -> OpportunityQueueResponse {
+        var items: [String] = [
+            "bucket=\(bucket)",
+            "limit=\(limit)",
+            "offset=\(offset)",
+        ]
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, let enc = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            items.append("q=\(enc)")
+        }
+        if whatsappOnly { items.append("whatsapp_only=true") }
+        let cacheKey = items.joined(separator: "&")
+        let res: OpportunityQueueResponse = try await request("GET", path: "/opportunities/queue?\(cacheKey)")
+        if offset == 0 {
+            cachedOpportunityPages[cacheKey] = res
+        }
+        return res
+    }
+
     func quickSendEmail(
         leadId: Int?,
         toEmail: String,
@@ -257,7 +288,9 @@ final class APIClient: ObservableObject {
             "body": body.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
         if let leadId { payload["lead_id"] = leadId }
-        return try await request("POST", path: "/email/quick-send", body: payload, retries: 0)
+        let res: QuickSendEmailResponse = try await request("POST", path: "/email/quick-send", body: payload, retries: 0)
+        invalidateOpportunityCache()
+        return res
     }
 
     func fetchDMScript(leadId: Int) async throws -> DMScriptResponse {
@@ -277,22 +310,30 @@ final class APIClient: ObservableObject {
     }
 
     func refreshIntelligenceCard(leadId: Int) async throws -> IntelligenceCardResponse {
-        try await request("POST", path: "/leads/\(leadId)/intelligence/refresh?use_gemini=true")
+        let res: IntelligenceCardResponse = try await request("POST", path: "/leads/\(leadId)/intelligence/refresh?use_gemini=true")
+        invalidateOpportunityCache()
+        return res
     }
 
     func setLeadLanguage(leadId: Int, languageCode: String, regenerate: Bool = true) async throws -> LeadLanguageResponse {
-        try await request("POST", path: "/leads/\(leadId)/language", body: [
+        let res: LeadLanguageResponse = try await request("POST", path: "/leads/\(leadId)/language", body: [
             "language_code": languageCode,
             "regenerate": regenerate,
         ])
+        invalidateOpportunityCache()
+        return res
     }
 
     func verifyWhatsApp(leadId: Int) async throws -> WhatsAppVerifyResponse {
-        try await request("POST", path: "/leads/\(leadId)/verify-whatsapp")
+        let res: WhatsAppVerifyResponse = try await request("POST", path: "/leads/\(leadId)/verify-whatsapp")
+        invalidateOpportunityCache()
+        return res
     }
 
     func researchWebsite(leadId: Int) async throws -> ResearchWebsiteResponse {
-        try await request("POST", path: "/leads/\(leadId)/research-website")
+        let res: ResearchWebsiteResponse = try await request("POST", path: "/leads/\(leadId)/research-website")
+        invalidateOpportunityCache()
+        return res
     }
 
     func fetchDrafts(state: String = "draft", limit: Int = 50) async throws -> [DraftSequenceItem] {
@@ -314,10 +355,12 @@ final class APIClient: ObservableObject {
 
     func regenerateLeadDrafts(leadId: Int) async throws {
         try await requestNoContent("POST", path: "/leads/\(leadId)/regenerate-drafts")
+        invalidateOpportunityCache()
     }
 
     func approveLeadToQueue(leadId: Int) async throws {
         try await requestNoContent("POST", path: "/leads/\(leadId)/approve-to-queue")
+        invalidateOpportunityCache()
     }
 
     func editMessage(messageId: Int, subject: String, body: String) async throws {
@@ -383,6 +426,7 @@ final class APIClient: ObservableObject {
 
     func deleteLead(id: Int) async throws {
         try await requestNoContent("DELETE", path: "/leads/\(id)")
+        invalidateOpportunityCache()
     }
 
     func bulkDeleteLeads(ids: [Int]) async throws {
@@ -391,6 +435,7 @@ final class APIClient: ObservableObject {
             "action": "delete_and_block",
             "protect_approved_and_sent": false,
         ])
+        invalidateOpportunityCache()
     }
 
     func bulkSuppressLeads(leads: [LeadItem]) async throws {
@@ -407,6 +452,7 @@ final class APIClient: ObservableObject {
                 try await bulkDeleteLeads(ids: ids)
             }
         }
+        invalidateOpportunityCache()
     }
 
     func deleteSuppression(id: Int) async throws {

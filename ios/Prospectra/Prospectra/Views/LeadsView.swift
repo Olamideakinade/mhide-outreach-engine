@@ -6,6 +6,12 @@ struct LeadsView: View {
     @Binding var telemetryRoute: TelemetryRoute?
 
     @State private var leads: [LeadItem] = []
+    @State private var opportunitiesById: [Int: OpportunityItem] = [:]
+    @State private var bucketCounts: [String: Int] = [:]
+    @State private var totalCount: Int = 0
+    @State private var hasMore: Bool = false
+    @State private var isLoadingMore: Bool = false
+    @State private var loadError: String?
     @State private var searchText = ""
     @State private var activeFilter: String = "priority"
     @State private var isLoading = true
@@ -16,6 +22,8 @@ struct LeadsView: View {
     @State private var toast: String?
     @Namespace private var filterNS
 
+    private let pageSize = 25
+
     private let filters: [(String, String)] = [
         ("priority", "All"),
         ("hot", "HOT"),
@@ -24,6 +32,30 @@ struct LeadsView: View {
         ("unreachable", "No Contact"),
         ("whatsapp", "WhatsApp"),
     ]
+
+    private func pillCount(for key: String) -> Int? {
+        guard !bucketCounts.isEmpty else { return nil }
+        switch key {
+        case "priority": return bucketCounts["PRIORITY"]
+        case "hot": return bucketCounts["HOT"]
+        case "warm": return bucketCounts["WARM"]
+        case "review": return bucketCounts["NEEDS_REVIEW"]
+        case "unreachable": return bucketCounts["UNREACHABLE"]
+        case "whatsapp": return bucketCounts["WHATSAPP_VERIFIED"]
+        default: return nil
+        }
+    }
+
+    private func queueQueryParams(for filter: String) -> (bucket: String, whatsappOnly: Bool) {
+        switch filter {
+        case "hot": return ("HOT", false)
+        case "warm": return ("WARM", false)
+        case "review": return ("NEEDS_REVIEW", false)
+        case "unreachable": return ("UNREACHABLE", false)
+        case "whatsapp": return ("ALL", true)
+        default: return ("priority", false)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -40,7 +72,9 @@ struct LeadsView: View {
                             Text(
                                 selectMode
                                     ? "\(checkedIds.count) lead(s) checked"
-                                    : "\(leads.count) businesses indexed"
+                                    : (telemetryRoute == nil && totalCount > 0
+                                        ? "\(leads.count) of \(totalCount) ranked opportunities"
+                                        : "\(leads.count) businesses indexed")
                             )
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
@@ -142,32 +176,40 @@ struct LeadsView: View {
                             HStack(spacing: 8) {
                                 ForEach(filters, id: \.0) { key, title in
                                     let active = activeFilter == key
+                                    let countVal = pillCount(for: key)
                                     Button {
                                         Haptics.tap()
                                         withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
                                             activeFilter = key
                                         }
-                                        Task { await loadLeads() }
+                                        Task { await loadLeads(reset: true) }
                                     } label: {
-                                        Text(title)
-                                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
-                                            .padding(.horizontal, 15)
-                                            .padding(.vertical, 7)
-                                            .background {
-                                                if active {
-                                                    Capsule()
-                                                        .fill(Color.white)
-                                                        .matchedGeometryEffect(id: "lead_filter_pill", in: filterNS)
-                                                } else {
-                                                    Capsule()
-                                                        .fill(ProspectraPalette.surface)
-                                                        .overlay(
-                                                            Capsule()
-                                                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                                                        )
-                                                }
+                                        HStack(spacing: 5) {
+                                            Text(title)
+                                            if let countVal {
+                                                Text("\(countVal)")
+                                                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(active ? Color.black.opacity(0.65) : ProspectraPalette.textMuted)
                                             }
+                                        }
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background {
+                                            if active {
+                                                Capsule()
+                                                    .fill(Color.white)
+                                                    .matchedGeometryEffect(id: "lead_filter_pill", in: filterNS)
+                                            } else {
+                                                Capsule()
+                                                    .fill(ProspectraPalette.surface)
+                                                    .overlay(
+                                                        Capsule()
+                                                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                                                    )
+                                            }
+                                        }
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -179,6 +221,36 @@ struct LeadsView: View {
                     // Leads List
                     if isLoading && leads.isEmpty {
                         LuxuryPreloaderView()
+                        Spacer()
+                    } else if let errText = loadError, leads.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 28))
+                                .foregroundStyle(ProspectraPalette.amber)
+                            Text("Couldn't Load Queue")
+                                .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .foregroundStyle(ProspectraPalette.textPrimary)
+                            Text(errText)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(ProspectraPalette.textSecondary)
+                                .multilineTextAlignment(.center)
+                            Button {
+                                Haptics.tap()
+                                Task { await loadLeads(reset: true, forceFresh: true) }
+                            } label: {
+                                Text("Retry")
+                                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color.black)
+                                    .padding(.horizontal, 24)
+                                    .padding(.vertical, 10)
+                                    .background(Capsule().fill(Color.white))
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                            .padding(.top, 2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .designerCard(radius: 24, padding: 28)
+                        .padding(.horizontal, 18)
                         Spacer()
                     } else if leads.isEmpty {
                         VStack(spacing: 10) {
@@ -218,6 +290,44 @@ struct LeadsView: View {
                                     }
                                     .staggerEntrance(index: min(idx, 6))
                                     .creativeScrollMotion()
+                                    .onAppear {
+                                        if telemetryRoute == nil && hasMore && !isLoadingMore && idx == leads.count - 1 {
+                                            Task { await loadMoreOpportunities() }
+                                        }
+                                    }
+                                }
+
+                                if telemetryRoute == nil && (hasMore || isLoadingMore) {
+                                    Button {
+                                        Haptics.tap()
+                                        Task { await loadMoreOpportunities() }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            if isLoadingMore {
+                                                ProgressView()
+                                                    .tint(.white)
+                                                    .scaleEffect(0.85)
+                                                Text("Loading more…")
+                                            } else {
+                                                Text("Load More (\(leads.count) of \(totalCount))")
+                                            }
+                                        }
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .fill(ProspectraPalette.surface)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                                                )
+                                        )
+                                    }
+                                    .buttonStyle(TactileButtonStyle())
+                                    .disabled(isLoadingMore)
+                                    .padding(.top, 4)
                                 }
                             }
                             .padding(.horizontal, 18)
@@ -225,7 +335,7 @@ struct LeadsView: View {
                         }
                         .refreshable {
                             Haptics.tap()
-                            await loadLeads()
+                            await loadLeads(reset: true, forceFresh: true)
                         }
                     }
                 }
@@ -268,14 +378,15 @@ struct LeadsView: View {
             .sheet(item: $selectedLead) { lead in
                 LeadDetailSheet(
                     lead: lead,
-                    onUpdated: { Task { await loadLeads() } },
+                    onUpdated: { Task { await loadLeads(reset: true, forceFresh: true) } },
                     onSuppress: { suppressSingle(lead) },
                     onDelete: { deleteSingle(lead) }
                 )
             }
             .sheet(isPresented: $showCampaigns) {
                 CampaignsView(openBuilderOnAppear: false) {
-                    Task { await loadLeads() }
+                    api.invalidateOpportunityCache()
+                    Task { await loadLeads(reset: true, forceFresh: true) }
                 }
             }
         }
@@ -287,6 +398,9 @@ struct LeadsView: View {
 
     private func leadRow(_ lead: LeadItem) -> some View {
         let isChecked = checkedIds.contains(lead.id)
+        let opp = opportunitiesById[lead.id]
+        let waVerified = opp?.whatsappVerified ?? LeadDisplayFormatter.isWhatsAppVerified(lead.whatsappStatus)
+        let emailVerified = opp?.primaryEmailVerified == true
         return HStack(spacing: 13) {
             if selectMode {
                 AnimatedCheckCircle(checked: isChecked)
@@ -300,10 +414,15 @@ struct LeadsView: View {
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .foregroundStyle(ProspectraPalette.textPrimary)
                         .lineLimit(1)
-                    if lead.needBucket.lowercased() == "hot" {
+                    if (lead.qualificationLabel ?? lead.needBucket.uppercased()) == "HOT" {
                         Circle()
                             .fill(ProspectraPalette.emerald)
                             .frame(width: 6, height: 6)
+                    }
+                    if opp?.hasCachedDossier == true {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.emerald.opacity(0.85))
                     }
                 }
 
@@ -312,17 +431,31 @@ struct LeadsView: View {
                     .foregroundStyle(ProspectraPalette.textSecondary)
                     .lineLimit(1)
 
+                if let opp {
+                    Text(opp.recommendedService)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(ProspectraPalette.modernGreenMint.opacity(0.9))
+                        .lineLimit(1)
+                    Text(opp.evidenceSummary)
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(ProspectraPalette.textMuted)
+                        .lineLimit(2)
+                }
+
                 HStack(spacing: 8) {
                     if let email = lead.primaryEmail, !email.isEmpty {
-                        Label("Email", systemImage: "envelope.fill")
+                        Label(emailVerified ? "Email ✓" : "Email", systemImage: "envelope.fill")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(emailVerified ? ProspectraPalette.emerald : .white.opacity(0.8))
                     }
-                    if lead.whatsappCapable == true {
-                        let isWAVerified = LeadDisplayFormatter.isWhatsAppVerified(lead.whatsappStatus)
-                        Label(isWAVerified ? "WA Verified" : "WA Unverified", systemImage: "message.fill")
+                    if waVerified {
+                        Label("WA Verified", systemImage: "message.fill")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(isWAVerified ? ProspectraPalette.emerald : ProspectraPalette.amber)
+                            .foregroundStyle(ProspectraPalette.emerald)
+                    } else if lead.whatsappCapable == true {
+                        Label("WA Unverified", systemImage: "message.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.amber)
                     } else if let ph = lead.phone, !ph.isEmpty {
                         Label("Phone", systemImage: "phone.fill")
                             .font(.system(size: 10.5, weight: .medium))
@@ -404,10 +537,11 @@ struct LeadsView: View {
                 try await api.deleteLead(id: lead.id)
                 showToast("Deleted \(lead.businessName)")
                 _ = try? await api.fetchOverview()
+                await loadLeads(reset: true, forceFresh: true)
             } catch {
                 Haptics.error()
                 showToast("Delete failed: \(error.localizedDescription)")
-                await loadLeads()
+                await loadLeads(reset: true, forceFresh: true)
             }
         }
     }
@@ -423,10 +557,11 @@ struct LeadsView: View {
                 try await api.bulkSuppressLeads(leads: [lead])
                 showToast("Suppressed \(lead.businessName)")
                 _ = try? await api.fetchOverview()
+                await loadLeads(reset: true, forceFresh: true)
             } catch {
                 Haptics.error()
                 showToast("Suppress failed: \(error.localizedDescription)")
-                await loadLeads()
+                await loadLeads(reset: true, forceFresh: true)
             }
         }
     }
@@ -445,10 +580,11 @@ struct LeadsView: View {
                 try await api.bulkDeleteLeads(ids: ids)
                 showToast("Deleted \(ids.count) lead(s)")
                 _ = try? await api.fetchOverview()
+                await loadLeads(reset: true, forceFresh: true)
             } catch {
                 Haptics.error()
                 showToast("Bulk delete failed: \(error.localizedDescription)")
-                await loadLeads()
+                await loadLeads(reset: true, forceFresh: true)
             }
         }
     }
@@ -467,47 +603,111 @@ struct LeadsView: View {
                 try await api.bulkSuppressLeads(leads: selected)
                 showToast("Suppressed \(selected.count) lead(s)")
                 _ = try? await api.fetchOverview()
+                await loadLeads(reset: true, forceFresh: true)
             } catch {
                 Haptics.error()
                 showToast("Suppress failed: \(error.localizedDescription)")
-                await loadLeads()
+                await loadLeads(reset: true, forceFresh: true)
             }
         }
     }
 
-    private func loadLeads() async {
-        let bucketParam: String = {
-            if telemetryRoute != nil { return "" }
-            switch activeFilter {
-            case "hot": return "hot"
-            case "warm": return "warm"
-            case "review": return "needs_review"
-            case "unreachable": return "unreachable"
-            default: return ""
+    private func loadLeads(reset: Bool = true, forceFresh: Bool = false) async {
+        loadError = nil
+        if let route = telemetryRoute {
+            isLoading = leads.isEmpty
+            do {
+                let result = try await api.fetchLeads(
+                    query: searchText,
+                    telemetryFilter: route.key,
+                    limit: 120
+                )
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    self.opportunitiesById = [:]
+                    self.leads = result
+                    self.totalCount = result.count
+                    self.hasMore = false
+                    self.checkedIds = self.checkedIds.intersection(Set(result.map(\.id)))
+                }
+            } catch {
+                self.loadError = error.localizedDescription
             }
-        }()
-        let telFilter = telemetryRoute?.key ?? ""
+            isLoading = false
+            return
+        }
+
+        let qp = queueQueryParams(for: activeFilter)
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var keyParts = ["bucket=\(qp.bucket)", "limit=\(pageSize)", "offset=0"]
+        if !trimmed.isEmpty, let enc = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            keyParts.append("q=\(enc)")
+        }
+        if qp.whatsappOnly { keyParts.append("whatsapp_only=true") }
+        let cacheKey = keyParts.joined(separator: "&")
+
+        // Instant cached render when switching pills, followed by silent refresh
+        if !forceFresh, let cached = api.cachedOpportunityPages[cacheKey], reset {
+            applyOpportunityPage(cached, append: false)
+        }
         isLoading = leads.isEmpty
+
         do {
-            let result = try await api.fetchLeads(
-                query: searchText,
-                needBucket: bucketParam,
-                whatsappOnly: telemetryRoute == nil && activeFilter == "whatsapp",
-                telemetryFilter: telFilter,
-                limit: 120
+            let page = try await api.fetchOpportunityQueue(
+                bucket: qp.bucket,
+                query: trimmed,
+                whatsappOnly: qp.whatsappOnly,
+                limit: pageSize,
+                offset: 0
             )
-            // Keep SKIP rows out of the default operational Priority view (never discard data!)
-            let visible = (telemetryRoute == nil && activeFilter == "priority")
-                ? result.filter { ($0.qualificationLabel ?? $0.needBucket.uppercased()) != "SKIP" }
-                : result
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                self.leads = visible
-                self.checkedIds = self.checkedIds.intersection(Set(visible.map(\.id)))
-            }
+            applyOpportunityPage(page, append: false)
+            self.loadError = nil
         } catch {
-            // ignore transient error
+            if leads.isEmpty {
+                self.loadError = error.localizedDescription
+            } else {
+                showToast("Refresh failed: \(error.localizedDescription)")
+            }
         }
         isLoading = false
+    }
+
+    private func loadMoreOpportunities() async {
+        guard telemetryRoute == nil, hasMore, !isLoadingMore else { return }
+        isLoadingMore = true
+        let qp = queueQueryParams(for: activeFilter)
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let page = try await api.fetchOpportunityQueue(
+                bucket: qp.bucket,
+                query: trimmed,
+                whatsappOnly: qp.whatsappOnly,
+                limit: pageSize,
+                offset: leads.count
+            )
+            applyOpportunityPage(page, append: true)
+        } catch {
+            showToast("Load more failed: \(error.localizedDescription)")
+        }
+        isLoadingMore = false
+    }
+
+    private func applyOpportunityPage(_ page: OpportunityQueueResponse, append: Bool) {
+        let mapped = page.items.map { $0.asLeadItem() }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            self.bucketCounts = page.bucketCounts
+            self.totalCount = page.total
+            self.hasMore = page.hasMore
+            if append {
+                let existing = Set(self.leads.map(\.id))
+                let fresh = mapped.filter { !existing.contains($0.id) }
+                self.leads.append(contentsOf: fresh)
+                for item in page.items { self.opportunitiesById[item.id] = item }
+            } else {
+                self.leads = mapped
+                self.opportunitiesById = Dictionary(uniqueKeysWithValues: page.items.map { ($0.id, $0) })
+                self.checkedIds = self.checkedIds.intersection(Set(mapped.map(\.id)))
+            }
+        }
     }
 
     private func showToast(_ text: String) {

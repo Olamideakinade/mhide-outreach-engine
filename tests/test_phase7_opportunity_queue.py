@@ -117,3 +117,128 @@ def test_opportunity_queue_ranking_skip_exclusion_and_wa_honesty(tmp_path) -> No
     # ALL still excludes SKIP
     all_names = [i["business_name"] for i in client.get("/opportunities/queue?bucket=ALL").json()["items"]]
     assert "Modern Law" not in all_names
+
+    # whatsapp_only MUST only include explicitly verified WhatsApp leads (never unverified mobiles!)
+    assert data["bucket_counts"]["WHATSAPP_VERIFIED"] == 1
+    wa_res = client.get("/opportunities/queue?bucket=ALL&whatsapp_only=true").json()
+    assert wa_res["total"] == 1
+    assert [i["business_name"] for i in wa_res["items"]] == ["Velvet Brow"]
+    assert wa_res["items"][0]["whatsapp_verified"] is True
+    assert wa_res["items"][0]["primary_email"] == "hello@velvetbrow.co.uk"
+    assert wa_res["items"][0]["primary_email_verified"] is True
+
+
+def test_opportunity_queue_large_dataset_pagination_and_ranking(tmp_path) -> None:
+    import time
+
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'p7_large.db'}")
+    init_db(engine)
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+    with SessionCls() as db:
+        c1 = Campaign(name="London", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London")
+        c2 = Campaign(name="Dubai", niche_key="med_spa", city="Dubai", country_code="AE", timezone="Asia/Dubai")
+        db.add_all([c1, c2])
+        db.flush()
+
+        leads = []
+        # 350 leads across all buckets: 30 HOT, 90 WARM, 70 NEEDS_REVIEW, 80 UNREACHABLE, 80 SKIP
+        for i in range(350):
+            if i < 30:
+                lbl, bkt, score, st = "HOT", "hot", 75 + (i % 25), "qualified"
+            elif i < 120:
+                lbl, bkt, score, st = "WARM", "warm", 50 + (i % 24), "warm"
+            elif i < 190:
+                lbl, bkt, score, st = "NEEDS_REVIEW", "needs_review", 35 + (i % 15), "new"
+            elif i < 270:
+                lbl, bkt, score, st = "UNREACHABLE", "unreachable", 30 + (i % 20), "no_email"
+            else:
+                lbl, bkt, score, st = "SKIP", "skip", 10 + (i % 20), "skipped"
+
+            wa_status = (
+                "verified_active"
+                if (i % 35 == 0 and lbl != "SKIP")
+                else ("us_ca_office_unverified" if i % 2 == 0 else "uk_mobile_unverified")
+            )
+            leads.append(
+                Lead(
+                    campaign_id=c1.id if i % 2 == 0 else c2.id,
+                    business_name=f"Biz {i:03d}",
+                    normalized_name=f"biz {i:03d}",
+                    niche_key="salon_spa" if i % 2 == 0 else "med_spa",
+                    city="London" if i % 2 == 0 else "Dubai",
+                    country_code="GB" if i % 2 == 0 else "AE",
+                    timezone="Europe/London" if i % 2 == 0 else "Asia/Dubai",
+                    phone=f"+44791100{i:04d}",
+                    identity_status="VERIFIED" if i % 3 == 0 else ("LIKELY_MATCH" if i % 3 == 1 else "UNVERIFIED"),
+                    need_score=score,
+                    need_bucket=bkt,
+                    qualification_label=lbl,
+                    qualification_reason=f"Reason {i}",
+                    status=st,
+                    source="overpass",
+                    source_ref=f"n/large-{i}",
+                    metadata_json={"whatsapp_capable": True, "whatsapp_status": wa_status},
+                )
+            )
+        db.add_all(leads)
+        db.commit()
+
+    def _ov():
+        with SessionCls() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[app_db.get_db] = _ov
+    client = TestClient(app)
+
+    # Walk every single page of priority queue (limit=25)
+    t0 = time.monotonic()
+    seen_ids: list[int] = []
+    seen_labels: list[str] = []
+    offset = 0
+    pages = 0
+    first_counts = None
+    while True:
+        r = client.get(f"/opportunities/queue?bucket=priority&limit=25&offset={offset}")
+        assert r.status_code == 200
+        body = r.json()
+        if first_counts is None:
+            first_counts = body["bucket_counts"]
+        assert body["total"] == 120
+        items = body["items"]
+        pages += 1
+        for it in items:
+            seen_ids.append(it["id"])
+            seen_labels.append(it["qualification_label"])
+            # Unverified WhatsApp MUST never show as verified
+            if "unverified" in str(it.get("whatsapp_status") or ""):
+                assert it["whatsapp_verified"] is False
+        if not body["has_more"]:
+            break
+        offset += len(items)
+        assert pages < 20
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+
+    assert pages == 5
+    assert len(seen_ids) == 120
+    assert len(set(seen_ids)) == 120  # zero duplicates across pages
+    assert "SKIP" not in seen_labels
+    assert seen_labels[:30] == ["HOT"] * 30
+    assert seen_labels[30:] == ["WARM"] * 90
+    assert first_counts["PRIORITY"] == 120
+    assert first_counts["HOT"] == 30
+    assert first_counts["WARM"] == 90
+    assert first_counts["NEEDS_REVIEW"] == 70
+    assert first_counts["UNREACHABLE"] == 80
+    assert first_counts["SKIP"] == 80
+    assert elapsed_ms < 2000
+
+    # Campaign filter scopes both counts and items
+    c2_res = client.get(f"/opportunities/queue?bucket=priority&campaign_id={c2.id}").json()
+    assert c2_res["bucket_counts"]["PRIORITY"] == 60
+    assert all(it["campaign_id"] == c2.id for it in c2_res["items"])
+
+    # ALL excludes SKIP across all 270 non-SKIP leads
+    all_res = client.get("/opportunities/queue?bucket=ALL&limit=100&offset=0").json()
+    assert all_res["total"] == 270
+    assert all(it["qualification_label"] != "SKIP" for it in all_res["items"])
