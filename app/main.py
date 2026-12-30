@@ -1062,7 +1062,7 @@ def create_app() -> FastAPI:
                   (SELECT COUNT(*) FROM contacts WHERE is_primary = TRUE AND email_status IN ('UNVERIFIED', 'MX_AVAILABLE_UNCONFIRMED_MAILBOX')) AS unverified_emails,
                   (SELECT COUNT(*) FROM sequences WHERE state = 'draft') AS drafts_waiting,
                   (SELECT COUNT(*) FROM sequences WHERE state IN ('approved', 'active')) AS approved_ready,
-                  (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status IN ('sent', 'bounced')) AS sent_total,
+                  (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status = 'sent') AS sent_total,
                   (SELECT COUNT(*) FROM messages WHERE direction = 'out' AND status = 'sent' AND dry_run = FALSE) AS real_sent,
                   (SELECT COUNT(DISTINCT lead_id) FROM send_logs WHERE event_type = 'email_open') AS opened_leads,
                   (SELECT COUNT(*) FROM send_logs WHERE event_type = 'email_open') AS total_opens,
@@ -4422,7 +4422,8 @@ def create_app() -> FastAPI:
 
         cfg = get_settings()
         lead: Lead | None = db.get(Lead, payload.lead_id) if payload.lead_id else None
-        to_email = (payload.to_email or "").strip().lower()
+        raw_to = (payload.to_email or "").strip()
+        to_email = normalize_email(raw_to) or ""
         contact: Contact | None = None
 
         if lead is not None:
@@ -4432,12 +4433,12 @@ def create_app() -> FastAPI:
                 .limit(1)
             ).scalar_one_or_none()
             if not to_email and contact is not None:
-                to_email = (contact.email or "").strip().lower()
+                to_email = normalize_email(contact.email) or ""
 
-        if not to_email or "@" not in to_email:
+        if not to_email:
             raise HTTPException(
                 status_code=400,
-                detail="Please enter a valid recipient email address.",
+                detail="Please enter a valid email address with no spaces (e.g. name@domain.com).",
             )
 
         # Respect global suppression list

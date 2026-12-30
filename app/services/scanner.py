@@ -136,7 +136,7 @@ _CORPORATE_CHAIN_NAME_RE = re.compile(
     r"toni\s*&\s*guy|rush hair|headmasters|keller williams|re/max|century 21|coldwell banker|"
     r"dental hospital|general hospital|medical university|state university|public school|"
     r"dental association|medical association|ministry of|department of|city council|"
-    r"nhs dental|nhs trust)\b",
+    r"nhs dental|nhs trust|united real estate)\b",
     re.IGNORECASE,
 )
 

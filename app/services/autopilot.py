@@ -232,11 +232,17 @@ def auto_create_next_campaign(
         if nk:
             niche_usage_counts[str(nk)] = niche_usage_counts.get(str(nk), 0) + 1
 
+    pause_dentists = bool(get_runtime_setting(db, "pause_dentists", True))
     ordered_city_keys = list(_PRIORITY_AUTO_CITY_KEYS) + [
         k for k in INTERNATIONAL_CITIES if k not in _PRIORITY_AUTO_CITY_KEYS
     ]
-    ordered_niche_keys = list(_PRIORITY_AUTO_NICHE_KEYS) + [
-        k for k in NICHES if k not in _PRIORITY_AUTO_NICHE_KEYS
+    ordered_niche_keys = [
+        k
+        for k in (
+            list(_PRIORITY_AUTO_NICHE_KEYS)
+            + [k for k in NICHES if k not in _PRIORITY_AUTO_NICHE_KEYS]
+        )
+        if not (pause_dentists and k == "dentist")
     ]
 
     # Interleave (city, niche) round-robin AND penalize over-represented niches (like dentist!)
@@ -742,23 +748,40 @@ async def run_autopilot_cycle(
             except Exception:
                 continue
 
-        # After-cap WhatsApp Blitz (bypasses Gmail daily cap completely!):
-        # Verify up to 5 unprobed hot/warm leads with phone numbers so Mhide gets 1-tap WhatsApp prospects.
+        # WhatsApp Blitz (bypasses Gmail daily cap completely!):
+        # Prioritize verified NO-WEBSITE owner-operated leads with phone numbers first for 15-30% reply rates!
         if cfg.app_env != "test":
+            _owner_wa_niches = (
+                "salon_spa",
+                "med_spa",
+                "roofer_contractor",
+                "plumber",
+                "hvac",
+                "gym_fitness",
+                "interior_design",
+                "boutique_hotel",
+                "accountant",
+            )
             wa_candidates = (
                 db.execute(
                     select(Lead)
                     .where(
                         Lead.phone.isnot(None),
+                        Lead.status.notin_(("skipped", "rejected", "suppressed", "bounced")),
                         Lead.need_bucket.in_(("hot", "warm")),
                     )
-                    .order_by(Lead.need_score.desc().nulls_last(), Lead.id.desc())
-                    .limit(18)
+                    .order_by(
+                        Lead.website_url.is_(None).desc(),
+                        Lead.niche_key.in_(_owner_wa_niches).desc(),
+                        Lead.need_score.desc().nulls_last(),
+                        Lead.id.desc(),
+                    )
+                    .limit(36)
                 )
                 .scalars()
                 .all()
             )
-            wa_limit = 8 if cap_reached else 2
+            wa_limit = 12 if cap_reached else 6
             probed = 0
             for lead in wa_candidates:
                 if probed >= wa_limit:

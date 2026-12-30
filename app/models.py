@@ -60,8 +60,8 @@ class Campaign(TimestampMixin, Base):
     send_weekdays_json: Mapped[list[int]] = mapped_column(
         JSON, default=lambda: [0, 1, 2, 3, 4], nullable=False
     )
-    seq_delay_step2_days: Mapped[int] = mapped_column(Integer, default=4, nullable=False)
-    seq_delay_step3_days: Mapped[int] = mapped_column(Integer, default=9, nullable=False)
+    seq_delay_step2_days: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    seq_delay_step3_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
 
     status: Mapped[str] = mapped_column(
         String(32), default="active", nullable=False, index=True

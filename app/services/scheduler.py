@@ -132,7 +132,7 @@ def count_sent_today(db: Session, *, now_utc: datetime | None = None) -> int:
     count = db.execute(
         select(func.count(Message.id)).where(
             Message.direction == "out",
-            Message.status.in_(("sent", "sending", "bounced")),
+            Message.status.in_(("sent", "sending")),
             Message.sent_at >= day_start,
             Message.sent_at < day_end,
         )

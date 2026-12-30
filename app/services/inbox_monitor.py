@@ -120,6 +120,13 @@ def _match_bounce_recipient(db: Session, body: str) -> tuple[Contact, Lead] | No
         select(Contact).where(Contact.email.in_(candidates)).limit(1)
     ).scalar_one_or_none()
     if contact is None:
+        # Fallback: match contacts that had stray spaces inside the email (e.g. "cordova@gmail. com")
+        contact = db.execute(
+            select(Contact)
+            .where(func.replace(func.lower(Contact.email), " ", "").in_(candidates))
+            .limit(1)
+        ).scalar_one_or_none()
+    if contact is None:
         return None
     lead = db.get(Lead, contact.lead_id)
     if lead is None:
