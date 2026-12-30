@@ -54,6 +54,7 @@ struct RuntimeStatus: Codable {
     let dailyCap: Int
     let sentToday: Int
     let globalPause: Bool
+    let pauseDentists: Bool?
     let circuitBreakerTripped: Bool
     let circuitBreakerReason: String?
     let senderEmail: String
@@ -67,6 +68,7 @@ struct RuntimeStatus: Codable {
         case dailyCap = "daily_cap"
         case sentToday = "sent_today"
         case globalPause = "global_pause"
+        case pauseDentists = "pause_dentists"
         case circuitBreakerTripped = "circuit_breaker_tripped"
         case circuitBreakerReason = "circuit_breaker_reason"
         case senderEmail = "sender_email"
@@ -381,8 +383,11 @@ struct PortfolioProjectRef: Codable {
 struct MultichannelScriptsResponse: Codable {
     let leadId: Int
     let businessName: String
+    let detectedLanguage: String?
     let languageCode: String
     let languageName: String
+    let confidenceScore: Int?
+    let detectionReason: String?
     let salesAngle: String
     let matchedPortfolio: PortfolioProjectRef?
     let matchedPortfolioNote: String?
@@ -398,8 +403,11 @@ struct MultichannelScriptsResponse: Codable {
     enum CodingKeys: String, CodingKey {
         case leadId = "lead_id"
         case businessName = "business_name"
+        case detectedLanguage = "detected_language"
         case languageCode = "language_code"
         case languageName = "language_name"
+        case confidenceScore = "confidence_score"
+        case detectionReason = "detection_reason"
         case salesAngle = "sales_angle"
         case matchedPortfolio = "matched_portfolio"
         case matchedPortfolioNote = "matched_portfolio_note"

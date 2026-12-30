@@ -194,6 +194,7 @@ class RuntimeSettingsUpdate(BaseModel):
     review_mode: bool | None = None
     daily_cap: int | None = Field(default=None, ge=1, le=100)
     global_pause: bool | None = None
+    pause_dentists: bool | None = None
     open_tracking_enabled: bool | None = None
     open_tracking_mode: str | None = Field(default=None, pattern="^(all|ab_50|off)$")
     offer_summary: str | None = Field(default=None, max_length=260)
@@ -1224,6 +1225,7 @@ def create_app() -> FastAPI:
                 "dry_run": bool(rt.get("dry_run", cfg.dry_run)),
                 "review_mode": bool(rt.get("review_mode", cfg.review_mode)),
                 "global_pause": bool(rt.get("global_pause", False)),
+                "pause_dentists": bool(rt.get("pause_dentists", True)),
                 "circuit_breaker_tripped": bool(rt.get("circuit_breaker_tripped", tripped)),
                 "circuit_breaker_reason": str(rt.get("circuit_breaker_reason", "")),
                 "sent_today": count_sent_today(db),
@@ -2970,6 +2972,11 @@ def create_app() -> FastAPI:
         if payload.dry_run is not None:
             set_runtime_setting(db, "dry_run", payload.dry_run)
             env_updates["DRY_RUN"] = "true" if payload.dry_run else "false"
+        if payload.pause_dentists is not None:
+            set_runtime_setting(db, "pause_dentists", payload.pause_dentists)
+            dent_camps = db.execute(select(Campaign).where(Campaign.niche_key == "dentist")).scalars().all()
+            for dc in dent_camps:
+                dc.status = "paused" if payload.pause_dentists else "active"
         if payload.review_mode is not None:
             set_runtime_setting(db, "review_mode", payload.review_mode)
             env_updates["REVIEW_MODE"] = "true" if payload.review_mode else "false"

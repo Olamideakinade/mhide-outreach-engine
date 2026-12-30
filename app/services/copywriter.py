@@ -384,20 +384,19 @@ def build_copy_context(
 
     from app.services.research_intelligence import detect_communication_language
 
-    manual_lang = meta.get("manual_language_override")
-    raw_lang = (
-        str(manual_lang).strip().lower()
-        if manual_lang
-        else (
-            (audit.detected_language if audit else None)
-            or lead.preferred_language
-            or ""
-        )
-    )
+    social_text = " ".join(
+        str(meta.get(k) or "") for k in ("social_bio", "social_description", "instagram_bio")
+    ).strip()
+    listing_text = " ".join(
+        [lead.business_name or "", lead.brand_summary or "", " ".join(str(s) for s in (meta.get("services_found") or []))]
+    ).strip()
     lang_info = detect_communication_language(
         country_code=lead.country_code,
+        city=lead.city or "",
+        html_lang=(audit.detected_language if audit else None),
         page_text=excerpt or "",
-        manual_override=raw_lang or None,
+        social_text=social_text,
+        listing_text=listing_text,
     )
 
     from app.services.portfolio_matcher import format_portfolio_proof_plain, match_portfolio_project

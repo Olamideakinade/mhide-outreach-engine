@@ -98,6 +98,18 @@ struct SettingsView: View {
                                 Divider().background(Color.white.opacity(0.06))
 
                                 switchRow(
+                                    title: "Pause Dentists",
+                                    subtitle: "Reserve 100% of daily emails for high-reply owner niches",
+                                    icon: "pause.circle.fill",
+                                    color: ProspectraPalette.amber,
+                                    isOn: ov.status.pauseDentists ?? true
+                                ) { val in
+                                    patchRuntime(["pause_dentists": val], label: val ? "Dentists Paused" : "Dentists Active")
+                                }
+
+                                Divider().background(Color.white.opacity(0.06))
+
+                                switchRow(
                                     title: "Sound Effects & Chimes",
                                     subtitle: "Subtle UI clicks, send whoosh & notification bell",
                                     icon: "speaker.wave.2.fill",

@@ -18,6 +18,7 @@ COUNTRY_DEFAULT_LANGUAGE: dict[str, tuple[str, str]] = {
     "NZ": ("en", "English"),
     "IE": ("en", "English"),
     "SG": ("en", "English"),
+    "MY": ("en", "English"),  # Kuala Lumpur businesses commonly use English, Malay, or Chinese
     "CN": ("zh", "Chinese"),
     "TW": ("zh", "Chinese"),
     "HK": ("en", "English"),
@@ -54,6 +55,8 @@ COUNTRY_DEFAULT_LANGUAGE: dict[str, tuple[str, str]] = {
     "TR": ("tr", "Turkish"),
     "JP": ("ja", "Japanese"),
     "KR": ("ko", "Korean"),
+    "ZH": ("zh", "Chinese"),
+    "MS": ("ms", "Malay"),
 }
 
 _LANGUAGE_NAMES: dict[str, str] = {
@@ -65,6 +68,7 @@ _LANGUAGE_NAMES: dict[str, str] = {
     "pt": "Portuguese",
     "nl": "Dutch",
     "ar": "Arabic",
+    "ms": "Malay",
     "sv": "Swedish",
     "no": "Norwegian",
     "da": "Danish",
@@ -77,14 +81,46 @@ _LANGUAGE_NAMES: dict[str, str] = {
 }
 
 _STOPWORD_MARKERS: dict[str, tuple[str, ...]] = {
-    "fr": ("accueil", "services", "rendez-vous", "contactez", "notre", "nous", "avec", "pour", "dans", "cabinet"),
-    "es": ("inicio", "servicios", "contacto", "nosotros", "cita", "para", "nuestros", "clínica", "reservar"),
-    "de": ("startseite", "leistungen", "kontakt", "über uns", "termin", "impressum", "datenschutz", "unsere", "praxis"),
-    "it": ("contatti", "servizi", "prenota", "siamo", "nostri", "studio", "informazioni", "appuntamento"),
-    "pt": ("início", "serviços", "contato", "agendar", "nosso", "nossa", "sobre", "atendimento"),
-    "nl": ("diensten", "contact", "over ons", "afspraak", "onze", "welkom", "meer informatie"),
-    "tr": ("iletişim", "hizmetler", "randevu", "hakkımızda", "merhaba", "klinik"),
-    "pl": ("kontakt", "usługi", "umów", "wizytę", "nasz", "gabinet"),
+    "en": ("the", "and", "our", "your", "services", "about", "contact", "book", "welcome", "appointment", "hours"),
+    "fr": ("accueil", "services", "rendez-vous", "contactez", "notre", "nous", "avec", "pour", "dans", "cabinet", "bienvenue", "tarifs", "coiffure", "salon", "equipe", "équipe"),
+    "es": ("inicio", "servicios", "contacto", "nosotros", "cita", "para", "nuestros", "clínica", "reservar", "bienvenidos", "precios", "tratamientos"),
+    "de": ("startseite", "leistungen", "kontakt", "über uns", "termin", "impressum", "datenschutz", "unsere", "praxis", "willkommen", "behandlung", "sprechstunde"),
+    "it": ("contatti", "servizi", "prenota", "siamo", "nostri", "studio", "informazioni", "appuntamento", "benvenuti", "chi siamo"),
+    "pt": ("início", "serviços", "contato", "agendar", "nosso", "nossa", "sobre", "atendimento", "bem-vindo", "preços"),
+    "nl": ("diensten", "contact", "over ons", "afspraak", "onze", "welkom", "meer informatie", "behandelingen", "tarieven"),
+    "ms": ("hubungi", "perkhidmatan", "kami", "tempahan", "tentang", "selamat datang", "rawatan", "kedai", "harga"),
+    "tr": ("iletişim", "hizmetler", "randevu", "hakkımızda", "merhaba", "klinik", "tedavi"),
+    "pl": ("kontakt", "usługi", "umów", "wizytę", "nasz", "gabinet", "cennik"),
+}
+
+_CITY_LANGUAGE_HINTS: dict[str, tuple[str, str]] = {
+    "montreal": ("fr", "Montreal audience is predominantly French-speaking"),
+    "montréal": ("fr", "Montreal audience is predominantly French-speaking"),
+    "quebec": ("fr", "Quebec City audience is predominantly French-speaking"),
+    "québec": ("fr", "Quebec City audience is predominantly French-speaking"),
+    "geneva": ("fr", "Geneva business audience commonly communicates in French"),
+    "lausanne": ("fr", "Lausanne business audience commonly communicates in French"),
+    "zurich": ("de", "Zurich business audience commonly communicates in German"),
+    "zürich": ("de", "Zurich business audience commonly communicates in German"),
+    "antwerp": ("nl", "Antwerp audience is predominantly Dutch-speaking"),
+    "ghent": ("nl", "Ghent audience is predominantly Dutch-speaking"),
+    "brussels": ("fr", "Brussels business audience commonly uses French or Dutch; defaulting to dominant French"),
+    "paris": ("fr", "Paris local business audience communicates primarily in French"),
+    "lyon": ("fr", "Lyon local business audience communicates primarily in French"),
+    "berlin": ("de", "Berlin local business audience communicates primarily in German"),
+    "munich": ("de", "Munich local business audience communicates primarily in German"),
+    "hamburg": ("de", "Hamburg local business audience communicates primarily in German"),
+    "madrid": ("es", "Madrid local business audience communicates primarily in Spanish"),
+    "barcelona": ("es", "Barcelona local business audience communicates primarily in Spanish"),
+    "amsterdam": ("nl", "Amsterdam local business audience communicates in Dutch"),
+    "rotterdam": ("nl", "Rotterdam local business audience communicates in Dutch"),
+    "milan": ("it", "Milan local business audience communicates primarily in Italian"),
+    "rome": ("it", "Rome local business audience communicates primarily in Italian"),
+    "lisbon": ("pt", "Lisbon local business audience communicates primarily in Portuguese"),
+    "doha": ("en", "Doha businesses serve international & Arabic audiences; English is the safest business fallback without website script evidence"),
+    "dubai": ("en", "Dubai businesses serve international & Arabic audiences; English is the safest business fallback without website script evidence"),
+    "abu dhabi": ("en", "Abu Dhabi businesses commonly communicate in English or Arabic; English is the safest fallback without script evidence"),
+    "kuala lumpur": ("en", "Kuala Lumpur businesses commonly use English, Malay, or Chinese; English is the widest fallback without website text"),
 }
 
 _ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
@@ -282,67 +318,226 @@ def extract_structured_business_evidence(
     return ev
 
 
+def _detect_script_language(text: str, min_ratio_hits: int = 12) -> tuple[str, int] | None:
+    if not text:
+        return None
+    ar_n = len(_ARABIC_CHAR_RE.findall(text))
+    ja_n = len(_JAPANESE_CHAR_RE.findall(text))
+    ko_n = len(_KOREAN_CHAR_RE.findall(text))
+    zh_n = len(_CJK_CHAR_RE.findall(text))
+    candidates = [
+        ("ar", ar_n),
+        ("ja", ja_n),
+        ("ko", ko_n),
+        ("zh", zh_n),
+    ]
+    candidates.sort(key=lambda x: x[1], reverse=True)
+    top_code, top_n = candidates[0]
+    if top_n >= min_ratio_hits:
+        return top_code, top_n
+    return None
+
+
+def _detect_stopword_language(text: str, *, min_hits: int = 2) -> tuple[str, int] | None:
+    if not text:
+        return None
+    low = text.lower()
+    low_words = set(re.findall(r"[a-zà-ÿœçß]+", low))
+    scores: list[tuple[str, int]] = []
+    for code, markers in _STOPWORD_MARKERS.items():
+        hits = sum(1 for m in markers if (m in low if " " in m else m in low_words))
+        if hits > 0:
+            scores.append((code, hits))
+    if not scores:
+        return None
+    scores.sort(key=lambda x: x[1], reverse=True)
+    top_code, top_hits = scores[0]
+    # Give slight tie-break away from 'en' only if another language ties strongly (e.g. 'services', 'contact' are shared FR/EN words)
+    if len(scores) >= 2 and scores[0][0] == "en" and scores[1][1] >= scores[0][1] - 1 and scores[1][1] >= 2:
+        top_code, top_hits = scores[1]
+    if top_hits >= min_hits:
+        return top_code, top_hits
+    return None
+
+
 def detect_communication_language(
     *,
     country_code: str = "",
+    city: str = "",
     html_lang: str | None = None,
     page_text: str = "",
+    social_text: str = "",
+    listing_text: str = "",
     manual_override: str | None = None,
 ) -> dict[str, Any]:
-    """Determine appropriate outreach language from manual override, HTML lang, actual content, or country."""
+    """Automatically determine best outreach language using strict 5-tier signal priority.
+
+    Priority:
+      1. Official website language & content (HTML lang + visible body script/keywords)
+      2. Official social profile descriptions
+      3. Google Business Profile / directory listings / business name & services
+      4. Target customer audience language for the city
+      5. Country official/common language (supporting fallback only — never blind country-only rule)
+    """
     if manual_override and manual_override.strip():
-        code = manual_override.strip().lower()[:5]
-        return {
-            "code": code,
-            "name": _LANGUAGE_NAMES.get(code, code.upper()),
-            "source": "manual_override",
-            "confidence": 1.0,
-        }
-
-    text = (page_text or "")[:3000]
-    if text:
-        arabic_chars = len(_ARABIC_CHAR_RE.findall(text))
-        if arabic_chars >= 25:
-            return {"code": "ar", "name": "Arabic", "source": "website_script", "confidence": 0.92}
-        if len(_JAPANESE_CHAR_RE.findall(text)) >= 15:
-            return {"code": "ja", "name": "Japanese", "source": "website_script", "confidence": 0.92}
-        if len(_KOREAN_CHAR_RE.findall(text)) >= 15:
-            return {"code": "ko", "name": "Korean", "source": "website_script", "confidence": 0.92}
-        if len(_CJK_CHAR_RE.findall(text)) >= 20:
-            return {"code": "zh", "name": "Chinese", "source": "website_script", "confidence": 0.90}
-
-    if html_lang:
-        code = re.split(r"[-_]", html_lang.strip().lower(), maxsplit=1)[0]
+        code = re.split(r"[-_]", manual_override.strip().lower(), maxsplit=1)[0]
         if code in _LANGUAGE_NAMES:
             return {
                 "code": code,
                 "name": _LANGUAGE_NAMES[code],
-                "source": "html_lang",
-                "confidence": 0.9,
+                "source": "manual_override",
+                "confidence": 1.0,
+                "confidence_score": 100,
+                "detection_reason": f"Explicit language override ({_LANGUAGE_NAMES[code]})",
             }
 
-    if text:
-        low_words = set(re.findall(r"[a-zà-ÿ]+", text.lower()))
-        best_code, best_hits = "", 0
-        for code, markers in _STOPWORD_MARKERS.items():
-            hits = sum(1 for m in markers if m in low_words or (" " in m and m in text.lower()))
-            if hits > best_hits:
-                best_code, best_hits = code, hits
-        if best_hits >= 3:
+    # --- Tier 1: Official Website Content & HTML Lang ---
+    web_txt = (page_text or "")[:3500]
+    if web_txt:
+        script_hit = _detect_script_language(web_txt, min_ratio_hits=15)
+        if script_hit:
+            code, hits = script_hit
+            score = min(98, 86 + min(12, hits // 8))
             return {
-                "code": best_code,
-                "name": _LANGUAGE_NAMES.get(best_code, best_code.upper()),
-                "source": "website_content",
-                "confidence": 0.78,
+                "code": code,
+                "name": _LANGUAGE_NAMES[code],
+                "source": "website_script",
+                "confidence": round(score / 100.0, 2),
+                "confidence_score": score,
+                "detection_reason": f"Official website content is predominantly written in {_LANGUAGE_NAMES[code]} script",
             }
 
+    html_code = ""
+    if html_lang:
+        cand = re.split(r"[-_]", html_lang.strip().lower(), maxsplit=1)[0]
+        if cand in _LANGUAGE_NAMES:
+            html_code = cand
+
+    web_kw = _detect_stopword_language(web_txt, min_hits=2) if web_txt else None
+    if html_code and web_kw:
+        kw_code, kw_hits = web_kw
+        if kw_code == html_code:
+            score = min(98, 90 + min(8, kw_hits))
+            return {
+                "code": html_code,
+                "name": _LANGUAGE_NAMES[html_code],
+                "source": "website_html_and_content",
+                "confidence": round(score / 100.0, 2),
+                "confidence_score": score,
+                "detection_reason": f"Website HTML lang='{html_code}' and visible copy both use {_LANGUAGE_NAMES[html_code]}",
+            }
+        # Dominant visible copy wins over stale CMS html lang (common in bilingual sites)
+        if kw_hits >= 3:
+            score = min(91, 78 + kw_hits * 2)
+            return {
+                "code": kw_code,
+                "name": _LANGUAGE_NAMES[kw_code],
+                "source": "website_content",
+                "confidence": round(score / 100.0, 2),
+                "confidence_score": score,
+                "detection_reason": f"Dominant customer-facing website copy is {_LANGUAGE_NAMES[kw_code]} (overriding HTML lang='{html_code}')",
+            }
+
+    if html_code:
+        return {
+            "code": html_code,
+            "name": _LANGUAGE_NAMES[html_code],
+            "source": "html_lang",
+            "confidence": 0.88,
+            "confidence_score": 88,
+            "detection_reason": f"Official website declares HTML lang='{html_code}'",
+        }
+
+    if web_kw:
+        kw_code, kw_hits = web_kw
+        score = min(90, 74 + kw_hits * 3)
+        return {
+            "code": kw_code,
+            "name": _LANGUAGE_NAMES[kw_code],
+            "source": "website_content",
+            "confidence": round(score / 100.0, 2),
+            "confidence_score": score,
+            "detection_reason": f"Official website text uses {_LANGUAGE_NAMES[kw_code]} customer-facing wording",
+        }
+
+    # --- Tier 2: Social Media Profile & Bio Descriptions ---
+    soc_txt = (social_text or "")[:1500]
+    if soc_txt:
+        soc_script = _detect_script_language(soc_txt, min_ratio_hits=8)
+        if soc_script:
+            code, _ = soc_script
+            return {
+                "code": code,
+                "name": _LANGUAGE_NAMES[code],
+                "source": "social_profile",
+                "confidence": 0.84,
+                "confidence_score": 84,
+                "detection_reason": f"Official social profile description uses {_LANGUAGE_NAMES[code]} script",
+            }
+        soc_kw = _detect_stopword_language(soc_txt, min_hits=2)
+        if soc_kw:
+            code, _ = soc_kw
+            return {
+                "code": code,
+                "name": _LANGUAGE_NAMES[code],
+                "source": "social_profile",
+                "confidence": 0.80,
+                "confidence_score": 80,
+                "detection_reason": f"Official social profile copy is written in {_LANGUAGE_NAMES[code]}",
+            }
+
+    # --- Tier 3: Google Business Profile / Directory Listing / Business Name ---
+    lst_txt = (listing_text or "")[:1500]
+    if lst_txt:
+        lst_script = _detect_script_language(lst_txt, min_ratio_hits=4)
+        if lst_script:
+            code, _ = lst_script
+            return {
+                "code": code,
+                "name": _LANGUAGE_NAMES[code],
+                "source": "business_listing",
+                "confidence": 0.78,
+                "confidence_score": 78,
+                "detection_reason": f"Business profile / listing name uses {_LANGUAGE_NAMES[code]} script",
+            }
+        lst_kw = _detect_stopword_language(lst_txt, min_hits=2)
+        if lst_kw:
+            code, _ = lst_kw
+            return {
+                "code": code,
+                "name": _LANGUAGE_NAMES[code],
+                "source": "business_listing",
+                "confidence": 0.74,
+                "confidence_score": 74,
+                "detection_reason": f"Business profile / directory description uses {_LANGUAGE_NAMES[code]}",
+            }
+
+    # --- Tier 4: Target Customer Audience in the City ---
+    city_low = (city or "").strip().lower()
+    if city_low in _CITY_LANGUAGE_HINTS:
+        code, reason = _CITY_LANGUAGE_HINTS[city_low]
+        return {
+            "code": code,
+            "name": _LANGUAGE_NAMES[code],
+            "source": "city_audience",
+            "confidence": 0.66,
+            "confidence_score": 66,
+            "detection_reason": reason,
+        }
+
+    # --- Tier 5: Country Supporting Context Fallback ---
     cc = (country_code or "").strip().upper()
     code, name = COUNTRY_DEFAULT_LANGUAGE.get(cc, ("en", "English"))
+    reason = (
+        f"No website/social language signal yet; using {name} as the widely understood business fallback for {cc or 'this location'}"
+    )
     return {
         "code": code,
         "name": name,
         "source": "country_default",
         "confidence": 0.55,
+        "confidence_score": 55,
+        "detection_reason": reason,
     }
 
 

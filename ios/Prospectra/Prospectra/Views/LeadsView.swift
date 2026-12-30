@@ -512,7 +512,6 @@ private struct LeadDetailSheet: View {
     @State private var dmScript: DMScriptResponse?
     @State private var multichannel: MultichannelScriptsResponse?
     @State private var selectedChannel: String = "whatsapp" // whatsapp | email | ig | fb
-    @State private var activeLangCode: String = "en"
     @State private var quickEmailDraft: QuickEmailDraft?
     @State private var busyAction: String?
     @State private var feedback: String?
@@ -612,46 +611,48 @@ private struct LeadDetailSheet: View {
                                 .padding(.horizontal, 4)
                         }
 
-                        // 1-Tap Language Switcher + Local Time Window
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("OUTREACH LANGUAGE")
-                                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                    .tracking(1)
-                                    .foregroundStyle(ProspectraPalette.textMuted)
-                                Spacer()
-                                if let tz = LocalTimeHelper.badge(for: lead.timezone) {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
-                                            .frame(width: 6, height: 6)
-                                        Text(tz.text)
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                    }
-                                    .foregroundStyle(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
-                                }
-                            }
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 7) {
-                                    ForEach(LocalTimeHelper.supportedLanguages, id: \.code) { opt in
-                                        let isSel = activeLangCode.lowercased().hasPrefix(opt.code)
-                                        Button {
-                                            switchLanguage(to: opt.code)
-                                        } label: {
-                                            Text(opt.label)
-                                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                                                .foregroundStyle(isSel ? Color.black : .white)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 6)
-                                                .background(Capsule().fill(isSel ? Color.white : ProspectraPalette.surfaceHigh))
+                        // Auto-Detected Language Indicator (Zero Manual Selection) + Local Time Window
+                        if let mc = multichannel {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "globe")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(ProspectraPalette.emerald)
+                                        Text("AUTO · \((mc.detectedLanguage ?? mc.languageName).uppercased())")
+                                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                            .tracking(0.8)
+                                            .foregroundStyle(.white)
+                                        if let conf = mc.confidenceScore {
+                                            Text("\(conf)%")
+                                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                .foregroundStyle(ProspectraPalette.emerald)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(ProspectraPalette.emerald.opacity(0.14)))
                                         }
-                                        .buttonStyle(TactileButtonStyle(scale: 0.94))
-                                        .disabled(busyAction == "lang")
+                                    }
+                                    Spacer()
+                                    if let tz = LocalTimeHelper.badge(for: lead.timezone) {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
+                                                .frame(width: 6, height: 6)
+                                            Text(tz.text)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
                                     }
                                 }
+                                if let reason = mc.detectionReason, !reason.isEmpty {
+                                    Text(reason)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(ProspectraPalette.textSecondary)
+                                        .lineLimit(2)
+                                }
                             }
+                            .designerCard(radius: 18, padding: 13)
                         }
-                        .designerCard(radius: 20, padding: 14)
 
                         if let mc = multichannel {
                             let activeBody: String = {
@@ -882,14 +883,10 @@ private struct LeadDetailSheet: View {
             }
         }
         .task {
-            activeLangCode = (lead.detectedLanguage ?? "en").lowercased()
             async let dmTask = try? api.fetchDMScript(leadId: lead.id)
             async let mcTask = try? api.fetchMultichannelScripts(leadId: lead.id)
             dmScript = await dmTask
-            if let mc = await mcTask {
-                multichannel = mc
-                activeLangCode = mc.languageCode
-            }
+            multichannel = await mcTask
         }
         .sheet(item: $quickEmailDraft) { qd in
             QuickSendEmailSheet(draft: qd) { sentTo in
@@ -1127,29 +1124,6 @@ private struct LeadDetailSheet: View {
                         .background(Capsule().fill(ProspectraPalette.surfaceHigh))
                 }
             }
-        }
-    }
-
-    private func switchLanguage(to code: String) {
-        busyAction = "lang"
-        Haptics.impact()
-        Task {
-            do {
-                let res = try await api.setLeadLanguage(leadId: lead.id, languageCode: code, regenerate: true)
-                activeLangCode = res.languageCode
-                if let mc = try? await api.fetchMultichannelScripts(leadId: lead.id) {
-                    multichannel = mc
-                }
-                Haptics.success()
-                feedback = res.regenerated
-                    ? "Switched to \(res.languageName) & regenerated Queue draft!"
-                    : "Switched language to \(res.languageName)"
-                onUpdated()
-            } catch {
-                Haptics.error()
-                feedback = error.localizedDescription
-            }
-            busyAction = nil
         }
     }
 

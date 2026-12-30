@@ -411,24 +411,12 @@ struct QueueView: View {
                                         .lineLimit(1)
                                     HStack(spacing: 6) {
                                         if let lang = draft.detectedLanguage, !lang.isEmpty {
-                                            Menu {
-                                                ForEach(LocalTimeHelper.supportedLanguages, id: \.code) { opt in
-                                                    Button(opt.label) {
-                                                        switchDraftLanguage(draft, to: opt.code)
-                                                    }
-                                                }
-                                            } label: {
-                                                HStack(spacing: 2) {
-                                                    Text(lang.prefix(2).uppercased())
-                                                    Image(systemName: "chevron.down")
-                                                        .font(.system(size: 7.5, weight: .bold))
-                                                }
+                                            Text(lang.prefix(2).uppercased())
                                                 .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                                .foregroundStyle(.white)
+                                                .foregroundStyle(.white.opacity(0.9))
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
                                                 .background(Capsule().fill(Color.white.opacity(0.12)))
-                                            }
                                         }
                                         if let tz = LocalTimeHelper.badge(for: draft.timezone) {
                                             Text(tz.text)
@@ -831,22 +819,6 @@ struct QueueView: View {
                 Haptics.error()
                 showBanner(error.localizedDescription)
                 await loadDrafts()
-            }
-        }
-    }
-
-    private func switchDraftLanguage(_ draft: DraftSequenceItem, to code: String) {
-        Haptics.impact()
-        showBanner("Switching to \(code.uppercased()) & rewriting…")
-        Task {
-            do {
-                let res = try await api.setLeadLanguage(leadId: draft.leadId, languageCode: code, regenerate: true)
-                Haptics.success()
-                showBanner("Rewritten in \(res.languageName) ✓")
-                await loadDrafts()
-            } catch {
-                Haptics.error()
-                showBanner(error.localizedDescription)
             }
         }
     }

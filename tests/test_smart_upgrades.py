@@ -1696,20 +1696,32 @@ def test_portfolio_matcher_typo_guard_multichannel_and_safe_deletes(tmp_path) ->
         except ValueError as exc:
             assert "typo" in str(exc).lower()
 
-    # Multichannel localized endpoint (French + Noa Spa match)
+    # Multichannel localized endpoint (automatic detection: Paris FR + Noa Spa match + confidence & reason)
     mc = client.get(f"/assistant/leads/{lead_id}/multichannel")
     assert mc.status_code == 200
     data = mc.json()
     assert data["language_code"] == "fr"
+    assert data["detected_language"] == "French"
+    assert 0 <= data["confidence_score"] <= 100
+    assert data["detection_reason"]
     assert data["matched_portfolio"]["key"] == "noa_spa"
     assert "Bonjour" in data["whatsapp_message"]
     assert "instagram_dm" in data and "facebook_message" in data and "email_body" in data
 
-    # Language override endpoint
-    lo = client.post(f"/leads/{lead_id}/language", json={"language_code": "es", "regenerate": False})
-    assert lo.status_code == 200
-    assert lo.json()["language_code"] == "es"
-    assert client.get(f"/assistant/leads/{lead_id}/multichannel").json()["language_code"] == "es"
+    # Automatic 5-tier language detection checks (no blind country-only lock)
+    from app.services.research_intelligence import detect_communication_language
+    # Doha with Arabic website copy -> Arabic (website beats country default!)
+    qa_ar = detect_communication_language(country_code="QA", city="Doha", page_text="مرحباً بكم في عيادتنا في الدوحة لخدمات التجميل والعناية بالبشرة والحجز المباشر")
+    assert qa_ar["code"] == "ar" and qa_ar["confidence_score"] >= 85
+    # Doha with no website copy -> safe English fallback
+    qa_fb = detect_communication_language(country_code="QA", city="Doha")
+    assert qa_fb["code"] == "en" and "Doha" in qa_fb["detection_reason"]
+    # Kuala Lumpur with Malay website copy -> Malay
+    my_ms = detect_communication_language(country_code="MY", city="Kuala Lumpur", page_text="Selamat datang. Perkhidmatan kami di Kuala Lumpur. Hubungi kami untuk tempahan.")
+    assert my_ms["code"] == "ms"
+    # Social profile signal overrides country fallback when website is absent
+    soc_de = detect_communication_language(country_code="US", city="New York", social_text="Willkommen in unserer Praxis. Termine und Leistungen online buchen.")
+    assert soc_de["code"] == "de" and soc_de["source"] == "social_profile"
 
     # Delivered / bounced filters & bounce_error exposure
     bounced_resp = client.get("/drafts?state=bounced")

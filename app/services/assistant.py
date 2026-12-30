@@ -17,20 +17,34 @@ def build_google_search_url(lead: Lead) -> str:
     return f"https://www.google.com/search?q={quote_plus(query)}"
 
 
-def _resolve_lead_lang(lead: Lead) -> tuple[str, str]:
+def _resolve_lead_lang(lead: Lead) -> dict[str, object]:
+    """Always automatically detect best outreach language from real website/social/listing/city signals."""
     meta = lead.metadata_json or {}
-    manual = str(meta.get("manual_language_override") or "").strip().lower()
-    raw = manual or (
-        (lead.audit.detected_language if lead.audit else None)
-        or lead.preferred_language
-        or ""
-    )
+    audit = lead.audit
+    page_text = (audit.raw_excerpt[:3200] if (audit and audit.raw_excerpt) else "")
+    html_lang = (audit.detected_language if audit else None) or None
+    social_parts = [
+        str(meta.get("social_bio") or ""),
+        str(meta.get("social_description") or ""),
+        str(meta.get("instagram_bio") or ""),
+    ]
+    social_text = " ".join(p for p in social_parts if p).strip()
+    listing_parts = [
+        lead.business_name or "",
+        lead.brand_summary or "",
+        " ".join(str(s) for s in (meta.get("services_found") or [])),
+    ]
+    listing_text = " ".join(p for p in listing_parts if p).strip()
+
     info = detect_communication_language(
         country_code=lead.country_code,
-        page_text=(lead.audit.raw_excerpt[:1000] if (lead.audit and lead.audit.raw_excerpt) else ""),
-        manual_override=raw or None,
+        city=lead.city or "",
+        html_lang=html_lang,
+        page_text=page_text,
+        social_text=social_text,
+        listing_text=listing_text,
     )
-    return str(info["code"]).split("-", 1)[0], str(info["name"])
+    return info
 
 
 def _clean_lead_reasons(lead: Lead) -> list[str]:
@@ -67,7 +81,11 @@ def build_multichannel_scripts(lead: Lead) -> dict[str, object]:
 
     Attaches a scanned portfolio reference ONLY when it genuinely matches the lead's industry.
     """
-    lang_code, lang_name = _resolve_lead_lang(lead)
+    lang_info = _resolve_lead_lang(lead)
+    lang_code = str(lang_info["code"]).split("-", 1)[0]
+    lang_name = str(lang_info["name"])
+    confidence_score = int(lang_info.get("confidence_score") or 55)
+    detection_reason = str(lang_info.get("detection_reason") or "")
     brand = _short_display_brand(lead.business_name)
     city = (lead.city or "").strip()
     reasons = _clean_lead_reasons(lead)
@@ -160,6 +178,42 @@ def build_multichannel_scripts(lead: Lead) -> dict[str, object]:
         fb = f"مرحباً فريق {brand}، أنا Mhide مطوّر مواقع وتطبيقات مستقل.{proj_note_en} يسعدني إرسال فكرتين مختصرتين لتسهيل الحجوزات والتواصل في {city}."
         em_subj = f"فكرة سريعة لـ {brand}"
         em_body = fb
+    elif lang_code == "ms":
+        if not has_site:
+            wa = f"Hai {brand}, saya mencari perniagaan anda di {city} tetapi belum jumpa laman web khusus untuk senarai servis & pertanyaan terus. Saya Mhide, pembangun web & aplikasi — boleh saya kongsikan 2 idea ringkas?"
+        else:
+            wa = f"Hai {brand}, saya semak laman anda di {city} melalui telefon dan nampak satu penambahbaikan ringkas untuk mudahkan pelanggan hubungi anda. Boleh saya kongsikan?"
+        ig = f"Hai {brand} — soalan ringkas: untuk lokasi di {city}, tempahan dibuat melalui DM sahaja atau ada laman web sendiri?"
+        fb = f"Salam pasukan {brand}, saya Mhide, pembangun web & aplikasi bebas.{proj_note_en} Boleh saya hantar 2 cadangan ringkas untuk memudahkan tempahan dalam talian di {city}?"
+        em_subj = f"Idea ringkas untuk {brand}"
+        em_body = fb
+    elif lang_code == "zh":
+        if not has_site:
+            wa = f"您好 {brand}，我在搜索您位于{city}的业务时，暂未找到专门展示服务与预约的官网。我是 Mhide，独立网站与 App 开发者 — 方便我发 2 个简洁的想法吗？"
+        else:
+            wa = f"您好 {brand}，我在手机上查看了您{city}的页面，发现一个小优化可以让客户咨询更顺畅。方便我简单说明吗？"
+        ig = f"您好 {brand} — 请问您在{city}目前主要通过社交媒体接单，还是也有独立官网呢？"
+        fb = f"您好 {brand} 团队，我是 Mhide，独立网站与移动应用开发者。{proj_note_en}如果方便，我可以发 2 条简洁建议供您参考。"
+        em_subj = f"关于 {brand} 的一个小建议"
+        em_body = fb
+    elif lang_code == "it":
+        if not has_site:
+            wa = f"Ciao {brand}, cercando la vostra attività a {city} non ho trovato un sito dedicato con servizi e contatti rapidi. Sono Mhide, sviluppatore web e app — vi mando 2 idee brevi?"
+        else:
+            wa = f"Ciao {brand}, ho guardato il vostro sito a {city} da smartphone e ho notato un piccolo dettaglio per facilitare le richieste. Posso condividerlo in breve?"
+        ig = f"Ciao {brand}! Domanda veloce: a {city} gestite le prenotazioni solo qui o avete anche un sito dedicato?"
+        fb = f"Ciao team {brand}, sono Mhide, sviluppatore web e app indipendente.{proj_note_en} Vi va se vi invio 2 spunti pratici per facilitare le prenotazioni a {city}?"
+        em_subj = f"Idea veloce per {brand}"
+        em_body = fb
+    elif lang_code == "pt":
+        if not has_site:
+            wa = f"Olá {brand}, pesquisei o vosso negócio em {city} e não encontrei um site próprio com serviços e contacto direto. Sou Mhide, programador web e app — posso partilhar 2 ideias rápidas?"
+        else:
+            wa = f"Olá {brand}, vi o vosso site em {city} no telemóvel e reparei num ajuste simples para facilitar pedidos. Posso enviar em 2 linhas?"
+        ig = f"Olá {brand}! Pergunta rápida: em {city} recebem pedidos só por aqui ou também têm site próprio?"
+        fb = f"Olá equipa {brand}, sou Mhide, programador web e mobile independente.{proj_note_en} Faz sentido enviar 2 sugestões curtas para facilitar reservas online em {city}?"
+        em_subj = f"Ideia rápida para {brand}"
+        em_body = fb
     else:
         # English (US/GB/AE/AU/CA/etc.) — crisp, conversational, value-before-selling
         gb = (lead.country_code or "").upper() in ("GB", "AU", "NZ", "IE")
@@ -204,8 +258,11 @@ def build_multichannel_scripts(lead: Lead) -> dict[str, object]:
     return {
         "lead_id": lead.id,
         "business_name": lead.business_name,
+        "detected_language": lang_name,
         "language_code": lang_code,
         "language_name": lang_name,
+        "confidence_score": confidence_score,
+        "detection_reason": detection_reason,
         "sales_angle": angle,
         "matched_portfolio": proj.to_dict() if proj else None,
         "matched_portfolio_note": proj_note_plain.strip() if proj_note_plain else None,
