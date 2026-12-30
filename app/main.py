@@ -253,6 +253,43 @@ class QuickSendEmailPayload(BaseModel):
     body: str = ""
 
 
+class ManualOutreachConfirmRequest(BaseModel):
+    """Explicit user confirmation of a manually sent WhatsApp/IG/FB/manual message."""
+
+    channel: str = Field(default="whatsapp", pattern="^(whatsapp|instagram|facebook|manual)$")
+    body: str = Field(min_length=1, max_length=4000)
+    subject: str | None = Field(default=None, max_length=300)
+    sent_at: str | None = None
+    schedule_followup_days: int | None = Field(default=None, ge=1, le=30)
+    followup_note: str | None = Field(default=None, max_length=300)
+
+
+class OutreachOutcomeRequest(BaseModel):
+    """Validated lifecycle/reply/outcome transition for a lead."""
+
+    outcome: str = Field(min_length=2, max_length=32)
+    channel: str | None = Field(default=None, max_length=24)
+    reply_text: str | None = Field(default=None, max_length=4000)
+    note: str | None = Field(default=None, max_length=500)
+    delivery_confirmed: bool = False
+
+
+class FollowupCreateRequest(BaseModel):
+    """Schedule a manual timezone-aware follow-up."""
+
+    channel: str = Field(default="whatsapp", pattern="^(email|whatsapp|instagram|facebook|manual)$")
+    due_at: str | None = None
+    note: str = Field(default="", max_length=300)
+
+
+class FollowupUpdateRequest(BaseModel):
+    """Complete, cancel, or reschedule an existing follow-up."""
+
+    action: str = Field(pattern="^(complete|cancel|reschedule)$")
+    due_at: str | None = None
+    note: str | None = Field(default=None, max_length=300)
+
+
 class LeadUpdateRequest(BaseModel):
     """Editable business contact fields from the Lead Audit Drawer."""
 
@@ -2641,6 +2678,143 @@ def create_app() -> FastAPI:
             limit=limit,
             offset=offset,
         )
+
+    @app.get("/followups", tags=["outreach"])
+    def list_followups_endpoint(
+        scope: str = Query(default="active"),
+        lead_id: int | None = Query(default=None),
+        limit: int = Query(default=40, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Paginated Phase 8 follow-up workspace with overdue/due_today/upcoming counts."""
+        from app.services.outreach_tracking import list_followups
+
+        return list_followups(db, scope=scope, lead_id=lead_id, limit=limit, offset=offset)
+
+    @app.post("/leads/{lead_id}/outreach/confirm-sent", tags=["outreach"])
+    def confirm_manual_sent_endpoint(
+        lead_id: int,
+        payload: ManualOutreachConfirmRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Explicitly confirm a manually sent WhatsApp/IG/FB message (with duplicate guard)."""
+        from datetime import datetime as _dt
+        from app.services.outreach_tracking import confirm_manual_outreach_sent
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        parsed_sent = None
+        if payload.sent_at:
+            try:
+                raw = payload.sent_at.replace("Z", "+00:00")
+                parsed_sent = _dt.fromisoformat(raw)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid sent_at timestamp: {exc}") from exc
+        try:
+            return confirm_manual_outreach_sent(
+                db,
+                lead,
+                channel=payload.channel,
+                body=payload.body,
+                subject=payload.subject,
+                sent_at=parsed_sent,
+                schedule_followup_days=payload.schedule_followup_days,
+                followup_note=payload.followup_note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/leads/{lead_id}/outreach/outcome", tags=["outreach"])
+    def update_outreach_outcome_endpoint(
+        lead_id: int,
+        payload: OutreachOutcomeRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Validate and apply an outreach lifecycle/reply/outcome transition."""
+        from app.services.outreach_tracking import validate_and_apply_outcome
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        try:
+            return validate_and_apply_outcome(
+                db,
+                lead,
+                outcome=payload.outcome,
+                channel=payload.channel,
+                reply_text=payload.reply_text,
+                note=payload.note,
+                delivery_confirmed=payload.delivery_confirmed,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/leads/{lead_id}/timeline", tags=["outreach"])
+    def get_lead_timeline_endpoint(
+        lead_id: int,
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Chronological unified conversation & follow-up timeline for a lead."""
+        from app.services.outreach_tracking import get_lead_timeline
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        return get_lead_timeline(db, lead, limit=limit, offset=offset)
+
+    @app.post("/leads/{lead_id}/followups", tags=["outreach"])
+    def schedule_followup_endpoint(
+        lead_id: int,
+        payload: FollowupCreateRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Schedule a timezone-aware manual follow-up (with duplicate prevention)."""
+        from app.services.outreach_tracking import schedule_followup
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        try:
+            return schedule_followup(
+                db,
+                lead,
+                channel=payload.channel,
+                due_at=payload.due_at,
+                note=payload.note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/leads/{lead_id}/followups/{followup_id}", tags=["outreach"])
+    def update_followup_endpoint(
+        lead_id: int,
+        followup_id: str,
+        payload: FollowupUpdateRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Complete, cancel, or reschedule a scheduled follow-up."""
+        from app.services.outreach_tracking import update_followup
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        try:
+            return update_followup(
+                db,
+                lead,
+                followup_id,
+                action=payload.action,
+                due_at=payload.due_at,
+                note=payload.note,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/leads/duplicates", tags=["leads"])
     def list_duplicate_lead_groups(db: Session = Depends(get_db)) -> dict[str, Any]:

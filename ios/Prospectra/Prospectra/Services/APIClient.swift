@@ -582,4 +582,84 @@ final class APIClient: ObservableObject {
         cachedRecentJobs = res
         return res
     }
+
+    // MARK: - Phase 8: Unified Follow-Up Tracking & WhatsApp Sent Confirmation
+
+    func fetchFollowups(scope: String = "active", limit: Int = 40, offset: Int = 0) async throws -> FollowupListResponse {
+        try await request("GET", path: "/followups?scope=\(scope)&limit=\(limit)&offset=\(offset)")
+    }
+
+    func confirmManualOutreachSent(
+        leadId: Int,
+        channel: String,
+        body: String,
+        subject: String? = nil,
+        scheduleFollowupDays: Int? = nil,
+        followupNote: String? = nil
+    ) async throws -> ManualSentConfirmResponse {
+        var payload: [String: Any] = [
+            "channel": channel,
+            "body": body,
+        ]
+        if let subject { payload["subject"] = subject }
+        if let scheduleFollowupDays { payload["schedule_followup_days"] = scheduleFollowupDays }
+        if let followupNote { payload["followup_note"] = followupNote }
+        let res: ManualSentConfirmResponse = try await request(
+            "POST",
+            path: "/leads/\(leadId)/outreach/confirm-sent",
+            body: payload,
+            retries: 0
+        )
+        invalidateOpportunityCache()
+        return res
+    }
+
+    func updateOutreachOutcome(
+        leadId: Int,
+        outcome: String,
+        channel: String? = nil,
+        replyText: String? = nil,
+        note: String? = nil
+    ) async throws -> OutreachOutcomeResponse {
+        var payload: [String: Any] = ["outcome": outcome]
+        if let channel { payload["channel"] = channel }
+        if let replyText, !replyText.isEmpty { payload["reply_text"] = replyText }
+        if let note, !note.isEmpty { payload["note"] = note }
+        let res: OutreachOutcomeResponse = try await request(
+            "POST",
+            path: "/leads/\(leadId)/outreach/outcome",
+            body: payload,
+            retries: 0
+        )
+        invalidateOpportunityCache()
+        return res
+    }
+
+    func fetchLeadTimeline(leadId: Int, limit: Int = 40, offset: Int = 0) async throws -> LeadTimelineResponse {
+        try await request("GET", path: "/leads/\(leadId)/timeline?limit=\(limit)&offset=\(offset)")
+    }
+
+    func scheduleFollowup(
+        leadId: Int,
+        channel: String,
+        dueAt: String? = nil,
+        note: String = ""
+    ) async throws -> FollowupSingleResponse {
+        var payload: [String: Any] = ["channel": channel, "note": note]
+        if let dueAt { payload["due_at"] = dueAt }
+        return try await request("POST", path: "/leads/\(leadId)/followups", body: payload, retries: 0)
+    }
+
+    func updateFollowup(
+        leadId: Int,
+        followupId: String,
+        action: String,
+        dueAt: String? = nil,
+        note: String? = nil
+    ) async throws -> FollowupSingleResponse {
+        var payload: [String: Any] = ["action": action]
+        if let dueAt { payload["due_at"] = dueAt }
+        if let note { payload["note"] = note }
+        return try await request("PATCH", path: "/leads/\(leadId)/followups/\(followupId)", body: payload, retries: 0)
+    }
 }

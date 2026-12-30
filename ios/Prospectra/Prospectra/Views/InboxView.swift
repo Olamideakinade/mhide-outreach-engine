@@ -3,6 +3,12 @@ import SwiftUI
 struct InboxView: View {
     @EnvironmentObject var api: APIClient
     @State private var messages: [InboxMessageItem] = []
+    @State private var activeTab: String = "replies" // replies | followups
+    @State private var followups: [FollowupItem] = []
+    @State private var followupCounts: [String: Int] = [:]
+    @State private var followupScope: String = "active"
+    @State private var followupLoading = false
+    @State private var followupError: String?
     @State private var isLoading = true
     @State private var isPolling = false
     @State private var selectMode = false
@@ -87,7 +93,62 @@ struct InboxView: View {
                     }
                     .padding(.horizontal, 18)
 
-                    if isLoading && messages.isEmpty {
+                    // Minimal Replies | Follow-Ups workspace toggle (preserves exact 5-tab dock)
+                    HStack(spacing: 6) {
+                        Button {
+                            Haptics.tap()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                activeTab = "replies"
+                            }
+                        } label: {
+                            Text("Replies")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(activeTab == "replies" ? Color.black : ProspectraPalette.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(activeTab == "replies" ? Color.white : .clear))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            Haptics.tap()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                activeTab = "followups"
+                            }
+                            Task { await loadFollowups() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text("Follow-Ups")
+                                let overdue = followupCounts["overdue"] ?? 0
+                                let activeCnt = followupCounts["active"] ?? 0
+                                if overdue > 0 {
+                                    Text("\(overdue)")
+                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(ProspectraPalette.coral))
+                                } else if activeCnt > 0 {
+                                    Text("\(activeCnt)")
+                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        .foregroundStyle(activeTab == "followups" ? Color.black.opacity(0.65) : ProspectraPalette.textMuted)
+                                }
+                            }
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(activeTab == "followups" ? Color.black : ProspectraPalette.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(activeTab == "followups" ? Color.white : .clear))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(3)
+                    .background(Capsule().fill(ProspectraPalette.surface))
+                    .padding(.horizontal, 18)
+
+                    if activeTab == "followups" {
+                        followupsWorkspace
+                    } else if isLoading && messages.isEmpty {
                         LuxuryPreloaderView()
                         Spacer()
                     } else if messages.isEmpty {
@@ -186,10 +247,201 @@ struct InboxView: View {
                 )
             }
         }
-        .task { await loadInbox() }
+        .task {
+            await loadInbox()
+            await loadFollowups()
+        }
         .onReceive(inboxSyncTimer) { _ in
             guard !selectMode else { return }
-            Task { await loadInbox() }
+            Task {
+                await loadInbox()
+                if activeTab == "followups" { await loadFollowups() }
+            }
+        }
+    }
+
+    private var followupsWorkspace: some View {
+        VStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach([("active", "Active"), ("overdue", "Overdue"), ("due_today", "Due Today"), ("upcoming", "Upcoming"), ("completed", "Done")], id: \.0) { key, label in
+                        let selected = followupScope == key
+                        let cnt = followupCounts[key]
+                        Button {
+                            Haptics.tap()
+                            followupScope = key
+                            Task { await loadFollowups() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(label)
+                                if let cnt, cnt > 0 {
+                                    Text("\(cnt)")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(selected ? Color.black.opacity(0.65) : (key == "overdue" ? ProspectraPalette.coral : ProspectraPalette.textMuted))
+                                }
+                            }
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(selected ? Color.black : ProspectraPalette.textSecondary)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 6.5)
+                            .background(Capsule().fill(selected ? Color.white : ProspectraPalette.surface))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+
+            if followupLoading && followups.isEmpty {
+                LuxuryPreloaderView()
+                Spacer()
+            } else if let err = followupError, followups.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(ProspectraPalette.amber)
+                    Text(err)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .multilineTextAlignment(.center)
+                    Button("Retry") { Task { await loadFollowups() } }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.white))
+                }
+                .frame(maxWidth: .infinity)
+                .designerCard(radius: 24, padding: 24)
+                .padding(.horizontal, 18)
+                Spacer()
+            } else if followups.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "calendar.badge.checkmark")
+                        .font(.system(size: 28))
+                        .foregroundStyle(ProspectraPalette.emerald)
+                    Text("No follow-ups here")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text("Confirm a WhatsApp/DM send or schedule a follow-up from any Lead Profile.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .designerCard(radius: 24, padding: 26)
+                .padding(.horizontal, 18)
+                Spacer()
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 10) {
+                        ForEach(followups) { fu in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Text(fu.channel.uppercased())
+                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                                    Text(fu.businessName)
+                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if fu.isOverdue {
+                                        PillTag(text: "OVERDUE", color: ProspectraPalette.coral)
+                                    } else if fu.isDueToday {
+                                        PillTag(text: "TODAY", color: ProspectraPalette.amber)
+                                    }
+                                }
+                                Text("\(fu.city), \(fu.countryCode)  ·  \(fu.dueLocalLabel)")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(fu.isOverdue ? ProspectraPalette.coral : ProspectraPalette.textSecondary)
+                                Text(fu.note)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.9))
+                                    .lineLimit(2)
+
+                                if fu.status == "scheduled" {
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            actOnFollowupItem(fu, action: "complete")
+                                        } label: {
+                                            Label("Done", systemImage: "checkmark")
+                                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                                .foregroundStyle(Color.black)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 8)
+                                                .background(Capsule().fill(ProspectraPalette.emerald))
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
+
+                                        Button {
+                                            let nextISO = ISO8601DateFormatter().string(from: Date().addingTimeInterval(2 * 86400))
+                                            actOnFollowupItem(fu, action: "reschedule", dueAt: nextISO)
+                                        } label: {
+                                            Label("+2d", systemImage: "clock.arrow.circlepath")
+                                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 16)
+                                                .padding(.vertical, 8)
+                                                .background(Capsule().fill(ProspectraPalette.surfaceHigh))
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
+
+                                        Button {
+                                            actOnFollowupItem(fu, action: "cancel")
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 11.5, weight: .bold))
+                                                .foregroundStyle(ProspectraPalette.textSecondary)
+                                                .frame(width: 34, height: 32)
+                                                .background(Circle().fill(Color.white.opacity(0.08)))
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
+                                    }
+                                }
+                            }
+                            .designerCard(radius: 20, padding: 14)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 104)
+                }
+                .refreshable {
+                    await loadFollowups()
+                }
+            }
+        }
+    }
+
+    private func loadFollowups() async {
+        followupLoading = followups.isEmpty
+        followupError = nil
+        do {
+            let res = try await api.fetchFollowups(scope: followupScope, limit: 50, offset: 0)
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                self.followups = res.items
+                self.followupCounts = res.counts
+            }
+        } catch {
+            self.followupError = error.localizedDescription
+        }
+        followupLoading = false
+    }
+
+    private func actOnFollowupItem(_ fu: FollowupItem, action: String, dueAt: String? = nil) {
+        Haptics.tap()
+        Task {
+            do {
+                _ = try await api.updateFollowup(leadId: fu.leadId, followupId: fu.id, action: action, dueAt: dueAt)
+                Haptics.success()
+                await loadFollowups()
+            } catch {
+                Haptics.error()
+                toast = error.localizedDescription
+            }
         }
     }
 

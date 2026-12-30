@@ -1094,3 +1094,167 @@ struct OpportunityQueueResponse: Codable {
         case bucketCounts = "bucket_counts"
     }
 }
+
+// MARK: - Phase 8: Unified Follow-Up Tracking & WhatsApp Sent Confirmation
+
+struct FollowupSuggestedDate: Codable, Equatable {
+    let dueAt: String
+    let dueLocalLabel: String
+    let timezone: String
+
+    enum CodingKeys: String, CodingKey {
+        case timezone
+        case dueAt = "due_at"
+        case dueLocalLabel = "due_local_label"
+    }
+}
+
+struct FollowupItem: Codable, Identifiable {
+    let id: String
+    let leadId: Int
+    let businessName: String
+    let city: String
+    let countryCode: String
+    let leadTimezone: String
+    let channel: String
+    let note: String
+    let dueAt: String?
+    let dueLocalLabel: String
+    let status: String
+    let bucket: String
+    let isOverdue: Bool
+    let isDueToday: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, city, channel, note, status, bucket
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case countryCode = "country_code"
+        case leadTimezone = "lead_timezone"
+        case dueAt = "due_at"
+        case dueLocalLabel = "due_local_label"
+        case isOverdue = "is_overdue"
+        case isDueToday = "is_due_today"
+    }
+}
+
+struct FollowupListResponse: Codable {
+    let scope: String
+    let total: Int
+    let limit: Int
+    let offset: Int
+    let hasMore: Bool
+    let counts: [String: Int]
+    let items: [FollowupItem]
+
+    enum CodingKeys: String, CodingKey {
+        case scope, total, limit, offset, counts, items
+        case hasMore = "has_more"
+    }
+}
+
+struct FollowupSingleResponse: Codable {
+    let created: Bool?
+    let duplicatePrevented: Bool?
+    let followup: FollowupItem
+
+    enum CodingKeys: String, CodingKey {
+        case created, followup
+        case duplicatePrevented = "duplicate_prevented"
+    }
+}
+
+struct ManualSentConfirmResponse: Codable {
+    let recorded: Bool
+    let duplicatePrevented: Bool
+    let messageId: Int
+    let channel: String
+    let status: String
+    let sentAt: String
+    let leadStatus: String
+    let suggestedFollowup: FollowupSuggestedDate
+    let followup: FollowupItem?
+
+    enum CodingKeys: String, CodingKey {
+        case recorded, channel, status, followup
+        case duplicatePrevented = "duplicate_prevented"
+        case messageId = "message_id"
+        case sentAt = "sent_at"
+        case leadStatus = "lead_status"
+        case suggestedFollowup = "suggested_followup"
+    }
+}
+
+struct OutreachOutcomeResponse: Codable {
+    let leadId: Int
+    let previousStage: String
+    let canonicalStage: String
+    let leadStatus: String
+    let allowedNextOutcomes: [String]
+    let replyMessageId: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case leadId = "lead_id"
+        case previousStage = "previous_stage"
+        case canonicalStage = "canonical_stage"
+        case leadStatus = "lead_status"
+        case allowedNextOutcomes = "allowed_next_outcomes"
+        case replyMessageId = "reply_message_id"
+    }
+}
+
+struct TimelineEventItem: Codable, Identifiable {
+    let id: String
+    let kind: String
+    let messageId: Int?
+    let followupId: String?
+    let direction: String
+    let channel: String
+    let status: String
+    let rawStatus: String?
+    let confirmationSource: String?
+    let deliveryConfirmed: Bool?
+    let title: String
+    let body: String
+    let errorMessage: String?
+    let timestamp: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, direction, channel, status, title, body, timestamp
+        case messageId = "message_id"
+        case followupId = "followup_id"
+        case rawStatus = "raw_status"
+        case confirmationSource = "confirmation_source"
+        case deliveryConfirmed = "delivery_confirmed"
+        case errorMessage = "error_message"
+    }
+}
+
+struct LeadTimelineResponse: Codable {
+    let leadId: Int
+    let businessName: String
+    let timezone: String
+    let canonicalStage: String
+    let leadStatus: String
+    let allowedNextOutcomes: [String]
+    let suggestedFollowup: FollowupSuggestedDate
+    let openFollowupsCount: Int
+    let followups: [FollowupItem]
+    let countsByChannel: [String: Int]
+    let total: Int
+    let hasMore: Bool
+    let items: [TimelineEventItem]
+
+    enum CodingKeys: String, CodingKey {
+        case timezone, followups, total, items
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case canonicalStage = "canonical_stage"
+        case leadStatus = "lead_status"
+        case allowedNextOutcomes = "allowed_next_outcomes"
+        case suggestedFollowup = "suggested_followup"
+        case openFollowupsCount = "open_followups_count"
+        case countsByChannel = "counts_by_channel"
+        case hasMore = "has_more"
+    }
+}

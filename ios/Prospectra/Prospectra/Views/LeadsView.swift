@@ -734,6 +734,9 @@ private struct LeadDetailSheet: View {
     @State private var dmScript: DMScriptResponse?
     @State private var multichannel: MultichannelScriptsResponse?
     @State private var intelCard: IntelligenceCardResponse?
+    @State private var timeline: LeadTimelineResponse?
+    @State private var openedExternalChannel: String?
+    @State private var lastSuggestedFollowup: FollowupSuggestedDate?
     @State private var selectedChannel: String = "whatsapp" // whatsapp | email | ig | fb
     @State private var quickEmailDraft: QuickEmailDraft?
     @State private var busyAction: String?
@@ -1108,6 +1111,7 @@ private struct LeadDetailSheet: View {
                                     if let urlStr = mc.whatsappSendUrl, let url = URL(string: urlStr) {
                                         Button {
                                             Haptics.impact()
+                                            openedExternalChannel = "whatsapp"
                                             openURL(url)
                                         } label: {
                                             Label("WhatsApp", systemImage: "message.fill")
@@ -1121,6 +1125,49 @@ private struct LeadDetailSheet: View {
                                     }
                                 }
                                 .padding(.top, 2)
+
+                                if selectedChannel != "email" || openedExternalChannel != nil {
+                                    let confirmCh: String = {
+                                        switch selectedChannel {
+                                        case "ig": return "instagram"
+                                        case "fb": return "facebook"
+                                        default: return "whatsapp"
+                                        }
+                                    }()
+                                    Button {
+                                        confirmManualSent(channel: confirmCh, body: activeBody)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                            Text(busyAction == "confirm_sent" ? "Recording…" : "I Sent This on \(confirmCh.capitalized) (Log & Track)")
+                                        }
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(ProspectraPalette.emerald)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9.5)
+                                        .background(Capsule().fill(ProspectraPalette.emerald.opacity(0.12)))
+                                    }
+                                    .buttonStyle(TactileButtonStyle())
+                                    .disabled(busyAction != nil)
+                                }
+
+                                if let sug = lastSuggestedFollowup {
+                                    Button {
+                                        scheduleQuickFollowup(dueAt: sug.dueAt, channel: selectedChannel == "ig" ? "instagram" : (selectedChannel == "fb" ? "facebook" : "whatsapp"), note: "Follow up on outreach")
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "calendar.badge.plus")
+                                            Text("Schedule follow-up · \(sug.dueLocalLabel)")
+                                                .lineLimit(1)
+                                        }
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.08)))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                             .designerCard(radius: 22, padding: 16)
                         } else if let dm = dmScript {
@@ -1189,6 +1236,11 @@ private struct LeadDetailSheet: View {
                             .designerCard(radius: 22, padding: 16)
                         }
 
+                        // Phase 8: Unified Outreach Timeline, Outcomes & Follow-Up Scheduler
+                        if let tl = timeline {
+                            outreachTimelineCard(tl)
+                        }
+
                         // Suppress & Delete Lead Actions
                         HStack(spacing: 10) {
                             Button {
@@ -1235,9 +1287,11 @@ private struct LeadDetailSheet: View {
             async let dmTask = try? api.fetchDMScript(leadId: lead.id)
             async let mcTask = try? api.fetchMultichannelScripts(leadId: lead.id)
             async let icTask = try? api.fetchIntelligenceCard(leadId: lead.id)
+            async let tlTask = try? api.fetchLeadTimeline(leadId: lead.id)
             dmScript = await dmTask
             multichannel = await mcTask
             intelCard = await icTask
+            timeline = await tlTask
         }
         .sheet(item: $quickEmailDraft) { qd in
             QuickSendEmailSheet(draft: qd) { sentTo in
@@ -1542,6 +1596,225 @@ private struct LeadDetailSheet: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(ProspectraPalette.textPrimary)
                 .lineLimit(1)
+        }
+    }
+
+    private func outreachTimelineCard(_ tl: LeadTimelineResponse) -> some View {
+        let openFollowups = tl.followups.filter { $0.status == "scheduled" }
+        let quickOutcomes = tl.allowedNextOutcomes.filter { ["replied", "won", "lost", "not_interested"].contains($0) }
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 8) {
+                Text("OUTREACH & FOLLOW-UPS")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .tracking(1)
+                    .foregroundStyle(ProspectraPalette.textMuted)
+                Spacer()
+                PillTag(
+                    text: tl.canonicalStage.replacingOccurrences(of: "_", with: " ").uppercased(),
+                    color: (tl.canonicalStage == "won" || tl.canonicalStage == "replied") ? ProspectraPalette.emerald : (tl.canonicalStage == "bounced" || tl.canonicalStage == "failed" ? ProspectraPalette.coral : .white)
+                )
+            }
+
+            // Quick Follow-Up Scheduling (timezone-aware via server)
+            HStack(spacing: 8) {
+                Button {
+                    scheduleQuickFollowup(dueAt: tl.suggestedFollowup.dueAt, channel: lead.whatsappCapable == true ? "whatsapp" : "email", note: "Follow-up (+3 biz days)")
+                } label: {
+                    Label("Follow up +3d", systemImage: "calendar.badge.plus")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.white.opacity(0.09)))
+                }
+                .buttonStyle(TactileButtonStyle())
+                .disabled(busyAction != nil)
+
+                Button {
+                    let sevenDays = ISO8601DateFormatter().string(from: Date().addingTimeInterval(7 * 86400))
+                    scheduleQuickFollowup(dueAt: sevenDays, channel: lead.whatsappCapable == true ? "whatsapp" : "email", note: "Follow-up (+7 days)")
+                } label: {
+                    Label("Follow up +7d", systemImage: "clock.badge.plus")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.white.opacity(0.09)))
+                }
+                .buttonStyle(TactileButtonStyle())
+                .disabled(busyAction != nil)
+            }
+
+            if !quickOutcomes.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(quickOutcomes, id: \.self) { oc in
+                            Button {
+                                applyOutcome(oc)
+                            } label: {
+                                Text(oc.replacingOccurrences(of: "_", with: " ").capitalized)
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(oc == "won" || oc == "replied" ? ProspectraPalette.emerald : (oc == "not_interested" ? ProspectraPalette.amber : ProspectraPalette.textSecondary))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5.5)
+                                    .background(Capsule().fill(Color.white.opacity(0.07)))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(busyAction != nil)
+                        }
+                    }
+                }
+            }
+
+            if !openFollowups.isEmpty {
+                VStack(spacing: 7) {
+                    ForEach(openFollowups) { fu in
+                        HStack(spacing: 8) {
+                            Image(systemName: fu.isOverdue ? "exclamationmark.circle.fill" : "calendar")
+                                .font(.system(size: 12))
+                                .foregroundStyle(fu.isOverdue ? ProspectraPalette.coral : ProspectraPalette.amber)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(fu.channel.capitalized) · \(fu.dueLocalLabel)")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(fu.isOverdue ? ProspectraPalette.coral : .white)
+                                Text(fu.note)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(ProspectraPalette.textMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button("Done") { actOnFollowup(fu.id, action: "complete") }
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(ProspectraPalette.emerald)
+                                .buttonStyle(.plain)
+                            Button("Cancel") { actOnFollowup(fu.id, action: "cancel") }
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                                .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
+                    }
+                }
+            }
+
+            if !tl.items.isEmpty {
+                Divider().background(Color.white.opacity(0.06))
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(tl.items.prefix(8)) { ev in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(ev.channel.prefix(2).uppercased())
+                                .font(.system(size: 9, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 24, height: 20)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.10)))
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 6) {
+                                    Text(ev.title)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(ev.status.replacingOccurrences(of: "_", with: " ").uppercased())
+                                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(ev.status == "bounced" || ev.status == "failed" || ev.status == "overdue" ? ProspectraPalette.coral : (ev.status == "replied" || ev.status == "won" || ev.status == "sent" ? ProspectraPalette.emerald : ProspectraPalette.textMuted))
+                                }
+                                if !ev.body.isEmpty {
+                                    Text(ev.body)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(ProspectraPalette.textSecondary)
+                                        .lineLimit(2)
+                                }
+                                if let err = ev.errorMessage, !err.isEmpty {
+                                    Text(err)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(ProspectraPalette.coral)
+                                        .lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("No outreach logged yet. Opening WhatsApp never marks a message as sent.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ProspectraPalette.textMuted)
+            }
+        }
+        .designerCard(radius: 22, padding: 15)
+    }
+
+    private func confirmManualSent(channel: String, body: String) {
+        busyAction = "confirm_sent"
+        Haptics.impact()
+        Task {
+            do {
+                let res = try await api.confirmManualOutreachSent(leadId: lead.id, channel: channel, body: body)
+                lastSuggestedFollowup = res.suggestedFollowup
+                feedback = res.duplicatePrevented
+                    ? "Already logged as sent (\(channel.capitalized))"
+                    : "Marked \(channel.capitalized) sent · follow-up suggested"
+                Haptics.success()
+                timeline = try? await api.fetchLeadTimeline(leadId: lead.id)
+                onUpdated()
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
+        }
+    }
+
+    private func scheduleQuickFollowup(dueAt: String, channel: String, note: String) {
+        busyAction = "followup"
+        Task {
+            do {
+                let res = try await api.scheduleFollowup(leadId: lead.id, channel: channel, dueAt: dueAt, note: note)
+                lastSuggestedFollowup = nil
+                feedback = (res.duplicatePrevented == true)
+                    ? "Follow-up already scheduled near that time"
+                    : "Follow-up scheduled for \(res.followup.dueLocalLabel)"
+                Haptics.success()
+                timeline = try? await api.fetchLeadTimeline(leadId: lead.id)
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
+        }
+    }
+
+    private func actOnFollowup(_ followupId: String, action: String) {
+        busyAction = "followup"
+        Task {
+            do {
+                _ = try await api.updateFollowup(leadId: lead.id, followupId: followupId, action: action)
+                feedback = "Follow-up \(action == "complete" ? "completed" : "cancelled")"
+                Haptics.success()
+                timeline = try? await api.fetchLeadTimeline(leadId: lead.id)
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
+        }
+    }
+
+    private func applyOutcome(_ outcome: String) {
+        busyAction = "outcome"
+        Task {
+            do {
+                let res = try await api.updateOutreachOutcome(leadId: lead.id, outcome: outcome)
+                feedback = "Outcome updated: \(res.canonicalStage.replacingOccurrences(of: "_", with: " "))"
+                Haptics.success()
+                timeline = try? await api.fetchLeadTimeline(leadId: lead.id)
+                onUpdated()
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
         }
     }
 

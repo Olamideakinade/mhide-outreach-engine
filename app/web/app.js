@@ -1388,18 +1388,182 @@ async function openLeadDrawer(leadId) {
         </div>
         ${dm.whatsapp_reason ? `<div class="muted" id="wa-verify-reason-${d.id}" style="font-size:11.5px;margin-bottom:6px;">${esc(dm.whatsapp_reason)}</div>` : `<div class="muted" id="wa-verify-reason-${d.id}" style="font-size:11.5px;margin-bottom:6px;"></div>`}
         <textarea id="dm-script-text" style="min-height:92px;">${esc(dm.script)}</textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+          <button class="btn btn-sm btn-ok" onclick="confirmManualDMSent(${d.id}, 'whatsapp')">✓ I Sent This on WhatsApp</button>
+          <button class="btn btn-sm" onclick="confirmManualDMSent(${d.id}, 'instagram')">✓ Sent on IG</button>
+          <button class="btn btn-sm" onclick="confirmManualDMSent(${d.id}, 'facebook')">✓ Sent on FB</button>
+        </div>
+        <div class="muted" style="font-size:11px;margin-top:4px;">Copying or opening WhatsApp never marks a message as sent. Click above only after sending.</div>
+      </div>
+
+      <div class="card" style="padding:14px;" id="drawer-timeline-card-${d.id}">
+        <div class="muted" style="font-size:11px;">Loading unified outreach timeline &amp; follow-ups…</div>
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-sm btn-ok" onclick="setLeadStatus(${d.id}, 'won')">Mark Won</button>
-        <button class="btn btn-sm" onclick="setLeadStatus(${d.id}, 'replied')">Mark Replied</button>
+        <button class="btn btn-sm btn-ok" onclick="applyLeadOutcome(${d.id}, 'won')">Mark Won</button>
+        <button class="btn btn-sm" onclick="applyLeadOutcome(${d.id}, 'replied')">Mark Replied</button>
+        <button class="btn btn-sm" onclick="applyLeadOutcome(${d.id}, 'lost')">Mark Lost</button>
+        <button class="btn btn-sm" onclick="applyLeadOutcome(${d.id}, 'not_interested')">Not Interested</button>
         <button class="btn btn-sm btn-danger" onclick="deleteLead(${d.id}, ${d.real_email_sent})">Delete Lead</button>
       </div>
     `;
+    loadLeadTimelineCard(d.id);
   } catch (e) {
     content.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`;
   }
 }
+
+async function loadLeadTimelineCard(leadId) {
+  const box = document.getElementById(`drawer-timeline-card-${leadId}`);
+  if (!box) return;
+  try {
+    const tl = await api(`/leads/${leadId}/timeline?limit=30&offset=0`);
+    const openFus = (tl.followups || []).filter((f) => f.status === "scheduled");
+    const sug = tl.suggested_followup || {};
+    const fuHtml = openFus.length
+      ? openFus.map((f) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);">
+          <div>
+            <strong>${esc(f.channel.toUpperCase())}</strong> · <span class="${f.is_overdue ? "badge danger" : "badge warn"}">${esc(f.due_local_label)}</span>
+            <div class="muted" style="font-size:11px;">${esc(f.note)}</div>
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-sm btn-ok" onclick="actLeadFollowup(${leadId}, '${esc(f.id)}', 'complete')">Done</button>
+            <button class="btn btn-sm" onclick="actLeadFollowup(${leadId}, '${esc(f.id)}', 'cancel')">Cancel</button>
+          </div>
+        </div>`).join("")
+      : `<div class="muted" style="font-size:11.5px;">No scheduled follow-ups yet.</div>`;
+    const itemsHtml = (tl.items || []).length
+      ? tl.items.slice(0, 12).map((ev) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);">
+          <div style="display:flex;justify-content:space-between;gap:8px;">
+            <strong style="font-size:12px;">[${esc(ev.channel.toUpperCase())}] ${esc(ev.title)}</strong>
+            <span class="badge ${ev.status === "bounced" || ev.status === "failed" || ev.status === "overdue" ? "danger" : (ev.status === "won" || ev.status === "replied" || ev.status === "sent" ? "ok" : "info")}" style="font-size:10px;">${esc(ev.status)}</span>
+          </div>
+          ${ev.body ? `<div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(ev.body.slice(0, 180))}</div>` : ""}
+          ${ev.error_message ? `<div style="color:#fca5a5;font-size:11px;margin-top:2px;">${esc(ev.error_message)}</div>` : ""}
+        </div>`).join("")
+      : `<div class="muted" style="font-size:11.5px;">No outreach activity logged yet.</div>`;
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <div class="muted" style="font-size:11px;font-weight:700;">UNIFIED OUTREACH TIMELINE &amp; FOLLOW-UPS</div>
+        <span class="badge info">${esc((tl.canonical_stage || "new").toUpperCase())}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+        <button class="btn btn-sm" onclick="scheduleLeadFollowup(${leadId}, '${esc(sug.due_at || "")}', 'whatsapp')">+ Schedule Follow-Up (${esc(sug.due_local_label || "+3 biz days")})</button>
+      </div>
+      <div style="margin-bottom:8px;">${fuHtml}</div>
+      <div>${itemsHtml}</div>
+    `;
+  } catch (e) {
+    box.innerHTML = `<div class="muted" style="font-size:11.5px;">Could not load timeline: ${esc(e.message)}</div>`;
+  }
+}
+
+async function confirmManualDMSent(leadId, channel) {
+  const ta = document.getElementById("dm-script-text");
+  const body = (ta ? ta.value : "").trim();
+  if (!body) { toast("Enter or generate a message before confirming sent.", "err"); return; }
+  try {
+    const res = await api(`/leads/${leadId}/outreach/confirm-sent`, {
+      method: "POST",
+      body: JSON.stringify({ channel, body }),
+    });
+    toast(res.duplicate_prevented ? `Already logged as sent (${channel}).` : `Marked ${channel.toUpperCase()} sent! Suggested follow-up: ${res.suggested_followup.due_local_label}`, "ok");
+    loadLeadTimelineCard(leadId);
+    loadLeads();
+  } catch (e) {
+    toast(`Confirm failed: ${e.message}`, "err");
+  }
+}
+
+async function applyLeadOutcome(leadId, outcome) {
+  try {
+    const res = await api(`/leads/${leadId}/outreach/outcome`, {
+      method: "POST",
+      body: JSON.stringify({ outcome }),
+    });
+    toast(`Outcome updated: ${res.previous_stage} → ${res.canonical_stage}`, "ok");
+    await openLeadDrawer(leadId);
+    loadLeads();
+  } catch (e) {
+    toast(`Outcome failed: ${e.message}`, "err");
+  }
+}
+
+async function scheduleLeadFollowup(leadId, dueAt, channel) {
+  try {
+    const res = await api(`/leads/${leadId}/followups`, {
+      method: "POST",
+      body: JSON.stringify({ channel, due_at: dueAt || null, note: `Follow up via ${channel}` }),
+    });
+    toast(res.duplicate_prevented ? "Follow-up already scheduled near that time." : `Scheduled for ${res.followup.due_local_label}`, "ok");
+    loadLeadTimelineCard(leadId);
+    if (document.getElementById("followups-container")?.style.display !== "none") loadFollowupsWorkspace();
+  } catch (e) {
+    toast(`Follow-up failed: ${e.message}`, "err");
+  }
+}
+
+async function actLeadFollowup(leadId, followupId, action, dueAt = null) {
+  try {
+    await api(`/leads/${leadId}/followups/${followupId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ action, due_at: dueAt }),
+    });
+    toast(`Follow-up ${action === "complete" ? "completed" : action === "cancel" ? "cancelled" : "rescheduled"}.`, "ok");
+    loadLeadTimelineCard(leadId);
+    if (document.getElementById("followups-container")?.style.display !== "none") loadFollowupsWorkspace();
+  } catch (e) {
+    toast(`Follow-up update failed: ${e.message}`, "err");
+  }
+}
+
+async function loadFollowupsWorkspace(scope = "active") {
+  const box = document.getElementById("followups-container");
+  if (!box) return;
+  box.innerHTML = `<div class="card"><p class="muted">Loading follow-ups…</p></div>`;
+  try {
+    const res = await api(`/followups?scope=${encodeURIComponent(scope)}&limit=50&offset=0`);
+    const cntEl = document.getElementById("fu-cnt-overdue");
+    if (cntEl) cntEl.textContent = String((res.counts || {}).overdue || 0);
+    const tabs = ["active", "overdue", "due_today", "upcoming", "completed"];
+    const pills = tabs.map((t) => `<button type="button" class="${t === scope ? "active" : ""}" onclick="loadFollowupsWorkspace('${t}')">${t.replaceAll("_", " ").toUpperCase()} (${(res.counts || {})[t] || 0})</button>`).join("");
+    const rows = (res.items || []).length
+      ? res.items.map((f) => `<div class="card" style="padding:12px 14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <div><span class="badge info">${esc(f.channel.toUpperCase())}</span> <strong class="clickable" onclick="openLeadDrawer(${f.lead_id})">${esc(f.business_name)}</strong> ${f.is_overdue ? '<span class="badge danger">OVERDUE</span>' : (f.is_due_today ? '<span class="badge warn">DUE TODAY</span>' : "")}</div>
+            <div class="muted" style="font-size:12px;margin-top:3px;">${esc(f.city)}, ${esc(f.country_code)} · ${esc(f.due_local_label)} — ${esc(f.note)}</div>
+          </div>
+          ${f.status === "scheduled" ? `<div style="display:flex;gap:6px;">
+            <button class="btn btn-sm btn-ok" onclick="actLeadFollowup(${f.lead_id}, '${esc(f.id)}', 'complete')">Done</button>
+            <button class="btn btn-sm" onclick="actLeadFollowup(${f.lead_id}, '${esc(f.id)}', 'reschedule', new Date(Date.now()+2*86400000).toISOString())">+2d</button>
+            <button class="btn btn-sm" onclick="actLeadFollowup(${f.lead_id}, '${esc(f.id)}', 'cancel')">Cancel</button>
+          </div>` : `<span class="badge">${esc(f.status)}</span>`}
+        </div>`).join("")
+      : `<div class="card"><p class="muted">No follow-ups in this bucket yet.</p></div>`;
+    box.innerHTML = `<div class="pill-tabs" style="margin-bottom:10px;">${pills}</div>${rows}`;
+  } catch (e) {
+    box.innerHTML = `<div class="card"><p class="muted">Follow-ups failed: ${esc(e.message)}</p></div>`;
+  }
+}
+
+document.querySelectorAll("#inbox-workspace-tabs button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#inbox-workspace-tabs button").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    const tab = btn.dataset.itab;
+    const inboxBox = document.getElementById("inbox-container");
+    const fuBox = document.getElementById("followups-container");
+    if (tab === "followups") {
+      if (inboxBox) inboxBox.style.display = "none";
+      if (fuBox) fuBox.style.display = "block";
+      loadFollowupsWorkspace("active");
+    } else {
+      if (inboxBox) inboxBox.style.display = "block";
+      if (fuBox) fuBox.style.display = "none";
+    }
+  });
+});
 
 async function researchLeadWebsite(leadId, btn) {
   const prev = btn ? btn.textContent : "";
