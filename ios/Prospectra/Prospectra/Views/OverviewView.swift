@@ -173,7 +173,7 @@ struct OverviewView: View {
                     .foregroundStyle(ProspectraPalette.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                Text("WEB & MOBILE APPS")
+                Text("BY MHIDE")
                     .font(.system(size: 9, weight: .semibold, design: .rounded))
                     .tracking(1.4)
                     .foregroundStyle(ProspectraPalette.textSecondary)
