@@ -1727,6 +1727,11 @@ def persist_lead_audit(
     meta["detected_language_name"] = result.detected_language_name
     lead.metadata_json = meta
 
+    # Invalidate any cached Business Intelligence Card when website audit evidence refreshes
+    from app.services.intelligence_card import invalidate_intelligence_card
+
+    invalidate_intelligence_card(lead)
+
     # Phase 1 (P0.2): Single authoritative 5-factor qualification engine
     # Ensures need_score, need_bucket, qualification_label, and qualification_reason NEVER conflict
     # and unreachable leads NEVER become HOT.

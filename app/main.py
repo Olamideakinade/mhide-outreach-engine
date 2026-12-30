@@ -3294,9 +3294,12 @@ def create_app() -> FastAPI:
         db: Session = Depends(get_db),
     ) -> dict[str, Any]:
         """Generate dossier-grounded Email, Instagram DM, Facebook Message, and WhatsApp scripts."""
+        from app.services.intelligence_card import get_cached_intelligence_card
+
         lead = db.get(Lead, lead_id)
         if lead is None:
             raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        intel_card, cache_hit = get_cached_intelligence_card(db, lead)
         bundle = build_multichannel_scripts(
             lead, variant=variant, include_portfolio=include_portfolio
         )
@@ -3309,6 +3312,8 @@ def create_app() -> FastAPI:
         )
         return {
             **bundle,
+            "intelligence_cache_hit": cache_hit,
+            "intelligence_card": intel_card,
             "search_url": build_google_search_url(lead),
             "whatsapp_capable": ch["whatsapp_capable"],
             "whatsapp_status": ch["whatsapp_status"],
@@ -3497,6 +3502,34 @@ def create_app() -> FastAPI:
             "whatsapp_send_url": wa_send_url,
             "whatsapp_reason": ch["whatsapp_reason"],
         }
+
+    @app.get("/leads/{lead_id}/intelligence", tags=["leads"])
+    def get_lead_intelligence_card(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Return cached AI Business Intelligence Card (auto-rebuilds only on miss or evidence change)."""
+        from app.services.intelligence_card import get_cached_intelligence_card
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        card, cache_hit = get_cached_intelligence_card(db, lead)
+        return {"lead_id": lead.id, "cache_hit": cache_hit, **card}
+
+    @app.post("/leads/{lead_id}/intelligence/refresh", tags=["leads"])
+    async def refresh_lead_intelligence_card_endpoint(
+        lead_id: int,
+        use_gemini: bool = Query(default=True),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Force refresh of the cached Business Intelligence Card (optional Gemini enrichment)."""
+        from app.services.intelligence_card import refresh_intelligence_card
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        card = await refresh_intelligence_card(db, lead, use_gemini=use_gemini)
+        return {"lead_id": lead.id, "cache_hit": False, **card}
 
     @app.get("/leads/{lead_id}/qualification", tags=["leads"])
     def get_lead_qualification(
