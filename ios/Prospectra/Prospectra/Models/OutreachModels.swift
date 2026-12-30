@@ -974,6 +974,7 @@ struct OpportunityItem: Codable, Identifiable {
     let primaryEmail: String?
     let primaryEmailVerified: Bool?
     let primaryEmailStatus: String?
+    let primaryEmailLabel: String?
     let whatsappCapable: Bool?
     let whatsappVerified: Bool?
     let whatsappStatus: String?
@@ -1012,6 +1013,7 @@ struct OpportunityItem: Codable, Identifiable {
         case primaryEmail = "primary_email"
         case primaryEmailVerified = "primary_email_verified"
         case primaryEmailStatus = "primary_email_status"
+        case primaryEmailLabel = "primary_email_label"
         case whatsappCapable = "whatsapp_capable"
         case whatsappVerified = "whatsapp_verified"
         case whatsappStatus = "whatsapp_status"
@@ -1070,7 +1072,7 @@ struct OpportunityItem: Codable, Identifiable {
             googleRating: googleRating,
             googleReviewCount: googleReviewCount,
             verificationStatus: primaryEmailStatus,
-            verificationLabel: (primaryEmailVerified == true) ? "Verified" : nil,
+            verificationLabel: primaryEmailLabel,
             identityEvidence: positiveFactors,
             identityConflicts: missingInformation,
             servicesFound: nil,

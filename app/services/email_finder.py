@@ -392,6 +392,41 @@ def classify_and_rank_email(
     return contact_type, max(1, min(100, score))
 
 
+def describe_email_verification_consistency(contact: Contact) -> dict[str, Any]:
+    """Single canonical interpretation of email validity, MX check, and public verification.
+
+    Hard rule: Never silently upgrade uncertain, legacy UNVERIFIED, personal webmail,
+    or MX-only addresses to verified business emails.
+    """
+    vs = str(contact.verification_status or "unverified").strip().lower()
+    es = str(contact.email_status or "UNVERIFIED").strip().upper()
+    mx = contact.mx_valid
+    disposable = bool(contact.is_disposable)
+
+    if vs == "bounced":
+        return {"is_verified_business_email": False, "label": "Bounced", "tone": "danger", "mx_label": "Failed" if mx is False else ("Passed" if mx is True else "Not checked")}
+    if vs == "invalid" or disposable or mx is False or es in ("INVALID_SYNTAX", "DOMAIN_NOT_FOUND", "CONFLICTING_EMAIL"):
+        return {"is_verified_business_email": False, "label": "Invalid", "tone": "danger", "mx_label": "Failed" if mx is False else "Not checked"}
+    if vs == "risky":
+        return {"is_verified_business_email": False, "label": "Risky", "tone": "warn", "mx_label": "Passed" if mx is True else "Not checked"}
+
+    mx_label = "Passed" if mx is True else ("Failed" if mx is False else "Not checked")
+    if vs == "valid" and es == "VERIFIED_PUBLIC_BUSINESS_EMAIL":
+        return {"is_verified_business_email": True, "label": "Verified Public", "tone": "ok", "mx_label": mx_label}
+    if vs == "valid" and es == "VERIFIED_BUSINESS_DOMAIN":
+        return {"is_verified_business_email": True, "label": "Verified Domain", "tone": "ok", "mx_label": mx_label}
+    if vs == "valid" and es == "PERSONAL_EMAIL":
+        return {"is_verified_business_email": False, "label": "Personal (MX OK)", "tone": "warn", "mx_label": mx_label}
+    if vs == "valid" and es == "ROLE_BASED_EMAIL":
+        return {"is_verified_business_email": False, "label": "Role Inbox (MX OK)", "tone": "warn", "mx_label": mx_label}
+    if vs == "valid" and es == "MX_AVAILABLE_UNCONFIRMED_MAILBOX":
+        return {"is_verified_business_email": False, "label": "MX OK (Unconfirmed)", "tone": "warn", "mx_label": mx_label}
+    if vs == "valid":
+        # Legacy row with verification_status='valid' but email_status='UNVERIFIED' (or unset)
+        return {"is_verified_business_email": False, "label": "MX OK (Unverified)", "tone": "warn", "mx_label": mx_label}
+    return {"is_verified_business_email": False, "label": "Unverified", "tone": "warn", "mx_label": mx_label}
+
+
 def describe_contact_verification_tier(
     contact: Contact,
     lead_root_domain: str | None = None,

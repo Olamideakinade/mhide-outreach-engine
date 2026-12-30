@@ -444,9 +444,10 @@ struct LeadsView: View {
 
                 HStack(spacing: 8) {
                     if let email = lead.primaryEmail, !email.isEmpty {
-                        Label(emailVerified ? "Email ✓" : "Email", systemImage: "envelope.fill")
+                        let eLabel = emailVerified ? "Email ✓" : (opp?.primaryEmailLabel ?? "Email")
+                        Label(eLabel, systemImage: "envelope.fill")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(emailVerified ? ProspectraPalette.emerald : .white.opacity(0.8))
+                            .foregroundStyle(emailVerified ? ProspectraPalette.emerald : ProspectraPalette.amber)
                     }
                     if waVerified {
                         Label("WA Verified", systemImage: "message.fill")

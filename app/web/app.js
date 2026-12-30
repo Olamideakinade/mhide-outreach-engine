@@ -1070,7 +1070,8 @@ function renderOpportunityRowHtml(l) {
   const waVerified = Boolean(l.whatsapp_verified);
   let contactHtml = `<span class="badge warn">⌕ No verified contact</span>`;
   if (l.primary_email) {
-    contactHtml = `<div>${esc(l.primary_email)} <span class="badge ${emailVerified ? "ok" : "warn"}">${emailVerified ? "Verified" : esc(l.primary_email_status || "unverified")}</span></div>`;
+    const emailLabel = l.primary_email_label || (emailVerified ? "Verified Public" : "Unverified");
+    contactHtml = `<div>${esc(l.primary_email)} <span class="badge ${emailVerified ? "ok" : "warn"}">${esc(emailLabel)}</span></div>`;
     if (waVerified) {
       contactHtml += `<div style="margin-top:3px;"><span class="badge ok">💬 WA Verified</span></div>`;
     } else if (l.whatsapp_capable) {
@@ -1292,16 +1293,28 @@ async function openLeadDrawer(leadId) {
     const contactsHtml = d.contacts.length
       ? d.contacts
           .map(
-            (c) => `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
-              <div>
-                <div class="mono">${esc(c.email)} ${c.is_primary ? '<span class="badge ok">Primary</span>' : ""}</div>
-                <div class="muted" style="font-size:11.5px;">Source: ${esc(c.source)} · Type: ${esc(c.contact_type)} · Rank: ${c.rank_score} · Domain MX: ${esc(String(c.mx_valid))}${c.ownership_confidence != null ? ` · Ownership: ${Math.round(c.ownership_confidence * 100)}%` : ""}</div>
-                ${c.email_status ? `<div style="margin-top:3px;"><span class="badge ${c.email_status === "VERIFIED_PUBLIC_BUSINESS_EMAIL" ? "ok" : (c.email_status === "CONFLICTING_EMAIL" || c.email_status === "DOMAIN_NOT_FOUND" || c.email_status === "INVALID_SYNTAX" ? "danger" : "warn")}" style="font-size:10px;">${esc(c.email_status)}</span></div>` : ""}
-                ${c.source_url ? `<div class="muted mono" style="font-size:10.5px;margin-top:2px;word-break:break-all;">Evidence URL: ${esc(c.source_url)}</div>` : ""}
-                ${c.evidence_note ? `<div class="muted" style="font-size:11px;margin-top:2px;">${esc(c.evidence_note)}</div>` : ""}
-              </div>
-              <span class="badge ${esc(c.verification_status)}">${esc(c.verification_status)}</span>
-            </div>`
+            (c) => {
+              const mxLabel = c.mx_status_label || (c.mx_valid === true ? "Passed" : (c.mx_valid === false ? "Failed" : "Not checked"));
+              const verLabel = c.email_verification_label || (c.verification_status || "Unverified");
+              const verTone = c.email_verification_tone || (c.is_verified_business_email ? "ok" : (c.verification_status === "invalid" || c.verification_status === "bounced" ? "danger" : "warn"));
+              const metaParts = [
+                c.source ? `Source: ${esc(c.source)}` : "",
+                c.contact_type && c.contact_type !== "unknown" ? `Type: ${esc(c.contact_type)}` : "",
+                `Rank: ${c.rank_score ?? 0}`,
+                `Domain MX: ${esc(mxLabel)}`,
+                c.ownership_confidence != null ? `Ownership: ${Math.round(c.ownership_confidence * 100)}%` : "",
+              ].filter(Boolean);
+              return `<div style="padding:8px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+                <div>
+                  <div class="mono">${esc(c.email)} ${c.is_primary ? '<span class="badge info">Primary</span>' : ""}</div>
+                  <div class="muted" style="font-size:11.5px;">${metaParts.join(" · ")}</div>
+                  ${c.email_status ? `<div style="margin-top:3px;"><span class="badge ${esc(verTone)}" style="font-size:10px;">${esc(c.email_status)}</span></div>` : ""}
+                  ${c.source_url ? `<div class="muted mono" style="font-size:10.5px;margin-top:2px;word-break:break-all;">Evidence URL: ${esc(c.source_url)}</div>` : ""}
+                  ${c.evidence_note ? `<div class="muted" style="font-size:11px;margin-top:2px;">${esc(c.evidence_note)}</div>` : ""}
+                </div>
+                <span class="badge ${esc(verTone)}">${esc(verLabel)}</span>
+              </div>`;
+            }
           )
           .join("")
       : `<p class="muted">No email found yet — add one below or use the Call / IG DM script.</p>`;
@@ -1490,6 +1503,18 @@ async function applyLeadOutcome(leadId, outcome) {
   }
 }
 
+async function refreshFollowupBadgeCount() {
+  try {
+    const res = await api("/followups?scope=active&limit=1&offset=0");
+    const overdue = Number((res.counts || {}).overdue || 0);
+    const active = Number((res.counts || {}).active || 0);
+    const cntEl = document.getElementById("fu-cnt-overdue");
+    if (cntEl) cntEl.textContent = String(overdue > 0 ? overdue : active);
+  } catch {
+    // Non-blocking badge refresh
+  }
+}
+
 async function scheduleLeadFollowup(leadId, dueAt, channel) {
   try {
     const res = await api(`/leads/${leadId}/followups`, {
@@ -1498,6 +1523,7 @@ async function scheduleLeadFollowup(leadId, dueAt, channel) {
     });
     toast(res.duplicate_prevented ? "Follow-up already scheduled near that time." : `Scheduled for ${res.followup.due_local_label}`, "ok");
     loadLeadTimelineCard(leadId);
+    refreshFollowupBadgeCount();
     if (document.getElementById("followups-container")?.style.display !== "none") loadFollowupsWorkspace();
   } catch (e) {
     toast(`Follow-up failed: ${e.message}`, "err");
@@ -1512,6 +1538,7 @@ async function actLeadFollowup(leadId, followupId, action, dueAt = null) {
     });
     toast(`Follow-up ${action === "complete" ? "completed" : action === "cancel" ? "cancelled" : "rescheduled"}.`, "ok");
     loadLeadTimelineCard(leadId);
+    refreshFollowupBadgeCount();
     if (document.getElementById("followups-container")?.style.display !== "none") loadFollowupsWorkspace();
   } catch (e) {
     toast(`Follow-up update failed: ${e.message}`, "err");
@@ -2015,6 +2042,7 @@ async function regenSeq(leadId) {
 
 async function loadInbox() {
   const sentiment = document.getElementById("filter-inbox-sentiment").value;
+  refreshFollowupBadgeCount();
   try {
     const items = await api(`/inbox${sentiment ? `?sentiment=${encodeURIComponent(sentiment)}` : ""}`);
     const box = document.getElementById("inbox-container");

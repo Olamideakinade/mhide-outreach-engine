@@ -624,7 +624,10 @@ def _serialize_audit(audit: WebsiteAudit | None) -> dict[str, Any] | None:
 
 
 def _serialize_contact(c: Contact, lead_root_domain: str | None = None) -> dict[str, Any]:
+    from app.services.email_finder import describe_email_verification_consistency
+
     tier = describe_contact_verification_tier(c, lead_root_domain)
+    cons = describe_email_verification_consistency(c)
     return {
         "id": c.id,
         "email": c.email,
@@ -635,9 +638,13 @@ def _serialize_contact(c: Contact, lead_root_domain: str | None = None) -> dict[
         "syntax_valid": c.syntax_valid,
         "is_disposable": c.is_disposable,
         "mx_valid": c.mx_valid,
+        "mx_status_label": cons["mx_label"],
         "mx_hosts": c.mx_hosts_json or [],
         "verification_status": c.verification_status,
         "email_status": c.email_status or "UNVERIFIED",
+        "is_verified_business_email": cons["is_verified_business_email"],
+        "email_verification_label": cons["label"],
+        "email_verification_tone": cons["tone"],
         "ownership_confidence": c.ownership_confidence,
         "evidence_note": c.evidence_note,
         "verification_tier": tier["tier"],

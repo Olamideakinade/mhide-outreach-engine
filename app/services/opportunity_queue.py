@@ -12,6 +12,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models import Lead
+from app.services.email_finder import describe_email_verification_consistency
 from app.services.normalization import normalize_phone
 
 # Statuses already in active/completed outreach (excluded from pre-outreach queue unless requested)
@@ -25,6 +26,7 @@ def _is_whatsapp_verified(meta: dict[str, Any]) -> bool:
     return (
         wa_capable
         and "unverified" not in wa_status
+        and "unconfirmed" not in wa_status
         and "not_" not in wa_status
         and "failed" not in wa_status
         and "no_phone" not in wa_status
@@ -45,10 +47,12 @@ def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool, di
     primary_email: str | None = None
     primary_email_verified = False
     primary_email_status: str | None = None
+    primary_email_label: str | None = None
 
     contacts = list(lead.contacts or [])
     contacts.sort(
         key=lambda c: (
+            0 if describe_email_verification_consistency(c)["is_verified_business_email"] else 1,
             0 if (c.verification_status or "") == "valid" else 1,
             0 if c.is_primary else 1,
         )
@@ -57,18 +61,21 @@ def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool, di
         vs = (c.verification_status or "unverified").lower()
         if vs in ("invalid", "bounced"):
             continue
-        is_ver = vs == "valid"
+        cons = describe_email_verification_consistency(c)
+        is_ver = bool(cons["is_verified_business_email"])
         if is_ver:
             has_verified = True
         primary_email = c.email
         primary_email_verified = is_ver
         primary_email_status = c.email_status or vs
+        primary_email_label = str(cons["label"])
         methods.append(
             {
                 "type": "email",
                 "value": c.email,
                 "verified": is_ver,
                 "status": primary_email_status,
+                "label": primary_email_label,
                 "source": c.source,
             }
         )
@@ -115,6 +122,7 @@ def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool, di
         "primary_email": primary_email,
         "primary_email_verified": primary_email_verified,
         "primary_email_status": primary_email_status,
+        "primary_email_label": primary_email_label,
         "whatsapp_capable": wa_capable,
         "whatsapp_verified": wa_explicitly_verified,
         "whatsapp_status": wa_status or None,
@@ -285,6 +293,7 @@ def build_opportunity_queue(
                 "primary_email": csum["primary_email"],
                 "primary_email_verified": csum["primary_email_verified"],
                 "primary_email_status": csum["primary_email_status"],
+                "primary_email_label": csum["primary_email_label"],
                 "whatsapp_capable": csum["whatsapp_capable"],
                 "whatsapp_verified": csum["whatsapp_verified"],
                 "whatsapp_status": csum["whatsapp_status"],

@@ -61,7 +61,8 @@ def _seed(SessionCls):
         db.flush()
         db.add(Contact(
             lead_id=hot.id, email="hello@velvetbrow.co.uk", local_part="hello",
-            domain="velvetbrow.co.uk", source="website", verification_status="valid", is_primary=True,
+            domain="velvetbrow.co.uk", source="website", verification_status="valid",
+            email_status="VERIFIED_PUBLIC_BUSINESS_EMAIL", mx_valid=True, is_primary=True,
         ))
         db.commit()
 
