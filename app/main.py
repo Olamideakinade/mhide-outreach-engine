@@ -2615,6 +2615,29 @@ def create_app() -> FastAPI:
             "sequence": _serialize_sequence_review(seq, db),
         }
 
+    @app.get("/opportunities/queue", tags=["leads"])
+    def get_opportunity_queue_endpoint(
+        bucket: str = Query(default="priority"),
+        niche_key: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        include_contacted: bool = Query(default=False),
+        limit: int = Query(default=40, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Reachable-first paginated opportunity queue powered by existing Phase 1 qualification."""
+        from app.services.opportunity_queue import build_opportunity_queue
+
+        return build_opportunity_queue(
+            db,
+            bucket=bucket,
+            niche_key=niche_key,
+            q=q,
+            include_contacted=include_contacted,
+            limit=limit,
+            offset=offset,
+        )
+
     @app.get("/leads/duplicates", tags=["leads"])
     def list_duplicate_lead_groups(db: Session = Depends(get_db)) -> dict[str, Any]:
         """Read-only duplicate & multi-branch review queue (never blindly merges records)."""

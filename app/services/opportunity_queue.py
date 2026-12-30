@@ -1,0 +1,247 @@
+"""Phase 7: Reachable-First Opportunity Queue.
+
+Reuses the single authoritative qualification engine (app.services.qualification)
+and cached Intelligence Card without inventing a second scoring system.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import case, func, select
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from app.models import Lead
+from app.services.normalization import normalize_phone
+
+# Statuses already in active/completed outreach (excluded from pre-outreach queue unless requested)
+_TERMINAL_OUTREACH_STATUSES = ("sent", "replied", "won", "bounced", "suppressed")
+
+
+def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool]:
+    """Return (contact_methods, has_verified_contact) strictly honoring verification state.
+
+    Hard rule: NEVER treat an unverified phone/mobile number as verified WhatsApp.
+    """
+    meta = lead.metadata_json or {}
+    methods: list[dict[str, Any]] = []
+    has_verified = False
+
+    contacts = list(lead.contacts or [])
+    contacts.sort(
+        key=lambda c: (
+            0 if (c.verification_status or "") == "valid" else 1,
+            0 if c.is_primary else 1,
+        )
+    )
+    for c in contacts:
+        vs = (c.verification_status or "unverified").lower()
+        if vs in ("invalid", "bounced"):
+            continue
+        is_ver = vs == "valid"
+        if is_ver:
+            has_verified = True
+        methods.append(
+            {
+                "type": "email",
+                "value": c.email,
+                "verified": is_ver,
+                "status": c.email_status or vs,
+                "source": c.source,
+            }
+        )
+        break
+
+    wa_capable = bool(meta.get("whatsapp_capable"))
+    wa_status = str(meta.get("whatsapp_status") or "").lower()
+    wa_explicitly_verified = (
+        wa_capable
+        and "unverified" not in wa_status
+        and "not_" not in wa_status
+        and "failed" not in wa_status
+        and any(
+            tok in wa_status for tok in ("verified", "confirmed", "active", "reachable", "live")
+        )
+    )
+    if wa_explicitly_verified:
+        has_verified = True
+        methods.append(
+            {
+                "type": "whatsapp",
+                "value": meta.get("whatsapp_e164") or lead.phone,
+                "verified": True,
+                "status": wa_status,
+                "source": "wa_probe",
+            }
+        )
+    elif normalize_phone(lead.phone):
+        # Published phone number — NOT marked as verified WhatsApp!
+        methods.append(
+            {
+                "type": "phone",
+                "value": lead.phone,
+                "verified": False,
+                "status": wa_status or "whatsapp_unverified",
+                "source": lead.source,
+            }
+        )
+
+    if lead.social_url:
+        methods.append(
+            {
+                "type": "social",
+                "value": lead.social_url,
+                "verified": False,
+                "status": "listed",
+                "source": lead.source,
+            }
+        )
+
+    return methods, has_verified
+
+
+def build_opportunity_queue(
+    db: Session,
+    *,
+    bucket: str = "priority",  # priority | HOT | WARM | NEEDS_REVIEW | UNREACHABLE | ALL
+    niche_key: str | None = None,
+    q: str | None = None,
+    include_contacted: bool = False,
+    limit: int = 40,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Return fast, paginated, reachable-first opportunities using existing qualification fields."""
+    norm_bucket = (bucket or "priority").strip().upper()
+    if norm_bucket == "PRIORITY":
+        target_labels = ("HOT", "WARM")
+    elif norm_bucket in ("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE", "SKIP"):
+        target_labels = (norm_bucket,)
+    else:
+        # ALL explicitly excludes SKIP so junk doesn't clutter daily work
+        target_labels = ("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE")
+
+    # Single aggregate query for live bucket tab counts (never includes SKIP in default totals)
+    count_stmt = select(Lead.qualification_label, func.count(Lead.id)).group_by(Lead.qualification_label)
+    if not include_contacted:
+        count_stmt = count_stmt.where(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
+    raw_counts = db.execute(count_stmt).all()
+    bucket_counts: dict[str, int] = {
+        "HOT": 0,
+        "WARM": 0,
+        "NEEDS_REVIEW": 0,
+        "UNREACHABLE": 0,
+        "SKIP": 0,
+    }
+    for lbl, cnt in raw_counts:
+        key = str(lbl or "NEEDS_REVIEW").upper()
+        if key in ("COLD", "REJECTED"):
+            key = "SKIP"
+        if key in bucket_counts:
+            bucket_counts[key] += int(cnt)
+    bucket_counts["PRIORITY"] = bucket_counts["HOT"] + bucket_counts["WARM"]
+
+    # Main paginated query with eager-loaded audit + contacts (zero N+1 roundtrips!)
+    base_where = [Lead.qualification_label.in_(target_labels)]
+    if not include_contacted:
+        base_where.append(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
+    if niche_key and niche_key.strip():
+        base_where.append(Lead.niche_key == niche_key.strip().lower())
+    if q and q.strip():
+        needle = f"%{q.strip().lower()}%"
+        base_where.append(
+            func.lower(Lead.business_name).like(needle)
+            | func.lower(Lead.city).like(needle)
+            | func.lower(func.coalesce(Lead.root_domain, "")).like(needle)
+        )
+
+    total = int(
+        db.execute(select(func.count(Lead.id)).where(*base_where)).scalar() or 0
+    )
+
+    priority_rank = case(
+        (Lead.qualification_label == "HOT", 0),
+        (Lead.qualification_label == "WARM", 1),
+        (Lead.qualification_label == "NEEDS_REVIEW", 2),
+        (Lead.qualification_label == "UNREACHABLE", 3),
+        else_=4,
+    )
+    identity_rank = case(
+        (Lead.identity_status == "VERIFIED", 0),
+        (Lead.identity_status == "LIKELY_MATCH", 1),
+        else_=2,
+    )
+
+    rows = (
+        db.execute(
+            select(Lead)
+            .options(joinedload(Lead.audit), selectinload(Lead.contacts))
+            .where(*base_where)
+            .order_by(
+                priority_rank.asc(),
+                identity_rank.asc(),
+                Lead.need_score.desc().nulls_last(),
+                Lead.id.desc(),
+            )
+            .offset(max(0, int(offset)))
+            .limit(max(1, min(int(limit), 100)))
+        )
+        .unique()
+        .scalars()
+        .all()
+    )
+
+    items: list[dict[str, Any]] = []
+    for lead in rows:
+        meta = lead.metadata_json or {}
+        dossier = meta.get("ai_dossier") if isinstance(meta.get("ai_dossier"), dict) else None
+        recs = (dossier.get("ai_recommendations") or {}) if dossier else {}
+        qual = meta.get("qualification") if isinstance(meta.get("qualification"), dict) else {}
+
+        methods, has_verified = _extract_contact_methods(lead)
+        evidence_summary = (
+            str(recs.get("why_relevant") or "").strip()
+            or str(lead.qualification_reason or "").strip()
+            or "Evaluated by unified 5-factor qualification engine."
+        )
+        recommended_service = str(recs.get("recommended_service") or "").strip() or (
+            "Independent branded website" if not lead.website_url else "Targeted website improvement"
+        )
+        items.append(
+            {
+                "id": lead.id,
+                "business_name": lead.business_name,
+                "niche_key": lead.niche_key,
+                "city": lead.city,
+                "country_code": lead.country_code,
+                "timezone": lead.timezone,
+                "website_url": lead.website_url,
+                "social_url": lead.social_url,
+                "status": lead.status,
+                "qualification_label": lead.qualification_label or "NEEDS_REVIEW",
+                "need_bucket": lead.need_bucket,
+                "overall_score": int(lead.need_score or 0),
+                "identity_status": lead.identity_status or "UNVERIFIED",
+                "opportunity_type": lead.opportunity_type,
+                "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
+                "recommended_service": recommended_service,
+                "evidence_summary": evidence_summary,
+                "outreach_angle": recs.get("outreach_angle"),
+                "contact_methods": methods,
+                "has_verified_contact": has_verified,
+                "detected_language": lead.preferred_language or meta.get("detected_language"),
+                "has_cached_dossier": dossier is not None,
+                "positive_factors": (qual.get("positive_factors") or [])[:3],
+                "missing_information": (qual.get("missing_information") or [])[:2],
+                "created_at": lead.created_at.isoformat() if lead.created_at else None,
+            }
+        )
+
+    return {
+        "bucket": norm_bucket,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": (offset + len(items)) < total,
+        "bucket_counts": bucket_counts,
+        "items": items,
+    }

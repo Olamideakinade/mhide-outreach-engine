@@ -41,6 +41,7 @@ final class APIClient: ObservableObject {
     var cachedPresets: PresetsResponse? = nil
     var cachedRecentJobs: [JobStatusResponse] = []
     var cachedCampaignsAt: Date? = nil
+    var cachedLeadsByFilter: [String: [LeadItem]] = [:]
 
     private var passcode: String {
         KeychainStore.load(key: "dashboard_passcode") ?? ""
@@ -238,7 +239,10 @@ final class APIClient: ObservableObject {
         if whatsappOnly { items.append("whatsapp_only=true") }
         if !telemetryFilter.isEmpty { items.append("telemetry_filter=\(telemetryFilter)") }
         if !sort.isEmpty { items.append("sort=\(sort)") }
-        return try await request("GET", path: "/leads?\(items.joined(separator: "&"))")
+        let cacheKey = items.joined(separator: "&")
+        let res: [LeadItem] = try await request("GET", path: "/leads?\(cacheKey)")
+        cachedLeadsByFilter[cacheKey] = res
+        return res
     }
 
     func quickSendEmail(

@@ -7,7 +7,7 @@ struct LeadsView: View {
 
     @State private var leads: [LeadItem] = []
     @State private var searchText = ""
-    @State private var activeFilter: String = "all"
+    @State private var activeFilter: String = "priority"
     @State private var isLoading = true
     @State private var selectMode = false
     @State private var checkedIds: Set<Int> = []
@@ -17,10 +17,12 @@ struct LeadsView: View {
     @Namespace private var filterNS
 
     private let filters: [(String, String)] = [
-        ("all", "All"),
-        ("hot", "Hot"),
+        ("priority", "All"),
+        ("hot", "HOT"),
+        ("warm", "WARM"),
+        ("review", "Review"),
+        ("unreachable", "No Contact"),
         ("whatsapp", "WhatsApp"),
-        ("no_site", "No Site"),
     ]
 
     var body: some View {
@@ -317,9 +319,14 @@ struct LeadsView: View {
                             .foregroundStyle(.white.opacity(0.85))
                     }
                     if lead.whatsappCapable == true {
-                        Label("WhatsApp", systemImage: "message.fill")
+                        let isWAVerified = LeadDisplayFormatter.isWhatsAppVerified(lead.whatsappStatus)
+                        Label(isWAVerified ? "WA Verified" : "WA Unverified", systemImage: "message.fill")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(ProspectraPalette.emerald)
+                            .foregroundStyle(isWAVerified ? ProspectraPalette.emerald : ProspectraPalette.amber)
+                    } else if let ph = lead.phone, !ph.isEmpty {
+                        Label("Phone", systemImage: "phone.fill")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(ProspectraPalette.textSecondary)
                     }
                     if (lead.opportunityType ?? "").uppercased().contains("MOBILE_APP") {
                         Label("App Pitch", systemImage: "iphone")
@@ -469,18 +476,33 @@ struct LeadsView: View {
     }
 
     private func loadLeads() async {
+        let bucketParam: String = {
+            if telemetryRoute != nil { return "" }
+            switch activeFilter {
+            case "hot": return "hot"
+            case "warm": return "warm"
+            case "review": return "needs_review"
+            case "unreachable": return "unreachable"
+            default: return ""
+            }
+        }()
+        let telFilter = telemetryRoute?.key ?? ""
         isLoading = leads.isEmpty
         do {
             let result = try await api.fetchLeads(
                 query: searchText,
-                needBucket: (telemetryRoute == nil && activeFilter == "hot") ? "hot" : "",
+                needBucket: bucketParam,
                 whatsappOnly: telemetryRoute == nil && activeFilter == "whatsapp",
-                telemetryFilter: telemetryRoute?.key ?? (activeFilter == "no_site" ? "sites_no_website" : ""),
+                telemetryFilter: telFilter,
                 limit: 120
             )
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                self.leads = result
-                self.checkedIds = self.checkedIds.intersection(Set(result.map(\.id)))
+            // Keep SKIP rows out of the default operational Priority view (never discard data!)
+            let visible = (telemetryRoute == nil && activeFilter == "priority")
+                ? result.filter { ($0.qualificationLabel ?? $0.needBucket.uppercased()) != "SKIP" }
+                : result
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                self.leads = visible
+                self.checkedIds = self.checkedIds.intersection(Set(visible.map(\.id)))
             }
         } catch {
             // ignore transient error
@@ -556,7 +578,7 @@ private struct LeadDetailSheet: View {
                                 tappableSocialRow(soc)
                             }
                             Divider().background(Color.white.opacity(0.06))
-                            infoRow(icon: "message.fill", label: "WhatsApp", value: lead.whatsappStatus ?? (lead.whatsappCapable == true ? "Capable" : "Unverified"))
+                            infoRow(icon: "message.fill", label: "WhatsApp", value: LeadDisplayFormatter.humanWhatsAppStatus(lead.whatsappStatus, capable: lead.whatsappCapable))
                             Divider().background(Color.white.opacity(0.06))
                             infoRow(icon: "clock.fill", label: "Fetched", value: FetchedDateFormatter.label(for: lead.createdAt))
                         }
@@ -1085,8 +1107,8 @@ private struct LeadDetailSheet: View {
                         leadId: lead.id,
                         businessName: lead.businessName,
                         initialTo: em,
-                        initialSubject: "Quick idea for \(lead.businessName)",
-                        initialBody: dmScript?.script ?? ""
+                        initialSubject: multichannel?.emailSubject ?? "Quick idea for \(lead.businessName)",
+                        initialBody: multichannel?.emailBody ?? dmScript?.script ?? ""
                     )
                 } label: {
                     Image(systemName: "paperplane.fill")
@@ -1328,7 +1350,7 @@ private struct LeadDetailSheet: View {
         Task {
             if let res = try? await api.verifyWhatsApp(leadId: lead.id) {
                 Haptics.success()
-                feedback = "WhatsApp: \(res.whatsappStatus)"
+                feedback = "WhatsApp: \(LeadDisplayFormatter.humanWhatsAppStatus(res.whatsappStatus, capable: res.whatsappCapable))"
                 onUpdated()
             } else {
                 Haptics.error()
@@ -1348,6 +1370,47 @@ private struct LeadDetailSheet: View {
                 Haptics.error()
             }
             busyAction = nil
+        }
+    }
+}
+
+private enum LeadDisplayFormatter {
+    static func isWhatsAppVerified(_ raw: String?) -> Bool {
+        let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !s.isEmpty,
+              !s.contains("unverified"),
+              !s.contains("not_"),
+              !s.contains("failed"),
+              !s.contains("no_phone") else {
+            return false
+        }
+        return s.contains("verified")
+            || s.contains("confirmed")
+            || s.contains("active")
+            || s.contains("reachable")
+            || s.contains("live")
+    }
+
+    static func humanWhatsAppStatus(_ raw: String?, capable: Bool?) -> String {
+        let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch s {
+        case "verified_active", "verified", "wa_verified":
+            return "Verified active"
+        case "us_ca_office_unverified":
+            return "Unverified (US/CA office line)"
+        case "us_ca_mobile_unverified":
+            return "Unverified (US/CA number)"
+        case "uk_mobile_unverified":
+            return "Unverified (UK mobile)"
+        case "landline_unverified", "office_unverified":
+            return "Unverified (landline/office)"
+        case "no_phone", "":
+            return (capable == true) ? "Unverified number" : "No phone listed"
+        case "not_on_whatsapp", "wa_not_found":
+            return "Not on WhatsApp"
+        default:
+            let cleaned = s.replacingOccurrences(of: "_", with: " ").capitalized
+            return cleaned.isEmpty ? "Unverified" : cleaned
         }
     }
 }
