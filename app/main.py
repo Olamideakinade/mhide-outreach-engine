@@ -2615,6 +2615,20 @@ def create_app() -> FastAPI:
             "sequence": _serialize_sequence_review(seq, db),
         }
 
+    @app.get("/leads/duplicates", tags=["leads"])
+    def list_duplicate_lead_groups(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Read-only duplicate & multi-branch review queue (never blindly merges records)."""
+        from app.services.data_quality import find_duplicate_groups
+
+        return find_duplicate_groups(db)
+
+    @app.get("/leads/data-quality", tags=["leads"])
+    def lead_data_quality_report(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Read-only report of invalid/generic business names, document URLs, and duplicate groups."""
+        from app.services.data_quality import audit_data_quality_summary
+
+        return audit_data_quality_summary(db)
+
     @app.get("/leads/{lead_id}", tags=["leads"])
     def get_lead_detail(
         lead_id: int, db: Session = Depends(get_db)

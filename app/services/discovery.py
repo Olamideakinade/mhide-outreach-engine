@@ -24,6 +24,11 @@ from app.services.normalization import (
     normalize_phone,
     split_website_and_social,
 )
+from app.services.data_quality import (
+    detect_invalid_business_name,
+    has_distinct_street_number,
+    is_non_business_document_url,
+)
 from app.services.scanner import (
     is_domain_country_compatible,
     is_generic_facility_name,
@@ -246,14 +251,11 @@ def _is_name_city_collision_duplicate(
             # Two different official websites -> distinct businesses/independent branches
             continue
         if (
-            street_key
-            and ex_street
-            and street_key != ex_street
-            and not root_domain
+            not root_domain
             and not ex_domain
-            and len(norm_name.split()) <= 2
+            and has_distinct_street_number(street_key, ex_street)
         ):
-            # Short generic-ish brand name at two clearly different street addresses -> distinct
+            # Two clearly different explicit street numbers -> distinct branches
             continue
         return True
     return False
@@ -466,9 +468,17 @@ async def run_discovery(
         from app.services.scanner import is_institutional_or_chain_name
 
         norm_name = normalize_business_name(raw.business_name)
+        bad_doc_url, _doc_reason = is_non_business_document_url(raw.website_url)
+        invalid_name_reason = detect_invalid_business_name(
+            raw.business_name,
+            city=(raw.city or campaign.city).strip(),
+            website_url=raw.website_url,
+        )
         if (
             not raw.business_name.strip()
             or not norm_name
+            or bad_doc_url
+            or invalid_name_reason is not None
             or is_generic_facility_name(raw.business_name)
             or is_listicle_or_directory_name(raw.business_name)
             or is_institutional_or_chain_name(raw.business_name)

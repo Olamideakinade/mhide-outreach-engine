@@ -1700,9 +1700,25 @@ def persist_lead_audit(
         meta["whatsapp_explicit_digits"] = result.discovered_whatsapp_digits
     meta["identity_evidence"] = result.identity_evidence
     meta["identity_conflicts"] = result.identity_conflicts
+    meta["identity_verified_at"] = datetime.now(timezone.utc).isoformat()
+    meta["identity_sources_checked"] = list(
+        dict.fromkeys(
+            list(meta.get("identity_sources_checked") or [])
+            + ([lead.source] if lead.source else [])
+            + (["website_html"] if result.final_url else [])
+        )
+    )
     meta["website_status"] = result.website_status
     meta["existence_status"] = existing.existence_status
     meta["availability_status"] = existing.availability_status
+    from app.services.data_quality import map_website_discovery_state
+
+    meta["website_discovery_state"] = map_website_discovery_state(
+        website_url=lead.website_url,
+        website_status=result.website_status,
+        existence_status=existing.existence_status,
+        adequate_coverage=bool(meta.get("website_double_checked") or meta.get("website_verified_at")),
+    )
     meta["opportunity_type"] = result.opportunity_type
     meta["opportunity_notes"] = result.opportunity_notes
     meta["services_found"] = result.services_found

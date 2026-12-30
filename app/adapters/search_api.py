@@ -961,6 +961,14 @@ class SearchAPIAdapter(LeadSourceAdapter):
             snippet = item.get("snippet", "").strip()
             if not url or not title:
                 continue
+            from app.services.data_quality import (
+                detect_invalid_business_name,
+                is_non_business_document_url,
+            )
+
+            is_doc_url, _doc_reason = is_non_business_document_url(url)
+            if is_doc_url:
+                continue
             if is_listicle_or_directory_name(title):
                 continue
 
@@ -987,7 +995,12 @@ class SearchAPIAdapter(LeadSourceAdapter):
                 continue
             if root and country_code and not is_domain_country_compatible(root, country_code):
                 continue
-            if len(name) < 2 or is_generic_facility_name(name) or is_listicle_or_directory_name(name):
+            if (
+                len(name) < 2
+                or is_generic_facility_name(name)
+                or is_listicle_or_directory_name(name)
+                or detect_invalid_business_name(name, city=city, website_url=website_url) is not None
+            ):
                 continue
 
             seen_roots.add(dedupe_key)

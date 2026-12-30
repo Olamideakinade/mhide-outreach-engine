@@ -506,7 +506,10 @@ async def run_multi_stage_website_discovery(
 
     all_cands = sorted(candidates_by_root.values(), key=lambda c: c.score, reverse=True)
     report.candidates_examined = len(all_cands) + len(report.rejected_candidates)
-    report.adequate_coverage = successful_search_queries >= 2 or bool(existing_website_url) or bool(email_domains)
+    # Require >= 2 independent successful discovery queries before claiming NO_WEBSITE_FOUND
+    report.adequate_coverage = successful_search_queries >= 2 or (
+        bool(email_domains) and successful_search_queries >= 1
+    )
 
     accepted_cands = [c for c in all_cands if c.accepted]
     rejected_official = [c.to_dict() for c in all_cands if not c.accepted]
