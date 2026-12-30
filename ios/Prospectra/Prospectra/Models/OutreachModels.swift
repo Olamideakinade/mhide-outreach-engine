@@ -171,6 +171,7 @@ struct LeadItem: Codable, Identifiable {
     let nicheKey: String
     let city: String
     let countryCode: String
+    let timezone: String?
     let phone: String?
     let websiteUrl: String?
     let rootDomain: String?
@@ -206,6 +207,7 @@ struct LeadItem: Codable, Identifiable {
         case businessName = "business_name"
         case nicheKey = "niche_key"
         case countryCode = "country_code"
+        case timezone
         case websiteUrl = "website_url"
         case rootDomain = "root_domain"
         case socialUrl = "social_url"
@@ -306,9 +308,13 @@ struct DraftSequenceItem: Codable, Identifiable {
     let nicheKey: String?
     let city: String
     let countryCode: String?
+    let timezone: String?
     let websiteUrl: String?
     let recipientEmail: String?
     let state: String
+    let deliveryStatus: String?
+    let bounceError: String?
+    let detectedLanguage: String?
     let currentStep: Int?
     let needScore: Int?
     let qualificationLabel: String?
@@ -321,7 +327,7 @@ struct DraftSequenceItem: Codable, Identifiable {
     var id: Int { sequenceId }
 
     enum CodingKeys: String, CodingKey {
-        case city, state, messages
+        case city, state, messages, timezone
         case sequenceId = "id"
         case leadId = "lead_id"
         case businessName = "business_name"
@@ -329,6 +335,9 @@ struct DraftSequenceItem: Codable, Identifiable {
         case countryCode = "country_code"
         case websiteUrl = "website_url"
         case recipientEmail = "recipient_email"
+        case deliveryStatus = "delivery_status"
+        case bounceError = "bounce_error"
+        case detectedLanguage = "detected_language"
         case currentStep = "current_step"
         case needScore = "need_score"
         case qualificationLabel = "qualification_label"
@@ -345,11 +354,102 @@ struct DraftMessageItem: Codable, Identifiable {
     let subject: String
     let body: String
     let status: String
+    let errorMessage: String?
     let qualityScore: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, step, subject, body, status
+        case errorMessage = "error_message"
         case qualityScore = "quality_score"
+    }
+}
+
+// MARK: - Multichannel Scripts, Portfolio Match & Language Helpers
+
+struct PortfolioProjectRef: Codable {
+    let key: String
+    let name: String
+    let url: String
+    let shortDescription: String
+
+    enum CodingKeys: String, CodingKey {
+        case key, name, url
+        case shortDescription = "short_description"
+    }
+}
+
+struct MultichannelScriptsResponse: Codable {
+    let leadId: Int
+    let businessName: String
+    let languageCode: String
+    let languageName: String
+    let salesAngle: String
+    let matchedPortfolio: PortfolioProjectRef?
+    let matchedPortfolioNote: String?
+    let emailSubject: String
+    let emailBody: String
+    let instagramDm: String
+    let facebookMessage: String
+    let whatsappMessage: String
+    let whatsappCapable: Bool
+    let whatsappStatus: String
+    let whatsappSendUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case leadId = "lead_id"
+        case businessName = "business_name"
+        case languageCode = "language_code"
+        case languageName = "language_name"
+        case salesAngle = "sales_angle"
+        case matchedPortfolio = "matched_portfolio"
+        case matchedPortfolioNote = "matched_portfolio_note"
+        case emailSubject = "email_subject"
+        case emailBody = "email_body"
+        case instagramDm = "instagram_dm"
+        case facebookMessage = "facebook_message"
+        case whatsappMessage = "whatsapp_message"
+        case whatsappCapable = "whatsapp_capable"
+        case whatsappStatus = "whatsapp_status"
+        case whatsappSendUrl = "whatsapp_send_url"
+    }
+}
+
+struct LeadLanguageResponse: Codable {
+    let leadId: Int
+    let languageCode: String
+    let languageName: String
+    let regenerated: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case leadId = "lead_id"
+        case languageCode = "language_code"
+        case languageName = "language_name"
+        case regenerated
+    }
+}
+
+enum LocalTimeHelper {
+    static let supportedLanguages: [(code: String, label: String)] = [
+        ("en", "EN"), ("fr", "FR"), ("de", "DE"),
+        ("es", "ES"), ("nl", "NL"), ("ar", "AR"),
+        ("it", "IT"), ("pt", "PT")
+    ]
+
+    static func badge(for timezoneId: String?) -> (text: String, isOpen: Bool)? {
+        guard let tzId = timezoneId, !tzId.isEmpty, let tz = TimeZone(identifier: tzId) else {
+            return nil
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let now = Date()
+        let hour = cal.component(.hour, from: now)
+        let weekday = cal.component(.weekday, from: now)
+        let isBusinessHour = (weekday >= 2 && weekday <= 6) && (hour >= 9 && hour < 17)
+        let df = DateFormatter()
+        df.timeZone = tz
+        df.dateFormat = "h:mm a"
+        let clock = df.string(from: now)
+        return (isBusinessHour ? "Open now · \(clock)" : "Closed · \(clock)", isBusinessHour)
     }
 }
 

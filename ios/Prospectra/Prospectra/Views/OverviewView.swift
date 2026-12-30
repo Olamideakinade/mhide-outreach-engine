@@ -1320,9 +1320,13 @@ private struct RecentHuntedClientsSheet: View {
                         ScrollView(showsIndicators: false) {
                             LazyVStack(spacing: 11) {
                                 ForEach(Array(filteredLeads.enumerated()), id: \.element.id) { idx, lead in
-                                    recentClientCard(lead)
-                                        .staggerEntrance(index: min(idx, 6))
-                                        .creativeScrollMotion()
+                                    SwipeActionsRow(
+                                        onDelete: { deleteLead(lead) }
+                                    ) {
+                                        recentClientCard(lead)
+                                    }
+                                    .staggerEntrance(index: min(idx, 6))
+                                    .creativeScrollMotion()
                                 }
                             }
                             .padding(.horizontal, 18)

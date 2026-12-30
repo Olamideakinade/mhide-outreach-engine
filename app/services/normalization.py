@@ -179,7 +179,7 @@ def clean_url(raw_url: str | None) -> str | None:
 
 
 def normalize_email(raw_email: str | None) -> str | None:
-    """Clean and lowercase a single email string; return None if obviously malformed."""
+    """Clean and lowercase a single email string; return None if obviously malformed or space-broken."""
     if not raw_email:
         return None
     first = raw_email.split(";")[0].split(",")[0].strip()
@@ -188,9 +188,38 @@ def normalize_email(raw_email: str | None) -> str | None:
     if "?" in first:
         first = first.split("?", 1)[0].strip()
     first = first.lower().strip(" <>\"'.,;:")
+    if " " in first or "\t" in first or "\n" in first or ".." in first:
+        return None
     if not _SIMPLE_EMAIL_RE.match(first):
         return None
     return first
+
+
+_COMMON_EMAIL_DOMAIN_TYPOS: set[str] = {
+    "gmial.com", "gmal.com", "gmai.com", "gmail.co", "gmail.cm", "gamil.com",
+    "gnail.com", "hotmial.com", "hotmal.com", "hotmai.com", "hotmail.co",
+    "outlok.com", "outloo.com", "oulook.com", "yaho.com", "yahooo.com",
+    "yhaoo.com", "icloud.co", "iclod.com",
+}
+
+
+def detect_email_typo_reason(raw_email: str | None) -> str | None:
+    """Return human-readable explanation if an email has a typo/space that would hard-bounce."""
+    if not raw_email or not raw_email.strip():
+        return "Email is empty"
+    cleaned = raw_email.strip().lower()
+    if " " in cleaned or "\t" in cleaned:
+        return f"Contains stray space inside email ('{cleaned}')"
+    if ".." in cleaned:
+        return "Contains consecutive dots ('..')"
+    if "@" not in cleaned:
+        return "Missing '@' symbol"
+    dom = cleaned.rsplit("@", 1)[-1]
+    if dom in _COMMON_EMAIL_DOMAIN_TYPOS:
+        return f"Common domain typo detected ('@{dom}')"
+    if not _SIMPLE_EMAIL_RE.match(cleaned):
+        return "Invalid email syntax"
+    return None
 
 
 def is_suppressed(

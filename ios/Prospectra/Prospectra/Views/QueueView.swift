@@ -25,7 +25,9 @@ struct QueueView: View {
     private let stateTabs: [(String, String)] = [
         ("draft", "Waiting"),
         ("approved", "Approved"),
-        ("", "All Mails")
+        ("delivered", "Delivered"),
+        ("bounced", "Bounced"),
+        ("", "All")
     ]
 
     var body: some View {
@@ -382,45 +384,92 @@ struct QueueView: View {
                     let msg = draft.messages.first
                     let isChecked = checkedIds.contains(draft.id)
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 12) {
-                            if selectMode {
-                                Button {
-                                    toggleCheck(draft.id)
-                                } label: {
-                                    AnimatedCheckCircle(checked: isChecked)
+                    SwipeActionsRow(
+                        onDelete: { discard(draft, deletePermanently: true) },
+                        onSuppress: { suppressSingle(draft) }
+                    ) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                if selectMode {
+                                    Button {
+                                        toggleCheck(draft.id)
+                                    } label: {
+                                        AnimatedCheckCircle(checked: isChecked)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
+
+                                BrandAvatarView(name: draft.businessName, size: 42)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(draft.businessName)
+                                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(ProspectraPalette.textPrimary)
+                                    Text("\(draft.city)  ·  \(draft.recipientEmail ?? "No email")")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(ProspectraPalette.textSecondary)
+                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        if let lang = draft.detectedLanguage, !lang.isEmpty {
+                                            Menu {
+                                                ForEach(LocalTimeHelper.supportedLanguages, id: \.code) { opt in
+                                                    Button(opt.label) {
+                                                        switchDraftLanguage(draft, to: opt.code)
+                                                    }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 2) {
+                                                    Text(lang.prefix(2).uppercased())
+                                                    Image(systemName: "chevron.down")
+                                                        .font(.system(size: 7.5, weight: .bold))
+                                                }
+                                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(Color.white.opacity(0.12)))
+                                            }
+                                        }
+                                        if let tz = LocalTimeHelper.badge(for: draft.timezone) {
+                                            Text(tz.text)
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
+                                        }
+                                    }
+                                }
+                                Spacer()
+                                let dStatus = (draft.deliveryStatus ?? draft.state).lowercased()
+                                PillTag(
+                                    text: dStatus.uppercased(),
+                                    color: dStatus == "bounced" ? ProspectraPalette.coral : (dStatus == "draft" ? ProspectraPalette.amber : ProspectraPalette.emerald)
+                                )
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if selectMode {
+                                    toggleCheck(draft.id)
+                                } else {
+                                    Haptics.tap()
+                                    editingDraft = draft
+                                }
                             }
 
-                            BrandAvatarView(name: draft.businessName, size: 42)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(draft.businessName)
-                                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
-                                    .foregroundStyle(ProspectraPalette.textPrimary)
-                                Text("\(draft.city)  ·  \(draft.recipientEmail ?? "No email")")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(ProspectraPalette.textSecondary)
-                                    .lineLimit(1)
+                            if let bErr = draft.bounceError, !bErr.isEmpty {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.octagon.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(ProspectraPalette.coral)
+                                    Text(bErr)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(ProspectraPalette.coral)
+                                        .lineLimit(2)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(ProspectraPalette.coral.opacity(0.12)))
                             }
-                            Spacer()
-                            PillTag(
-                                text: draft.state.uppercased(),
-                                color: draft.state == "draft" ? ProspectraPalette.amber : ProspectraPalette.emerald
-                            )
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if selectMode {
-                                toggleCheck(draft.id)
-                            } else {
-                                Haptics.tap()
-                                editingDraft = draft
-                            }
-                        }
 
-                        if let msg {
+                            if let msg {
                             Text(msg.subject)
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
@@ -493,14 +542,15 @@ struct QueueView: View {
                                         .background(Circle().fill(ProspectraPalette.coral.opacity(0.14)))
                                 }
                                 .buttonStyle(TactileButtonStyle())
+                                }
                             }
                         }
+                        .designerCard(radius: 22, padding: 16)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .strokeBorder(isChecked ? ProspectraPalette.emerald.opacity(0.7) : .clear, lineWidth: 1.4)
+                        )
                     }
-                    .designerCard(radius: 22, padding: 16)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(isChecked ? ProspectraPalette.emerald.opacity(0.7) : .clear, lineWidth: 1.4)
-                    )
                     .staggerEntrance(index: min(idx, 6))
                     .creativeScrollMotion()
                 }
@@ -772,9 +822,32 @@ struct QueueView: View {
             checkedIds.removeAll()
             selectMode = false
         }
-        showBanner("Suppressed \(selected.count) prospect(s)")
         Task {
-            try? await api.bulkSuppressSequences(drafts: selected)
+            do {
+                try await api.bulkSuppressSequences(drafts: selected)
+                showBanner("Suppressed \(selected.count) prospect(s)")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+                await loadDrafts()
+            }
+        }
+    }
+
+    private func switchDraftLanguage(_ draft: DraftSequenceItem, to code: String) {
+        Haptics.impact()
+        showBanner("Switching to \(code.uppercased()) & rewriting…")
+        Task {
+            do {
+                let res = try await api.setLeadLanguage(leadId: draft.leadId, languageCode: code, regenerate: true)
+                Haptics.success()
+                showBanner("Rewritten in \(res.languageName) ✓")
+                await loadDrafts()
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+            }
         }
     }
 
@@ -782,9 +855,14 @@ struct QueueView: View {
         Haptics.impact()
         showBanner("Rewriting with AI…")
         Task {
-            try? await api.regenerateLeadDrafts(leadId: draft.leadId)
-            await loadDrafts()
-            showBanner("Draft refreshed")
+            do {
+                try await api.regenerateLeadDrafts(leadId: draft.leadId)
+                await loadDrafts()
+                showBanner("Draft refreshed")
+            } catch {
+                Haptics.error()
+                showBanner(error.localizedDescription)
+            }
         }
     }
 
@@ -1161,11 +1239,17 @@ private struct DraftEditorSheet: View {
 
                         HStack(spacing: 10) {
                             Button {
+                                isSaving = true
                                 Task {
-                                    try? await api.bulkSuppressSequences(drafts: [draft])
-                                    Haptics.warning()
-                                    onSaved()
-                                    dismiss()
+                                    do {
+                                        try await api.bulkSuppressSequences(drafts: [draft])
+                                        Haptics.warning()
+                                        onSaved()
+                                        dismiss()
+                                    } catch {
+                                        Haptics.error()
+                                        isSaving = false
+                                    }
                                 }
                             } label: {
                                 Label("Suppress Prospect", systemImage: "hand.raised.slash.fill")
@@ -1176,13 +1260,20 @@ private struct DraftEditorSheet: View {
                                     .background(Capsule().fill(ProspectraPalette.amber.opacity(0.14)))
                             }
                             .buttonStyle(TactileButtonStyle())
+                            .disabled(isSaving)
 
                             Button {
+                                isSaving = true
                                 Task {
-                                    try? await api.bulkDiscardSequences(ids: [draft.sequenceId], deletePermanently: true)
-                                    Haptics.warning()
-                                    onSaved()
-                                    dismiss()
+                                    do {
+                                        try await api.bulkDiscardSequences(ids: [draft.sequenceId], deletePermanently: true)
+                                        Haptics.warning()
+                                        onSaved()
+                                        dismiss()
+                                    } catch {
+                                        Haptics.error()
+                                        isSaving = false
+                                    }
                                 }
                             } label: {
                                 Label("Delete Mail", systemImage: "trash.fill")
@@ -1193,6 +1284,7 @@ private struct DraftEditorSheet: View {
                                     .background(Capsule().fill(ProspectraPalette.coral.opacity(0.14)))
                             }
                             .buttonStyle(TactileButtonStyle())
+                            .disabled(isSaving)
                         }
                     }
                     .padding(20)

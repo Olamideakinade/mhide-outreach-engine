@@ -158,6 +158,108 @@ struct CreativeScrollMotionModifier: ViewModifier {
     }
 }
 
+// MARK: - Native-Smooth Swipe-to-Delete / Suppress Wrapper for ScrollView Cards
+
+struct SwipeActionsRow<Content: View>: View {
+    let onDelete: () -> Void
+    var onSuppress: (() -> Void)? = nil
+    @ViewBuilder let content: () -> Content
+
+    @State private var offsetX: CGFloat = 0
+    @State private var isOpen = false
+
+    private var actionWidth: CGFloat { onSuppress == nil ? 76 : 148 }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            HStack(spacing: 8) {
+                if let onSuppress {
+                    Button {
+                        close()
+                        onSuppress()
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: "hand.raised.slash.fill")
+                                .font(.system(size: 16, weight: .bold))
+                            Text("Block")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(ProspectraPalette.amber)
+                        .frame(width: 64)
+                        .frame(maxHeight: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(ProspectraPalette.amber.opacity(0.18))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    close()
+                    onDelete()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "trash.fill")
+                            .font(.system(size: 16, weight: .bold))
+                        Text("Delete")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(ProspectraPalette.coral)
+                    .frame(width: 64)
+                    .frame(maxHeight: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(ProspectraPalette.coral.opacity(0.20))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.trailing, 2)
+            .opacity(offsetX < -8 ? 1 : 0)
+
+            content()
+                .offset(x: offsetX)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 22, coordinateSpace: .local)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = abs(value.translation.height)
+                            guard abs(dx) > dy * 1.4 else { return }
+                            let base: CGFloat = isOpen ? -actionWidth : 0
+                            let proposed = base + dx
+                            offsetX = min(0, max(-actionWidth - 28, proposed))
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = abs(value.translation.height)
+                            guard abs(dx) > dy * 1.2 else {
+                                if isOpen && dx > 12 { close() }
+                                return
+                            }
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                                if offsetX < -actionWidth * 0.45 {
+                                    offsetX = -actionWidth
+                                    isOpen = true
+                                } else {
+                                    offsetX = 0
+                                    isOpen = false
+                                }
+                            }
+                        }
+                )
+        }
+        .clipped()
+    }
+
+    private func close() {
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            offsetX = 0
+            isOpen = false
+        }
+    }
+}
+
 // MARK: - Clean Monochrome Silver Light Sheen Across Cards (Zero Color Tint, Zero CPU)
 
 struct CardSpecularSweepModifier: ViewModifier {

@@ -198,17 +198,22 @@ struct LeadsView: View {
                         ScrollView(showsIndicators: false) {
                             LazyVStack(spacing: 10) {
                                 ForEach(Array(leads.enumerated()), id: \.element.id) { idx, lead in
-                                    Button {
-                                        if selectMode {
-                                            toggleCheck(lead.id)
-                                        } else {
-                                            Haptics.tap()
-                                            selectedLead = lead
+                                    SwipeActionsRow(
+                                        onDelete: { deleteSingle(lead) },
+                                        onSuppress: { suppressSingle(lead) }
+                                    ) {
+                                        Button {
+                                            if selectMode {
+                                                toggleCheck(lead.id)
+                                            } else {
+                                                Haptics.tap()
+                                                selectedLead = lead
+                                            }
+                                        } label: {
+                                            leadRow(lead)
                                         }
-                                    } label: {
-                                        leadRow(lead)
+                                        .buttonStyle(TactileButtonStyle(scale: 0.98))
                                     }
-                                    .buttonStyle(TactileButtonStyle(scale: 0.98))
                                     .staggerEntrance(index: min(idx, 6))
                                     .creativeScrollMotion()
                                 }
@@ -328,13 +333,32 @@ struct LeadsView: View {
                     }
                 }
 
-                HStack(spacing: 4) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text(FetchedDateFormatter.label(for: lead.createdAt))
-                        .font(.system(size: 10.5, weight: .medium))
+                HStack(spacing: 6) {
+                    if let lang = lead.detectedLanguage, !lang.isEmpty {
+                        Text(lang.prefix(2).uppercased())
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.white.opacity(0.10)))
+                    }
+                    if let tzBadge = LocalTimeHelper.badge(for: lead.timezone) {
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(tzBadge.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
+                                .frame(width: 5, height: 5)
+                            Text(tzBadge.text)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(tzBadge.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
+                    } else {
+                        Image(systemName: "clock")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(FetchedDateFormatter.label(for: lead.createdAt))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(FetchedDateFormatter.isToday(lead.createdAt) ? ProspectraPalette.modernGreen : ProspectraPalette.textMuted)
+                    }
                 }
-                .foregroundStyle(FetchedDateFormatter.isToday(lead.createdAt) ? ProspectraPalette.modernGreen : ProspectraPalette.textMuted)
             }
 
             Spacer()
@@ -368,9 +392,16 @@ struct LeadsView: View {
             leads.removeAll { $0.id == lead.id }
             checkedIds.remove(lead.id)
         }
-        showToast("Deleted \(lead.businessName)")
         Task {
-            try? await api.deleteLead(id: lead.id)
+            do {
+                try await api.deleteLead(id: lead.id)
+                showToast("Deleted \(lead.businessName)")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Delete failed: \(error.localizedDescription)")
+                await loadLeads()
+            }
         }
     }
 
@@ -380,9 +411,16 @@ struct LeadsView: View {
             leads.removeAll { $0.id == lead.id }
             checkedIds.remove(lead.id)
         }
-        showToast("Suppressed \(lead.businessName)")
         Task {
-            try? await api.bulkSuppressLeads(leads: [lead])
+            do {
+                try await api.bulkSuppressLeads(leads: [lead])
+                showToast("Suppressed \(lead.businessName)")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Suppress failed: \(error.localizedDescription)")
+                await loadLeads()
+            }
         }
     }
 
@@ -395,9 +433,16 @@ struct LeadsView: View {
             checkedIds.removeAll()
             selectMode = false
         }
-        showToast("Deleted \(ids.count) lead(s)")
         Task {
-            try? await api.bulkDeleteLeads(ids: ids)
+            do {
+                try await api.bulkDeleteLeads(ids: ids)
+                showToast("Deleted \(ids.count) lead(s)")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Bulk delete failed: \(error.localizedDescription)")
+                await loadLeads()
+            }
         }
     }
 
@@ -410,9 +455,16 @@ struct LeadsView: View {
             checkedIds.removeAll()
             selectMode = false
         }
-        showToast("Suppressed \(selected.count) lead(s)")
         Task {
-            try? await api.bulkSuppressLeads(leads: selected)
+            do {
+                try await api.bulkSuppressLeads(leads: selected)
+                showToast("Suppressed \(selected.count) lead(s)")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Suppress failed: \(error.localizedDescription)")
+                await loadLeads()
+            }
         }
     }
 
@@ -458,6 +510,9 @@ private struct LeadDetailSheet: View {
     let onDelete: () -> Void
 
     @State private var dmScript: DMScriptResponse?
+    @State private var multichannel: MultichannelScriptsResponse?
+    @State private var selectedChannel: String = "whatsapp" // whatsapp | email | ig | fb
+    @State private var activeLangCode: String = "en"
     @State private var quickEmailDraft: QuickEmailDraft?
     @State private var busyAction: String?
     @State private var feedback: String?
@@ -557,7 +612,168 @@ private struct LeadDetailSheet: View {
                                 .padding(.horizontal, 4)
                         }
 
-                        if let dm = dmScript {
+                        // 1-Tap Language Switcher + Local Time Window
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("OUTREACH LANGUAGE")
+                                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                    .tracking(1)
+                                    .foregroundStyle(ProspectraPalette.textMuted)
+                                Spacer()
+                                if let tz = LocalTimeHelper.badge(for: lead.timezone) {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
+                                            .frame(width: 6, height: 6)
+                                        Text(tz.text)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                    }
+                                    .foregroundStyle(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
+                                }
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 7) {
+                                    ForEach(LocalTimeHelper.supportedLanguages, id: \.code) { opt in
+                                        let isSel = activeLangCode.lowercased().hasPrefix(opt.code)
+                                        Button {
+                                            switchLanguage(to: opt.code)
+                                        } label: {
+                                            Text(opt.label)
+                                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                                .foregroundStyle(isSel ? Color.black : .white)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(Capsule().fill(isSel ? Color.white : ProspectraPalette.surfaceHigh))
+                                        }
+                                        .buttonStyle(TactileButtonStyle(scale: 0.94))
+                                        .disabled(busyAction == "lang")
+                                    }
+                                }
+                            }
+                        }
+                        .designerCard(radius: 20, padding: 14)
+
+                        if let mc = multichannel {
+                            let activeBody: String = {
+                                switch selectedChannel {
+                                case "email": return mc.emailBody
+                                case "ig": return mc.instagramDm
+                                case "fb": return mc.facebookMessage
+                                default: return mc.whatsappMessage
+                                }
+                            }()
+                            VStack(alignment: .leading, spacing: 11) {
+                                HStack {
+                                    Text("4-CHANNEL COPY · \(mc.languageName.uppercased())")
+                                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                        .tracking(1)
+                                        .foregroundStyle(ProspectraPalette.textMuted)
+                                    Spacer()
+                                    Button {
+                                        UIPasteboard.general.string = activeBody
+                                        Haptics.success()
+                                        feedback = "Copied \(selectedChannel.uppercased()) message"
+                                    } label: {
+                                        Label("Copy", systemImage: "doc.on.doc")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 6) {
+                                    ForEach([("whatsapp", "WA"), ("email", "Email"), ("ig", "IG DM"), ("fb", "FB DM")], id: \.0) { key, label in
+                                        let active = selectedChannel == key
+                                        Button {
+                                            Haptics.tap()
+                                            selectedChannel = key
+                                        } label: {
+                                            Text(label)
+                                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                                .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 6.5)
+                                                .background(Capsule().fill(active ? Color.white : ProspectraPalette.surfaceHigh))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                if selectedChannel == "email" {
+                                    Text("Subject: \(mc.emailSubject)")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+
+                                Text(activeBody)
+                                    .font(.system(size: 14))
+                                    .lineSpacing(4)
+                                    .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.92))
+
+                                if let proj = mc.matchedPortfolio, let pUrl = URL(string: proj.url) {
+                                    Button {
+                                        Haptics.tap()
+                                        openURL(pUrl)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "link.circle.fill")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(ProspectraPalette.emerald)
+                                            Text("Matched proof: \(proj.name)")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(ProspectraPalette.modernGreenMint)
+                                            Spacer()
+                                            Image(systemName: "arrow.up.right")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(ProspectraPalette.textMuted)
+                                        }
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 8)
+                                        .background(RoundedRectangle(cornerRadius: 12).fill(ProspectraPalette.emerald.opacity(0.10)))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        Haptics.tap()
+                                        quickEmailDraft = QuickEmailDraft(
+                                            leadId: lead.id,
+                                            businessName: lead.businessName,
+                                            initialTo: lead.primaryEmail ?? "",
+                                            initialSubject: mc.emailSubject,
+                                            initialBody: mc.emailBody
+                                        )
+                                    } label: {
+                                        Label("Send Email", systemImage: "paperplane.fill")
+                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(Color.black)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 12)
+                                            .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                                            .metallicShimmer()
+                                    }
+                                    .buttonStyle(TactileButtonStyle())
+
+                                    if let urlStr = mc.whatsappSendUrl, let url = URL(string: urlStr) {
+                                        Button {
+                                            Haptics.impact()
+                                            openURL(url)
+                                        } label: {
+                                            Label("WhatsApp", systemImage: "message.fill")
+                                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 16)
+                                                .padding(.vertical, 12)
+                                                .liquidGlassCapsule(interactive: true)
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+                            .designerCard(radius: 22, padding: 16)
+                        } else if let dm = dmScript {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     Text("PERSONALIZED DM SCRIPT")
@@ -666,7 +882,14 @@ private struct LeadDetailSheet: View {
             }
         }
         .task {
-            dmScript = try? await api.fetchDMScript(leadId: lead.id)
+            activeLangCode = (lead.detectedLanguage ?? "en").lowercased()
+            async let dmTask = try? api.fetchDMScript(leadId: lead.id)
+            async let mcTask = try? api.fetchMultichannelScripts(leadId: lead.id)
+            dmScript = await dmTask
+            if let mc = await mcTask {
+                multichannel = mc
+                activeLangCode = mc.languageCode
+            }
         }
         .sheet(item: $quickEmailDraft) { qd in
             QuickSendEmailSheet(draft: qd) { sentTo in
@@ -904,6 +1127,29 @@ private struct LeadDetailSheet: View {
                         .background(Capsule().fill(ProspectraPalette.surfaceHigh))
                 }
             }
+        }
+    }
+
+    private func switchLanguage(to code: String) {
+        busyAction = "lang"
+        Haptics.impact()
+        Task {
+            do {
+                let res = try await api.setLeadLanguage(leadId: lead.id, languageCode: code, regenerate: true)
+                activeLangCode = res.languageCode
+                if let mc = try? await api.fetchMultichannelScripts(leadId: lead.id) {
+                    multichannel = mc
+                }
+                Haptics.success()
+                feedback = res.regenerated
+                    ? "Switched to \(res.languageName) & regenerated Queue draft!"
+                    : "Switched language to \(res.languageName)"
+                onUpdated()
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
         }
     }
 

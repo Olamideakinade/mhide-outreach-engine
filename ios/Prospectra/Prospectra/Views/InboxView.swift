@@ -122,9 +122,14 @@ struct InboxView: View {
                         ScrollView(showsIndicators: false) {
                             LazyVStack(spacing: 10) {
                                 ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                                    inboxRow(msg)
-                                        .staggerEntrance(index: min(idx, 6))
-                                        .creativeScrollMotion()
+                                    SwipeActionsRow(
+                                        onDelete: { deleteSingle(msg) },
+                                        onSuppress: { suppressSingle(msg) }
+                                    ) {
+                                        inboxRow(msg)
+                                    }
+                                    .staggerEntrance(index: min(idx, 6))
+                                    .creativeScrollMotion()
                                 }
                             }
                             .padding(.horizontal, 18)
@@ -297,9 +302,16 @@ struct InboxView: View {
             messages.removeAll { $0.id == msg.id }
             checkedIds.remove(msg.id)
         }
-        showToast("Deleted mail")
         Task {
-            try? await api.deleteInboxMessage(id: msg.id)
+            do {
+                try await api.deleteInboxMessage(id: msg.id)
+                showToast("Deleted mail")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Delete failed: \(error.localizedDescription)")
+                await loadInbox()
+            }
         }
     }
 
@@ -309,12 +321,19 @@ struct InboxView: View {
             messages.removeAll { $0.id == msg.id }
             checkedIds.remove(msg.id)
         }
-        showToast("Suppressed sender")
         Task {
-            if let em = msg.fromEmail, !em.isEmpty {
-                try? await api.addSuppression(value: em, type: "email")
+            do {
+                if let em = msg.fromEmail, !em.isEmpty {
+                    try? await api.addSuppression(value: em, type: "email")
+                }
+                try await api.bulkInboxAction(ids: [msg.id], action: "suppress")
+                showToast("Suppressed sender")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Suppress failed: \(error.localizedDescription)")
+                await loadInbox()
             }
-            try? await api.bulkInboxAction(ids: [msg.id], action: "suppress")
         }
     }
 
@@ -327,9 +346,16 @@ struct InboxView: View {
             checkedIds.removeAll()
             selectMode = false
         }
-        showToast("Deleted \(ids.count) mail(s)")
         Task {
-            try? await api.bulkInboxAction(ids: ids, action: "delete")
+            do {
+                try await api.bulkInboxAction(ids: ids, action: "delete")
+                showToast("Deleted \(ids.count) mail(s)")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Bulk delete failed: \(error.localizedDescription)")
+                await loadInbox()
+            }
         }
     }
 
@@ -343,14 +369,21 @@ struct InboxView: View {
             checkedIds.removeAll()
             selectMode = false
         }
-        showToast("Suppressed \(ids.count) sender(s)")
         Task {
-            for m in selected {
-                if let em = m.fromEmail, !em.isEmpty {
-                    try? await api.addSuppression(value: em, type: "email")
+            do {
+                for m in selected {
+                    if let em = m.fromEmail, !em.isEmpty {
+                        try? await api.addSuppression(value: em, type: "email")
+                    }
                 }
+                try await api.bulkInboxAction(ids: ids, action: "suppress")
+                showToast("Suppressed \(ids.count) sender(s)")
+                _ = try? await api.fetchOverview()
+            } catch {
+                Haptics.error()
+                showToast("Suppress failed: \(error.localizedDescription)")
+                await loadInbox()
             }
-            try? await api.bulkInboxAction(ids: ids, action: "suppress")
         }
     }
 

@@ -67,6 +67,7 @@ from app.services.inbox_monitor import evaluate_bounce_circuit_breaker, poll_inb
 from app.services.assistant import (
     build_dm_script,
     build_google_search_url,
+    build_multichannel_scripts,
     build_reply_suggestion,
     get_warmup_recommendation,
 )
@@ -457,6 +458,7 @@ def _serialize_message(msg: Message) -> dict[str, Any]:
         "body": msg.body,
         "status": msg.status,
         "sentiment": msg.sentiment,
+        "error_message": msg.error_message,
         "dry_run": msg.dry_run,
         "scheduled_for": msg.scheduled_for.isoformat() if msg.scheduled_for else None,
         "sent_at": msg.sent_at.isoformat() if msg.sent_at else None,
@@ -477,6 +479,15 @@ def _serialize_sequence_review(
         key=lambda m: (m.step, m.id),
     )
     meta = lead.metadata_json or {}
+    bounced_msgs = [m for m in messages if m.status == "bounced"]
+    sent_msgs = [m for m in messages if m.status == "sent"]
+    bounce_error = next((m.error_message for m in bounced_msgs if m.error_message), None)
+    if bounced_msgs:
+        delivery_status = "bounced"
+    elif sent_msgs:
+        delivery_status = "delivered"
+    else:
+        delivery_status = seq.state
     return {
         "id": seq.id,
         "campaign_id": seq.campaign_id,
@@ -532,6 +543,8 @@ def _serialize_sequence_review(
         "current_step": seq.current_step,
         "max_steps": seq.max_steps,
         "state": seq.state,
+        "delivery_status": delivery_status,
+        "bounce_error": bounce_error,
         "stop_reason": seq.stop_reason,
         "next_send_at": seq.next_send_at.isoformat() if seq.next_send_at else None,
         "messages": [_serialize_message(m) for m in messages],
@@ -2154,6 +2167,10 @@ def create_app() -> FastAPI:
             l for l in camp_leads if l.status in ("sent", "replied", "won", "bounced", "suppressed")
         ]
         record_lead_tombstones_batch(db, emailed_leads, default_reason="already_emailed")
+        lead_ids = [int(l.id) for l in camp_leads]
+        db.execute(delete(SendLog).where(SendLog.campaign_id == campaign_id))
+        if lead_ids:
+            _bulk_cascade_delete_leads(db, lead_ids)
         db.delete(campaign)
         db.commit()
         return {"deleted": True, "id": campaign_id}
@@ -2242,9 +2259,31 @@ def create_app() -> FastAPI:
             "replied": 0,
             "stopped": 0,
             "completed": 0,
+            "delivered": 0,
+            "bounced": 0,
         }
         for st, cnt in rows:
             counts[str(st)] = int(cnt)
+        counts["bounced"] = int(
+            db.execute(
+                select(func.count(func.distinct(Message.sequence_id))).where(
+                    Message.direction == "out",
+                    Message.status == "bounced",
+                    Message.sequence_id.is_not(None),
+                )
+            ).scalar()
+            or 0
+        )
+        counts["delivered"] = int(
+            db.execute(
+                select(func.count(func.distinct(Message.sequence_id))).where(
+                    Message.direction == "out",
+                    Message.status == "sent",
+                    Message.sequence_id.is_not(None),
+                )
+            ).scalar()
+            or 0
+        )
         counts["all_open"] = counts["draft"] + counts["approved"] + counts["active"]
         return counts
 
@@ -2262,6 +2301,28 @@ def create_app() -> FastAPI:
         )
         if state == "all_open":
             stmt = stmt.where(Sequence.state.in_(("draft", "approved", "active")))
+        elif state == "delivered":
+            delivered_seq_ids = (
+                select(Message.sequence_id)
+                .where(
+                    Message.direction == "out",
+                    Message.status == "sent",
+                    Message.sequence_id.is_not(None),
+                )
+                .distinct()
+            )
+            stmt = stmt.where(Sequence.id.in_(delivered_seq_ids))
+        elif state == "bounced":
+            bounced_seq_ids = (
+                select(Message.sequence_id)
+                .where(
+                    Message.direction == "out",
+                    Message.status == "bounced",
+                    Message.sequence_id.is_not(None),
+                )
+                .distinct()
+            )
+            stmt = stmt.where(Sequence.id.in_(bounced_seq_ids))
         elif state:
             stmt = stmt.where(Sequence.state == state)
         else:
@@ -2313,29 +2374,35 @@ def create_app() -> FastAPI:
     def bulk_discard_sequences(
         payload: BulkSequenceIdsRequest, db: Session = Depends(get_db)
     ) -> dict[str, int]:
-        """Discard or permanently delete selected sequences and mark their leads skipped."""
+        """Discard or permanently delete selected sequences cleanly (FK-safe on Postgres)."""
         processed = 0
         deleted = 0
         discarded = 0
-        for sid in payload.sequence_ids:
+        unique_ids = list(dict.fromkeys(payload.sequence_ids))
+        emailed_leads: list[Lead] = []
+        deleted_leads: list[Lead] = []
+        for sid in unique_ids:
             seq = db.get(Sequence, sid)
             if seq is None:
                 continue
             lead = seq.lead
             if payload.delete_permanently:
                 has_sent = any(m.status == "sent" for m in seq.messages)
-                for msg in list(seq.messages):
-                    if msg.status != "sent":
-                        db.delete(msg)
+                unsent_msg_ids = [int(m.id) for m in seq.messages if m.status != "sent"]
+                if unsent_msg_ids:
+                    db.execute(delete(SendLog).where(SendLog.message_id.in_(unsent_msg_ids)))
+                    db.execute(delete(Message).where(Message.id.in_(unsent_msg_ids)))
                 if has_sent:
                     seq.state = "discarded"
+                    seq.next_send_at = None
+                    if lead is not None:
+                        emailed_leads.append(lead)
+                        lead.status = "skipped"
                 else:
-                    db.delete(seq)
-                if lead is not None:
-                    record_lead_tombstone(
-                        db, lead, reason="already_emailed" if has_sent else "deleted"
-                    )
-                    lead.status = "skipped"
+                    db.execute(delete(Sequence).where(Sequence.id == sid))
+                    if lead is not None:
+                        deleted_leads.append(lead)
+                        lead.status = "skipped"
                 deleted += 1
                 processed += 1
             else:
@@ -2347,6 +2414,10 @@ def create_app() -> FastAPI:
                     processed += 1
                 except (ValueError, PermissionError):
                     continue
+        if emailed_leads:
+            record_lead_tombstones_batch(db, emailed_leads, default_reason="already_emailed")
+        if deleted_leads:
+            record_lead_tombstones_batch(db, deleted_leads, default_reason="deleted")
         db.commit()
         return {"processed": processed, "deleted": deleted, "discarded": discarded}
 
@@ -2982,7 +3053,8 @@ def create_app() -> FastAPI:
         msg = db.get(Message, message_id)
         if msg is None:
             raise HTTPException(status_code=404, detail="Inbox message not found.")
-        db.delete(msg)
+        db.execute(delete(SendLog).where(SendLog.message_id == message_id))
+        db.execute(delete(Message).where(Message.id == message_id))
         db.commit()
         return {"deleted": True, "id": message_id}
 
@@ -2990,11 +3062,13 @@ def create_app() -> FastAPI:
     def bulk_inbox_action(
         payload: dict[str, Any], db: Session = Depends(get_db)
     ) -> dict[str, Any]:
-        """Delete or suppress checked inbox messages in bulk."""
+        """Delete or suppress checked inbox messages in bulk (FK-safe on Postgres)."""
         raw_ids = payload.get("message_ids") or []
         action = str(payload.get("action") or "delete").strip().lower()
         deleted = 0
         suppressed = 0
+        msg_ids_to_delete: list[int] = []
+        tombstone_leads: list[Lead] = []
         for mid in raw_ids:
             msg = db.get(Message, int(mid))
             if msg is None:
@@ -3016,11 +3090,17 @@ def create_app() -> FastAPI:
                         suppressed += 1
                 if seq is not None:
                     seq.state = "stopped"
+                    seq.next_send_at = None
                 if lead is not None:
-                    record_lead_tombstone(db, lead, reason="deleted")
+                    tombstone_leads.append(lead)
                     lead.status = "suppressed"
-            db.delete(msg)
+            msg_ids_to_delete.append(int(msg.id))
             deleted += 1
+        if tombstone_leads:
+            record_lead_tombstones_batch(db, tombstone_leads, default_reason="deleted")
+        if msg_ids_to_delete:
+            db.execute(delete(SendLog).where(SendLog.message_id.in_(msg_ids_to_delete)))
+            db.execute(delete(Message).where(Message.id.in_(msg_ids_to_delete)))
         db.commit()
         return {"action": action, "deleted": deleted, "suppressed": suppressed}
 
@@ -3145,6 +3225,145 @@ def create_app() -> FastAPI:
             **get_warmup_recommendation(real_sent, cfg.is_gmail_address),
             "real_sent_total": real_sent,
             "is_gmail_address": cfg.is_gmail_address,
+        }
+
+    @app.get("/assistant/leads/{lead_id}/multichannel", tags=["assistant"])
+    def lead_multichannel_scripts(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Generate localized Email, Instagram DM, Facebook Message, and WhatsApp scripts + matched portfolio."""
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        bundle = build_multichannel_scripts(lead)
+        ch = evaluate_lead_free_channels(lead)
+        db.commit()
+        wa_send_url = (
+            build_whatsapp_send_url(ch["whatsapp_e164"], str(bundle["whatsapp_message"]))
+            if ch["whatsapp_capable"]
+            else None
+        )
+        return {
+            **bundle,
+            "search_url": build_google_search_url(lead),
+            "whatsapp_capable": ch["whatsapp_capable"],
+            "whatsapp_status": ch["whatsapp_status"],
+            "whatsapp_e164": ch["whatsapp_e164"],
+            "whatsapp_send_url": wa_send_url,
+            "whatsapp_reason": ch["whatsapp_reason"],
+        }
+
+    @app.post("/leads/{lead_id}/language", tags=["leads"])
+    async def set_lead_language(
+        lead_id: int,
+        payload: dict[str, Any],
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Set a manual outreach language override for a lead and optionally regenerate its draft sequence."""
+        from app.services.research_intelligence import detect_communication_language
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        raw_lang = str(payload.get("language_code") or "").strip().lower()
+        if not raw_lang or len(raw_lang) > 12:
+            raise HTTPException(status_code=400, detail="Valid language_code is required (e.g. en, fr, de, es, nl, ar).")
+        info = detect_communication_language(country_code=lead.country_code, manual_override=raw_lang)
+        meta = dict(lead.metadata_json or {})
+        meta["manual_language_override"] = str(info["code"]).split("-", 1)[0]
+        meta["detected_language"] = str(info["code"])
+        meta["detected_language_name"] = str(info["name"])
+        lead.preferred_language = str(info["code"]).split("-", 1)[0]
+        lead.metadata_json = meta
+        db.commit()
+
+        regenerated = False
+        if bool(payload.get("regenerate", False)):
+            seq, outcome, _w, _fb = await generate_drafts_for_lead(db, lead, regenerate=True)
+            regenerated = seq is not None and outcome in ("created", "regenerated")
+        return {
+            "lead_id": lead.id,
+            "language_code": lead.preferred_language,
+            "language_name": str(info["name"]),
+            "regenerated": regenerated,
+        }
+
+    @app.get("/analytics/conversion-memory", tags=["analytics"])
+    def conversion_memory_analytics(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Summarize real recorded sent/delivered/bounced/replied outcomes by niche, country, and language."""
+        rows = db.execute(
+            select(
+                Lead.niche_key,
+                Lead.country_code,
+                Lead.preferred_language,
+                Message.status,
+                Message.direction,
+                Message.sentiment,
+            )
+            .join(Message, Message.lead_id == Lead.id)
+            .where(Message.dry_run.is_(False))
+        ).all()
+
+        def _bucket() -> dict[str, int]:
+            return {"sent": 0, "delivered": 0, "bounced": 0, "replied": 0, "positive": 0}
+
+        by_niche: dict[str, dict[str, int]] = {}
+        by_country: dict[str, dict[str, int]] = {}
+        by_language: dict[str, dict[str, int]] = {}
+        totals = _bucket()
+
+        for niche, country, lang, status, direction, sentiment in rows:
+            n_key = str(niche or "unknown")
+            c_key = str(country or "unknown").upper()
+            l_key = str(lang or "en").lower().split("-", 1)[0]
+            for d, k in ((by_niche, n_key), (by_country, c_key), (by_language, l_key)):
+                if k not in d:
+                    d[k] = _bucket()
+            if direction == "out" and status in ("sent", "bounced"):
+                totals["sent"] += 1
+                by_niche[n_key]["sent"] += 1
+                by_country[c_key]["sent"] += 1
+                by_language[l_key]["sent"] += 1
+                if status == "sent":
+                    totals["delivered"] += 1
+                    by_niche[n_key]["delivered"] += 1
+                    by_country[c_key]["delivered"] += 1
+                    by_language[l_key]["delivered"] += 1
+                elif status == "bounced":
+                    totals["bounced"] += 1
+                    by_niche[n_key]["bounced"] += 1
+                    by_country[c_key]["bounced"] += 1
+                    by_language[l_key]["bounced"] += 1
+            elif direction == "in" and status == "received" and sentiment != "ooo":
+                totals["replied"] += 1
+                by_niche[n_key]["replied"] += 1
+                by_country[c_key]["replied"] += 1
+                by_language[l_key]["replied"] += 1
+                if sentiment == "positive":
+                    totals["positive"] += 1
+                    by_niche[n_key]["positive"] += 1
+                    by_country[c_key]["positive"] += 1
+                    by_language[l_key]["positive"] += 1
+
+        def _ranked(group: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
+            out = []
+            for key, stats in group.items():
+                delivered = stats["delivered"]
+                sent = stats["sent"]
+                out.append({
+                    "key": key,
+                    **stats,
+                    "reply_rate": round((stats["replied"] / delivered) * 100.0, 1) if delivered > 0 else 0.0,
+                    "bounce_rate": round((stats["bounced"] / sent) * 100.0, 1) if sent > 0 else 0.0,
+                })
+            out.sort(key=lambda r: (r["positive"], r["replied"], r["delivered"]), reverse=True)
+            return out
+
+        return {
+            "totals": totals,
+            "by_niche": _ranked(by_niche),
+            "by_country": _ranked(by_country),
+            "by_language": _ranked(by_language),
         }
 
     @app.get("/assistant/leads/{lead_id}/dm-script", tags=["assistant"])

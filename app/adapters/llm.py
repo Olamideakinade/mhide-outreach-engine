@@ -821,13 +821,37 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
     lang_name = (ctx.language_name or "English").strip() or "English"
     opt_out_line = get_opt_out_line(lang_code)
     sign_off = LOCALIZED_BEST_SIGN_OFF.get(lang_code, "Best,")
-    language_directive = (
-        f"LANGUAGE REQUIREMENT — CRITICAL: Write ALL 3 emails (subject lines, greetings, bodies, CTAs, sign-offs, and opt-out line) "
-        f"in 100% natural, idiomatic {lang_name} ({lang_code}) as a native business writer would — NOT word-for-word translation from English! "
-        f"Use culturally appropriate polite register (e.g. 'vous' in French, 'Sie' in German, 'u' in Dutch, polite です/ます in Japanese). "
-        f"Keep the business name, street name, and 'Mhide' exact. Use sign-off '{sign_off}' and end Step 1 with: \"{opt_out_line}\""
-        if lang_code != "en"
-        else f"Write in crisp, conversational English with short sentences that pass the 'thumb test' on a phone screen. End Step 1 with: \"{opt_out_line}\""
+    country_upper = (ctx.country_code or "").upper()
+    if lang_code != "en":
+        language_directive = (
+            f"LANGUAGE REQUIREMENT — CRITICAL: Write ALL 3 emails (subject lines, greetings, bodies, CTAs, sign-offs, and opt-out line) "
+            f"in 100% natural, idiomatic {lang_name} ({lang_code}) as a native business writer would — NOT word-for-word translation from English! "
+            f"Use culturally appropriate polite register (e.g. 'vous' in French, 'Sie' in German, 'u' in Dutch, polite です/ます in Japanese). "
+            f"Keep the business name, street name, and 'Mhide' exact. Use sign-off '{sign_off}' and end Step 1 with: \"{opt_out_line}\""
+        )
+    elif country_upper in ("GB", "IE", "AU", "NZ"):
+        language_directive = (
+            f"REGIONAL TONE ({country_upper}): Write in crisp, understated British/Commonwealth English "
+            f"(e.g. 'enquiries', 'optimise', 'colour') — warm, polite, never salesy or hyped. "
+            f"End Step 1 with: \"{opt_out_line}\""
+        )
+    elif country_upper == "AE":
+        language_directive = (
+            f"REGIONAL TONE (UAE): Write in clear, polished, concise international business English "
+            f"suited for Dubai/Abu Dhabi business owners — direct, respectful, zero fluff. "
+            f"End Step 1 with: \"{opt_out_line}\""
+        )
+    else:
+        language_directive = (
+            f"REGIONAL TONE ({country_upper or 'US'}): Write in crisp, conversational American English "
+            f"with short sentences that pass the 'thumb test' on a phone screen. End Step 1 with: \"{opt_out_line}\""
+        )
+
+    portfolio_rule = (
+        f"MATCHED LIVE PROJECT PROOF (Step 2 ONLY, plain text — NO URLs!): {ctx.matching_project_proof}. "
+        f"Mention this briefly ONLY in Step 2 because it directly matches this prospect's industry."
+        if ctx.matching_project_proof
+        else "PORTFOLIO PROOF RULE: NO scanned portfolio project matches this prospect's exact industry — DO NOT mention any past project name, client, or link anywhere in Steps 1–3!"
     )
     facts = {
         "business_name": ctx.business_name,
@@ -856,17 +880,25 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "situation_classification": situation,
         "suggested_offer_angle_paraphrase_do_not_copy": adaptive_offer,
         "relevant_past_project_proof_plain_text": ctx.matching_project_proof,
+        "portfolio_proof_directive": portfolio_rule,
         "sender_name": ctx.sender_name,
         "sender_title": ctx.sender_title,
     }
     return (
-        "You are Mhide, a sharp, observant independent web & mobile app developer writing a personal 1-to-1 "
-        "note to a real business owner after actually visiting their business online.\n\n"
+        "You are Mhide, an independent web & mobile app developer and elite B2B cold outreach strategist "
+        "writing a personal 1-to-1 note to a real business owner after actually visiting their business online.\n\n"
         "Your #1 goal is EARNING A REAL HUMAN REPLY — NOT sounding like a cold-email agency or SEO salesperson.\n"
-        f"{language_directive}\n\n"
+        f"{language_directive}\n"
+        f"{portfolio_rule}\n\n"
         f"VERIFIED DOSSIER ON THIS BUSINESS (ground EVERY single word in these facts — invent NOTHING):\n"
         f"{json.dumps(facts, indent=2)}\n\n"
-        "PHASE 1 — HUMAN PATTERN-INTERRUPT OPENING (CRITICAL FOR REPLIES):\n"
+        "PHASE 1 — CHOOSE THE RIGHT SALES ANGLE & APPLY VALUE-BEFORE-SELLING PSYCHOLOGY:\n"
+        "- CASE A (No Website): Explain the practical value of having a dedicated digital home for their services, pricing, and easy enquiries/bookings. Help the owner visualise customers searching their name in <City> and booking cleanly in one place.\n"
+        "- CASE B (Website Down / Offline / SSL Error): Only mention verified technical errors. Explain calmly that visitors trying to check their services may hit a dead/warning page and offer technical help restoring or replacing it.\n"
+        "- CASE C (Outdated / Weak Mobile Website): Focus on 1–2 real verified friction points (mobile readability, navigation, clearer enquiry/booking journey). Do not automatically push a full redesign.\n"
+        "- CASE D (Social Media / Third-Party Booking Platforms): Highlight owning an independent digital home outside Instagram/Treatwell/Booksy/Fresha where services, pricing, photos, and direct bookings live under their own brand.\n"
+        "- CASE E (Good Existing Website): Do NOT force a website redesign pitch! If `situation_classification` == 'APP' (strong site + repeat-client 4★+ business), pitch a lightweight branded iOS & Android app for 2-tap repeat bookings & reminders; otherwise set `recommendation` to 'SKIP'.\n\n"
+        "PHASE 2 — HUMAN PATTERN-INTERRUPT OPENING (CRITICAL FOR REPLIES):\n"
         "1. NEVER START WITH 'I'm Mhide, an independent web developer' OR 'I came across your website'! "
         "In mobile inbox previews, starting with 'I'm Mhide, a web developer' screams cold-sales spam and gets deleted instantly.\n"
         "2. START LINE 1 WITH THEIR REAL WORLD: Right after a natural greeting (`Hi Dr. Patel,` if `verified_decision_maker_name` is set, otherwise `Hi <Business> team,` or `Hi there,`), "
@@ -881,20 +913,20 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "   - `situation_classification` == 'APP' (strong existing site + 4★+ repeat-client business) -> compliment their existing site honestly (NEVER say 'redesign', 'rebuild', or 'outdated'!) and ask if they've considered a lightweight branded iOS & Android app for 2-tap repeat bookings & reminders.\n"
         "5. STRICT BUSINESS TYPE CONSISTENCY & SKIP GATE: Use `verified_business_type` accurately across all 3 steps. "
         "Set `recommendation` to 'SKIP' if they are a B2B wholesaler, government/school page, franchise, or have an already strong site without a clear 'APP' or verified defect opportunity.\n\n"
-        "PHASE 2 — NATURAL LOW-FRICTION REPLY CTA & STRICT BANS:\n"
+        "PHASE 3 — NATURAL LOW-FRICTION REPLY CTA & STRICT BANS:\n"
         "- VARY YOUR QUESTION NATURALLY (NEVER repeat robotic lines like 'Would you be open to taking a look?' or 'Would you be open to a brief outline of two practical ways...'). "
         "Ask one easy, conversational 5-second reply question tailored to their exact situation — e.g., asking if they'd like you to reply with 2-3 specific plain-text ideas for their page/app, or whether fixing that booking/SSL issue is on their radar right now.\n"
         "- Never imply that an outline, audit, mock-up, or concept is already prepared, and never offer a video, Loom, or walkthrough (0 links in Step 1).\n"
-        "- In Step 2 (Day 4), add ONE fresh, practical customer-facing idea for their specific niche (NOT 'H1 tags'!) plus a natural plain-text mention of `relevant_past_project_proof_plain_text` (no `.com` or URLs).\n"
+        "- In Step 2 (Day 4), add ONE fresh, practical customer-facing idea for their specific niche (NOT 'H1 tags'!) — ONLY mention `relevant_past_project_proof_plain_text` if it is non-null (no `.com` or URLs).\n"
         "- STRICT BANS (automatic rejection if violated):\n"
         "  * NEVER use generic subjects like 'your website', 'your website error', 'quick question', or 'Digital presence for ...'. Keep Step 1 subject 2–5 natural lowercase/title words naming their business, street, or exact topic (e.g. 'Kind and Dental HTTP warning', 'Direct bookings for Glow Salon', 'Quick question re: Webber + Studio mobile gallery').\n"
         "  * NEVER claim they are 'missing out on', 'losing customers/clients/patients', 'costing you', or 'scaring off customers'.\n"
         "  * NEVER claim their site is 'stuck on a verification screen'.\n"
         "  * NEVER state or guess Mhide's location ('based in ...', 'local to ...').\n"
-        "  * NEVER use AI clichés ('online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything', 'I hope this email finds you well', 'I came across your', 'I would love to').\n"
+        "  * NEVER use AI clichés ('online visibility', 'digital presence', 'unlock potential', 'high-converting', 'performance-focused', 'bridge that gap', 'one easy win', 'I noticed an opportunity', 'no pitch either way', 'just curious', 'worth sending over?', 'before committing to anything', 'I hope this email finds you well', 'I came across your', 'I would love to', 'in today's digital landscape', 'take your business to the next level', 'unlock your business potential', 'revolutionise your online presence').\n"
         "  * COPYRIGHT & ORIGINALITY: Write 100% original wording for THIS business. NEVER copy 8+ consecutive words from `website_visible_text_excerpt`.\n"
         "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.uk`, `.au`) in ANY of the 3 emails.\n\n"
-        "PHASE 3 — 3-STEP SEQUENCE SPECS:\n"
+        "PHASE 4 — 3-STEP SEQUENCE SPECS:\n"
         f"- Step 1 (Day 0): 45–65 words total across 2–3 short airy paragraphs (`\\n\\n`). Open with the verified business detail (NOT 'I'm Mhide'), weave in Mhide + practical fix/app angle in paragraph 2, end with one easy reply question. Sign off:\n{sign_off}\nMhide\nWeb & Mobile App Developer\n\n"
         f"And include this exact opt-out line at the very end of Step 1: \"{opt_out_line}\"\n"
         "- Step 2 (Day 4): 26–52 words. Subject starts with 'Re: '. Do NOT repeat Step 1 — add ONE brand-new practical customer-facing idea + plain-text mention of matching past project + easy reply question.\n"

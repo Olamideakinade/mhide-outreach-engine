@@ -286,16 +286,23 @@ def infer_business_specialty(lead: Lead, niche_label: str) -> str:
     return niche_label
 
 
-def match_relevant_project_proof(specialty: str) -> str:
-    """Match the prospect's industry to Mhide's closest live client project (plain text, zero URLs)."""
-    low = (specialty or "").lower()
-    if any(k in low for k in ("salon", "spa", "beauty", "nail", "tan", "barber", "clinic", "dent", "orthodont", "medical")):
-        return "Olaverve (a clean service & booking-focused brand site I built)"
-    if any(k in low for k in ("roof", "contract", "plumb", "hvac", "architect", "interior", "design", "real estate", "hotel")):
-        return "FAM Designs LLC (a clean client showcase & inquiry site I built)"
-    if any(k in low for k in ("gym", "fitness", "pilates", "yoga", "studio", "restaurant", "sports")):
-        return "Thus Essentials (a fast, mobile-first brand site I built)"
-    return "Limo Group (a clean corporate & client-services site I built)"
+def match_relevant_project_proof(
+    specialty: str,
+    *,
+    niche_key: str = "",
+    business_name: str = "",
+    is_mobile_app_pitch: bool = False,
+) -> str | None:
+    """Match the prospect's industry to one of Mhide's 9 real scanned sites, or None if none fits."""
+    from app.services.portfolio_matcher import format_portfolio_proof_plain, match_portfolio_project
+
+    proj = match_portfolio_project(
+        niche_key=niche_key,
+        business_name=business_name,
+        specialty=specialty,
+        is_mobile_app_pitch=is_mobile_app_pitch,
+    )
+    return format_portfolio_proof_plain(proj)
 
 
 def _clean_page_excerpt(raw: str | None, max_chars: int = 1600) -> str | None:
@@ -393,6 +400,16 @@ def build_copy_context(
         manual_override=raw_lang or None,
     )
 
+    from app.services.portfolio_matcher import format_portfolio_proof_plain, match_portfolio_project
+
+    is_app_pitch = (lead.opportunity_type or "").upper() == "MOBILE_APP_OPPORTUNITY"
+    matched_proj = match_portfolio_project(
+        niche_key=lead.niche_key,
+        business_name=lead.business_name,
+        specialty=specialty,
+        is_mobile_app_pitch=is_app_pitch,
+    )
+
     return CopyContext(
         business_name=lead.business_name,
         niche_label=niche_label,
@@ -420,7 +437,9 @@ def build_copy_context(
         has_phone=bool(lead.phone),
         final_url=audit.final_url if audit else None,
         decision_maker_name=str(dm_name) if dm_name else None,
-        matching_project_proof=match_relevant_project_proof(specialty),
+        matching_project_proof=format_portfolio_proof_plain(matched_proj),
+        matching_project_url=matched_proj.url if matched_proj else None,
+        matching_project_name=matched_proj.name if matched_proj else None,
         offer_summary=effective_offer,
         language_code=str(lang_info["code"]),
         language_name=str(lang_info["name"]),
@@ -461,6 +480,12 @@ async def generate_drafts_for_lead(
 
     primary = _get_primary_valid_contact(db, lead.id)
     if primary is None:
+        return None, "no_email", 0, False
+    from app.services.normalization import detect_email_typo_reason
+
+    typo_reason = detect_email_typo_reason(primary.email)
+    if typo_reason:
+        logger.warning("Skipping draft for lead %s (%s): %s", lead.id, primary.email, typo_reason)
         return None, "no_email", 0, False
 
     campaign = db.get(Campaign, lead.campaign_id)
@@ -746,6 +771,17 @@ def approve_sequence(db: Session, sequence_id: int) -> Sequence:
         raise ValueError(f"Sequence {sequence_id} not found.")
     if seq.state not in ("draft", "approved"):
         raise PermissionError(f"Cannot approve sequence in state '{seq.state}'.")
+
+    # Real-time email typo & bounce pre-check before letting any email into the approved queue
+    from app.services.normalization import detect_email_typo_reason
+
+    contact = db.get(Contact, seq.contact_id) if seq.contact_id else None
+    if contact is not None:
+        if (contact.verification_status or "").lower() == "bounced":
+            raise ValueError(f"Cannot approve: recipient '{contact.email}' previously hard-bounced.")
+        typo_err = detect_email_typo_reason(contact.email)
+        if typo_err:
+            raise ValueError(f"Cannot approve: email typo guard blocked '{contact.email}' — {typo_err}.")
 
     outbound = [m for m in seq.messages if m.direction == "out" and m.status in ("draft", "approved")]
     if not outbound:

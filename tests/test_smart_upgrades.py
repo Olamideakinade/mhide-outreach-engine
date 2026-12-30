@@ -1438,7 +1438,7 @@ def test_owner_finder_consistency_verifier_hot_open_escalation_and_analytics(
     )
     spec = infer_business_specialty(lpc, "Med-Spas & Aesthetics Clinics")
     assert "salon" in spec.lower()
-    assert "Olaverve" in match_relevant_project_proof(spec)
+    assert "Noa Spa" in (match_relevant_project_proof(spec) or "")
 
     assert (
         lint_draft(
@@ -1584,6 +1584,158 @@ def test_owner_finder_consistency_verifier_hot_open_escalation_and_analytics(
         )
         assert seed.status_code == 200
         assert seed.json()["success"] is True
+
+
+def test_portfolio_matcher_typo_guard_multichannel_and_safe_deletes(tmp_path) -> None:
+    """Verify 9-site smart portfolio matcher, email typo guard, 4-channel scripts, delivered/bounced filters, language override & FK-safe deletes."""
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.db import create_db_engine, init_db
+    from app.main import create_app
+    from app.models import Campaign, Contact, Lead, Message, SendLog, Sequence
+    from app.services.copywriter import approve_sequence
+    from app.services.normalization import detect_email_typo_reason, normalize_email
+    from app.services.portfolio_matcher import match_portfolio_project
+
+    # 1. Smart 9-site portfolio matcher — attaches ONLY when genuinely relevant, else None
+    assert match_portfolio_project(niche_key="salon_spa", business_name="Glow Spa").key == "noa_spa"
+    assert match_portfolio_project(niche_key="clinic", business_name="Apex Eye Clinic").key == "spanish_eye_clinic"
+    assert match_portfolio_project(niche_key="med_spa", business_name="Aura Cosmetic Surgery").key == "dubai_cosmetic_surgery"
+    assert match_portfolio_project(niche_key="boutique_hotel", business_name="Villa Azul").key == "olaverve"
+    assert match_portfolio_project(niche_key="roofer_contractor", business_name="Prime Renovations").key == "house_of_limo"
+    assert match_portfolio_project(niche_key="restaurant", business_name="Sweet Cupcake Bakery").key == "lolas"
+    assert match_portfolio_project(niche_key="restaurant", business_name="City Kitchen", is_mobile_app_pitch=True).key == "foodcourt"
+    assert match_portfolio_project(niche_key="accountant", business_name="Carter Tax Partners") is None
+    assert match_portfolio_project(niche_key="law_firm", business_name="Bennett Legal LLP") is None
+
+    # 2. Email typo & internal-space rejection
+    assert normalize_email("cordova@gmail. com") is None
+    assert detect_email_typo_reason("cordova@gmail. com") is not None
+    assert detect_email_typo_reason("info@gmial.com") is not None
+    assert detect_email_typo_reason("owner@realclinic.com") is None
+
+    # 3. API tests: multichannel scripts, language override, delivered/bounced filter, conversion memory, typo block, FK-safe delete
+    from app import db as app_db
+    from app.config import get_settings
+
+    db_file = tmp_path / "mhide_upgrades.db"
+    cfg = Settings(
+        database_url=f"sqlite:///{db_file}",
+        app_env="test",
+        dry_run=True,
+        autopilot_enabled=False,
+    )
+    engine = create_db_engine(cfg.database_url)
+    init_db(engine)
+
+    from sqlalchemy.orm import sessionmaker
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def _override_db():
+        with SessionCls() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[app_db.get_db] = _override_db
+    client = TestClient(app)
+
+    with SessionCls() as db:
+        camp = Campaign(name="Paris Hair", niche_key="salon_spa", city="Paris", country_code="FR", timezone="Europe/Paris")
+        db.add(camp)
+        db.flush()
+        lead = Lead(
+            campaign_id=camp.id,
+            business_name="Atelier Lumiere",
+            normalized_name="atelier lumiere",
+            niche_key="salon_spa",
+            city="Paris",
+            country_code="FR",
+            timezone="Europe/Paris",
+            phone="+33612345678",
+            source="overpass",
+            source_ref="node/777",
+        )
+        db.add(lead)
+        db.flush()
+        bad_contact = Contact(
+            lead_id=lead.id,
+            email="owner@gmial.com",
+            local_part="owner",
+            domain="gmial.com",
+            source="test",
+            verification_status="unverified",
+            is_primary=True,
+        )
+        db.add(bad_contact)
+        db.flush()
+        seq = Sequence(campaign_id=camp.id, lead_id=lead.id, contact_id=bad_contact.id, state="draft")
+        db.add(seq)
+        db.flush()
+        m1 = Message(
+            sequence_id=seq.id, lead_id=lead.id, contact_id=bad_contact.id,
+            direction="out", step=1, subject="Idée site Atelier",
+            body="Bonjour Atelier,\n\nPetite question.\n\nIf this isn't relevant, just reply 'no' and I won't reach out again.",
+            status="draft", dry_run=False,
+        )
+        m2 = Message(
+            sequence_id=seq.id, lead_id=lead.id, contact_id=bad_contact.id,
+            direction="out", step=2, subject="Bounce test",
+            body="Test body", status="bounced", error_message="550 5.1.1 Address not found", dry_run=False,
+        )
+        db.add_all([m1, m2])
+        db.flush()
+        db.add(SendLog(log_date="2026-12-30", event_type="bounce", campaign_id=camp.id, lead_id=lead.id, message_id=m2.id, detail="bounce"))
+        db.commit()
+        camp_id, lead_id, seq_id, m2_id = camp.id, lead.id, seq.id, m2.id
+
+        # Approval must reject typo email
+        try:
+            approve_sequence(db, seq_id)
+            raise AssertionError("Expected typo email approval to raise ValueError")
+        except ValueError as exc:
+            assert "typo" in str(exc).lower()
+
+    # Multichannel localized endpoint (French + Noa Spa match)
+    mc = client.get(f"/assistant/leads/{lead_id}/multichannel")
+    assert mc.status_code == 200
+    data = mc.json()
+    assert data["language_code"] == "fr"
+    assert data["matched_portfolio"]["key"] == "noa_spa"
+    assert "Bonjour" in data["whatsapp_message"]
+    assert "instagram_dm" in data and "facebook_message" in data and "email_body" in data
+
+    # Language override endpoint
+    lo = client.post(f"/leads/{lead_id}/language", json={"language_code": "es", "regenerate": False})
+    assert lo.status_code == 200
+    assert lo.json()["language_code"] == "es"
+    assert client.get(f"/assistant/leads/{lead_id}/multichannel").json()["language_code"] == "es"
+
+    # Delivered / bounced filters & bounce_error exposure
+    bounced_resp = client.get("/drafts?state=bounced")
+    assert bounced_resp.status_code == 200
+    bounced_rows = bounced_resp.json()
+    assert len(bounced_rows) == 1
+    assert bounced_rows[0]["bounce_error"] == "550 5.1.1 Address not found"
+    assert client.get("/drafts/counts").json()["bounced"] == 1
+
+    # Conversion memory uses actual DB rows
+    cm = client.get("/analytics/conversion-memory")
+    assert cm.status_code == 200
+    assert cm.json()["totals"]["bounced"] == 1
+
+    # FK-safe inbox delete (with SendLog pointing to m2_id)
+    del_msg = client.delete(f"/inbox/{m2_id}")
+    assert del_msg.status_code == 200 and del_msg.json()["deleted"] is True
+
+    # FK-safe bulk discard delete_permanently
+    bd = client.post("/sequences/bulk-discard", json={"sequence_ids": [seq_id], "delete_permanently": True})
+    assert bd.status_code == 200 and bd.json()["deleted"] == 1
+
+    # FK-safe campaign delete
+    dc = client.delete(f"/campaigns/{camp_id}")
+    assert dc.status_code == 200 and dc.json()["deleted"] is True
+
 
 
 

@@ -254,6 +254,17 @@ final class APIClient: ObservableObject {
         try await request("GET", path: "/assistant/leads/\(leadId)/dm-script")
     }
 
+    func fetchMultichannelScripts(leadId: Int) async throws -> MultichannelScriptsResponse {
+        try await request("GET", path: "/assistant/leads/\(leadId)/multichannel")
+    }
+
+    func setLeadLanguage(leadId: Int, languageCode: String, regenerate: Bool = true) async throws -> LeadLanguageResponse {
+        try await request("POST", path: "/leads/\(leadId)/language", body: [
+            "language_code": languageCode,
+            "regenerate": regenerate,
+        ])
+    }
+
     func verifyWhatsApp(leadId: Int) async throws -> WhatsAppVerifyResponse {
         try await request("POST", path: "/leads/\(leadId)/verify-whatsapp")
     }

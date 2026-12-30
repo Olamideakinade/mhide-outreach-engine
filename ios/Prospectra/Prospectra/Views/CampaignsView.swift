@@ -61,9 +61,13 @@ struct CampaignsView: View {
                             // Campaign Cards
                             LazyVStack(spacing: 12) {
                                 ForEach(Array(campaigns.enumerated()), id: \.element.id) { idx, camp in
-                                    campaignCard(camp)
-                                        .staggerEntrance(index: min(idx + 1, 7))
-                                        .creativeScrollMotion()
+                                    SwipeActionsRow(
+                                        onDelete: { deleteCampaign(camp) }
+                                    ) {
+                                        campaignCard(camp)
+                                    }
+                                    .staggerEntrance(index: min(idx + 1, 7))
+                                    .creativeScrollMotion()
                                 }
                             }
                         }
@@ -612,20 +616,32 @@ struct CampaignsView: View {
             campaigns.removeAll { $0.id == camp.id }
         }
         Task {
-            try? await api.deleteCampaign(id: camp.id, protectApproved: true)
-            await loadAll()
-            onDataChanged?()
-            showToast("Deleted \(camp.city) safely")
+            do {
+                try await api.deleteCampaign(id: camp.id, protectApproved: true)
+                await loadAll()
+                onDataChanged?()
+                showToast("Deleted \(camp.city) safely")
+            } catch {
+                Haptics.error()
+                showToast("Delete failed: \(error.localizedDescription)")
+                await loadAll()
+            }
         }
     }
 
     private func clearUnapproved() {
         Haptics.warning()
         Task {
-            try? await api.clearUnapprovedCampaigns()
-            await loadAll()
-            onDataChanged?()
-            showToast("Cleared unapproved campaigns")
+            do {
+                try await api.clearUnapprovedCampaigns()
+                await loadAll()
+                onDataChanged?()
+                showToast("Cleared unapproved campaigns")
+            } catch {
+                Haptics.error()
+                showToast("Clear failed: \(error.localizedDescription)")
+                await loadAll()
+            }
         }
     }
 

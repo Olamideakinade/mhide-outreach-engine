@@ -1,11 +1,14 @@
-"""Phase 7 helpers: Call/DM scripts, smart reply assistant, and warm-up advisor."""
+"""Phase 7+ helpers: Localized 4-channel scripts (Email/IG/FB/WhatsApp), smart replies & portfolio links."""
 
 from __future__ import annotations
 
+import hashlib
 from urllib.parse import quote_plus
 
 from app.config import get_settings
 from app.models import Lead, Message
+from app.services.portfolio_matcher import match_portfolio_project
+from app.services.research_intelligence import detect_communication_language
 
 
 def build_google_search_url(lead: Lead) -> str:
@@ -14,17 +17,27 @@ def build_google_search_url(lead: Lead) -> str:
     return f"https://www.google.com/search?q={quote_plus(query)}"
 
 
-def build_dm_script(lead: Lead) -> str:
-    """Generate a short, conversational, platform-natural DM (no formal email framing)."""
-    import hashlib
+def _resolve_lead_lang(lead: Lead) -> tuple[str, str]:
+    meta = lead.metadata_json or {}
+    manual = str(meta.get("manual_language_override") or "").strip().lower()
+    raw = manual or (
+        (lead.audit.detected_language if lead.audit else None)
+        or lead.preferred_language
+        or ""
+    )
+    info = detect_communication_language(
+        country_code=lead.country_code,
+        page_text=(lead.audit.raw_excerpt[:1000] if (lead.audit and lead.audit.raw_excerpt) else ""),
+        manual_override=raw or None,
+    )
+    return str(info["code"]).split("-", 1)[0], str(info["name"])
 
-    cfg = get_settings()
-    brand = lead.business_name.strip()
-    city = lead.city.strip()
+
+def _clean_lead_reasons(lead: Lead) -> list[str]:
     raw_reasons = lead.audit.reasons_json if (lead.audit and lead.audit.reasons_json) else []
     redirects_soc = bool(lead.audit and lead.audit.redirects_to_social)
     if lead.website_url and not redirects_soc:
-        reasons = [
+        return [
             r
             for r in raw_reasons
             if not any(
@@ -37,68 +50,177 @@ def build_dm_script(lead: Lead) -> str:
                 )
             )
         ]
-    else:
-        reasons = list(raw_reasons)
-    port = cfg.sender_portfolio_url.strip()
-    seed = int(hashlib.sha256(f"{lead.id}|{brand}".encode("utf-8")).hexdigest()[:8], 16)
-    variant = seed % 4
+    return list(raw_reasons)
 
-    if not lead.website_url:
-        if lead.social_url:
-            gap_lines = (
-                f"Hey {brand} — saw your {city} page links to social without a standalone site.",
-                f"Hey {brand}, quick one: do you keep your {city} spot on social here or have a website elsewhere?",
-                f"Hi {brand} — noticed people in {city} checking you out land straight on social.",
-                f"Hey {brand} team! Is a dedicated website something you've thought about for the {city} spot?",
-            )
-            offer_lines = (
-                "I'm an independent web developer and build clean sites so clients can check services and book in one place — open to a quick chat?",
-                f"I build simple, fast sites for local businesses (my recent work is at {port}). Happy to share a couple ideas if useful." if port else "I build simple, fast sites for local businesses. Happy to share a couple ideas if useful.",
-                "I design booking-friendly websites for independent businesses — let me know if putting one up is on your radar.",
-                "If you ever want one clean page for services, hours, and enquiries, I'd be glad to help.",
-            )
-            return f"{gap_lines[variant]} {offer_lines[(variant + 1) % 4]}"
-        gap_lines = (
-            f"Hey {brand} — couldn't find a website linked for your {city} location.",
-            f"Hey {brand}, quick question: do you have a live site for {city} I missed, or mostly running off DMs/phone?",
-            f"Hi {brand} — saw your listing in {city} without a website attached.",
-            f"Hey {brand} team! I build websites for independent businesses in {city}.",
-        )
-        offer_lines = (
-            "If launching a site is on your list this year, happy to share how I'd structure a clean, simple version.",
-            f"I'm a freelance web developer ({port}) — let me know if you ever want a proper site set up." if port else "I'm a freelance web developer — let me know if you ever want a proper site set up.",
-            "If putting one live is something you've thought about, I'd be glad to send over a quick outline.",
-            "Let me know if a straightforward site for services and enquiries would be useful.",
-        )
-        return f"{gap_lines[variant]} {offer_lines[(variant + 2) % 4]}"
 
+def _short_display_brand(name: str) -> str:
+    clean = (name or "").strip()
+    if " - " in clean and len(clean) > 28:
+        clean = clean.split(" - ", 1)[0].strip()
+    if " | " in clean:
+        clean = clean.split(" | ", 1)[0].strip()
+    return clean[:44].strip() or clean
+
+
+def build_multichannel_scripts(lead: Lead) -> dict[str, object]:
+    """Generate native-language personalized messages for Email, Instagram DM, Facebook & WhatsApp.
+
+    Attaches a scanned portfolio reference ONLY when it genuinely matches the lead's industry.
+    """
+    lang_code, lang_name = _resolve_lead_lang(lead)
+    brand = _short_display_brand(lead.business_name)
+    city = (lead.city or "").strip()
+    reasons = _clean_lead_reasons(lead)
     first_reason = reasons[0].strip().rstrip(".") if reasons else ""
     low_reason = first_reason.lower()
-    if "business.site" in low_reason:
-        return (
-            f"Hey {brand} — quick heads up, your listed website link still points to Google's discontinued business.site service so it opens to an error page now. "
-            f"I'm a freelance web developer{f' ({port})' if port else ''} — happy to help you get a clean replacement site live if you need one."
+    is_app = (lead.opportunity_type or "").upper() == "MOBILE_APP_OPPORTUNITY"
+    is_broken = bool(
+        lead.website_url
+        and (
+            ".business.site" in lead.website_url.lower()
+            or (lead.audit and (lead.audit.is_parked_or_dead or lead.audit.ssl_valid is False))
+            or (lead.audit and lead.audit.website_status in ("CONFIRMED_OFFLINE", "DNS_FAILURE", "SSL_OR_TLS_ERROR"))
         )
-    if "not secure" in low_reason or "http" in low_reason:
-        return (
-            f"Hey {brand} — heads up, your site loaded over HTTP for me so Chrome flags it as Not Secure. "
-            f"I build and update websites{f' ({port})' if port else ''}, happy to help sort that out or refresh the layout if you need a hand."
-        )
-    if "copyright" in low_reason:
-        return (
-            f"Hey {brand} — saw your site footer still has an older copyright date. "
-            f"If a clean refresh is on your radar, I'm an independent web developer{f' ({port})' if port else ''} and happy to share a few ideas."
-        )
-    if first_reason and "verify" not in low_reason and "automated check" not in low_reason and "cloudflare" not in low_reason:
-        return (
-            f"Hey {brand} — checked out your site in {city} ({first_reason[0].lower() + first_reason[1:]}). "
-            f"I build custom websites for local businesses — let me know if you'd want a quick look at how I'd tidy that up."
-        )
-    port_suffix = f" ({port})" if port else ""
-    return (
-        f"Hey {brand} — I'm a freelance web developer{port_suffix}. Your {city} site looks solid overall; "
-        f"just keep me in mind if you ever need updates, landing pages, or a booking tweak."
     )
+    is_http = bool(lead.website_url and lead.audit and lead.audit.has_https is False and lead.audit.reachable)
+    has_site = bool(lead.website_url)
+    has_social = bool(lead.social_url)
+
+    proj = match_portfolio_project(
+        niche_key=lead.niche_key,
+        business_name=lead.business_name,
+        specialty=lead.brand_summary or "",
+        is_mobile_app_pitch=is_app,
+    )
+    proj_note_en = f" I recently worked on a similar setup for {proj.name} ({proj.url})." if proj else ""
+    proj_note_plain = f" Similar live reference: {proj.name} ({proj.url}) — {proj.short_description}." if proj else ""
+
+    if is_app:
+        angle = "APP"
+    elif not has_site and has_social:
+        angle = "CASE_D_SOCIAL_ONLY"
+    elif not has_site:
+        angle = "CASE_A_NO_WEBSITE"
+    elif is_broken:
+        angle = "CASE_B_WEBSITE_DOWN"
+    elif is_http or first_reason:
+        angle = "CASE_C_OUTDATED"
+    else:
+        angle = "CASE_E_GOOD_WEBSITE"
+
+    # ---- Localized WhatsApp, Instagram DM, Facebook Message, and Email Preview ----
+    if lang_code == "fr":
+        if angle == "CASE_B_WEBSITE_DOWN":
+            wa = f"Bonjour {brand}, petit signalement : votre lien web à {city} ne s'ouvre pas correctement. Je suis Mhide, développeur web & app — voulez-vous que je vous indique ce qui bloque ?"
+        elif not has_site:
+            wa = f"Bonjour {brand}, en cherchant votre activité à {city}, je n'ai pas trouvé de site dédié pour vos services et prises de contact. Je suis Mhide, développeur web & app — seriez-vous ouvert à 2 idées rapides ?"
+        else:
+            wa = f"Bonjour {brand}, j'ai regardé votre page à {city} et repéré un point simple pour faciliter les réservations sur mobile. Je suis Mhide, développeur web — ça vous dit un résumé en 2 lignes ?"
+        ig = f"Bonjour {brand} 👋 Petite question : gérez-vous toutes vos demandes à {city} ici ou avez-vous aussi un site dédié ? Je conçois des sites clairs pour les entreprises locales."
+        fb = f"Bonjour l'équipe {brand}, je suis tombé sur votre page à {city}. Je suis Mhide, développeur web et mobile indépendant.{proj_note_en} Souhaitez-vous que je vous envoie 2 pistes simples pour faciliter vos demandes en ligne ?"
+        em_subj = f"Idée rapide pour {brand}"
+        em_body = fb
+    elif lang_code == "de":
+        if angle == "CASE_B_WEBSITE_DOWN":
+            wa = f"Hallo {brand}, kurzer Hinweis: Ihr Website-Link in {city} öffnet sich derzeit nicht richtig. Ich bin Mhide, Web- & App-Entwickler — soll ich Ihnen kurz schreiben, woran es liegt?"
+        elif not has_site:
+            wa = f"Hallo {brand}, bei der Suche in {city} habe ich keine eigene Website für Leistungen & Anfragen gefunden. Ich bin Mhide, Web- & App-Entwickler — wären 2 kurze Ideen hilfreich?"
+        else:
+            wa = f"Hallo {brand}, ich habe mir Ihre Seite in {city} mobil angesehen und einen kleinen Punkt entdeckt, der Anfragen erleichtert. Soll ich ihn kurz teilen?"
+        ig = f"Hallo {brand} 👋 Kurze Frage: laufen Buchungen/Anfragen in {city} bei euch nur über Social Media oder habt ihr eine eigene Seite? Ich baue schlanke Websites für lokale Betriebe."
+        fb = f"Hallo {brand}-Team, ich habe mir Ihren Auftritt in {city} angesehen. Ich bin Mhide, selbstständiger Web- & App-Entwickler.{proj_note_en} Soll ich Ihnen 2 kurze, unverbindliche Hinweise schicken?"
+        em_subj = f"Kurze Idee für {brand}"
+        em_body = fb
+    elif lang_code == "es":
+        if angle == "CASE_B_WEBSITE_DOWN":
+            wa = f"Hola {brand}, aviso rápido: el enlace web de {city} no abre bien ahora mismo. Soy Mhide, desarrollador web y app — ¿te comento brevemente qué habría que corregir?"
+        elif not has_site:
+            wa = f"Hola {brand}, buscando tu negocio en {city} no vi una web propia con servicios y contacto directo. Soy Mhide, desarrollador web — ¿te mando 2 ideas cortas?"
+        else:
+            wa = f"Hola {brand}, revisé tu página de {city} en móvil y vi un ajuste sencillo para facilitar reservas. ¿Quieres que te lo pase en dos líneas?"
+        ig = f"¡Hola {brand}! Pregunta rápida: ¿en {city} gestionáis reservas solo por aquí o tenéis web propia? Diseño páginas sencillas y rápidas para negocios locales."
+        fb = f"Hola equipo de {brand}, estuve viendo vuestro perfil en {city}. Soy Mhide, desarrollador web y móvil independiente.{proj_note_en} ¿Os envío 2 sugerencias breves?"
+        em_subj = f"Idea rápida para {brand}"
+        em_body = fb
+    elif lang_code == "nl":
+        if not has_site:
+            wa = f"Hallo {brand}, bij het opzoeken in {city} zag ik nog geen eigen website met diensten en contact. Ik ben Mhide, web- & app-ontwikkelaar — zal ik 2 korte ideeën sturen?"
+        else:
+            wa = f"Hallo {brand}, ik bekeek jullie site in {city} op mobiel en zag een simpel punt om aanvragen makkelijker te maken. Zal ik het kort delen?"
+        ig = f"Hoi {brand}! Korte vraag: doen jullie afspraken in {city} alleen via socials of ook via een eigen website?"
+        fb = f"Hallo team van {brand}, ik bekeek jullie pagina in {city}. Ik ben Mhide, zelfstandig web- & app-ontwikkelaar.{proj_note_en} Zal ik 2 korte verbeterideeën sturen?"
+        em_subj = f"Kort idee voor {brand}"
+        em_body = fb
+    elif lang_code == "ar":
+        if not has_site:
+            wa = f"مرحباً {brand}، عند البحث عنكم في {city} لم أجد موقعاً خاصاً يعرض الخدمات وطريقة الحجز المباشر. أنا Mhide مطوّر مواقع وتطبيقات — هل أرسل لكم فكرتين مختصرتين؟"
+        else:
+            wa = f"مرحباً {brand}، اطلعت على صفحتكم في {city} من الجوال ولاحظت تفصيلاً بسيطاً يسهل تواصل العملاء. هل تودّون أن أشاركه معكم باختصار؟"
+        ig = f"مرحباً {brand} 👋 سؤال سريع: هل تعتمدون في {city} على السوشيال ميديا فقط أم يوجد لديكم موقع خاص بالحجوزات؟"
+        fb = f"مرحباً فريق {brand}، أنا Mhide مطوّر مواقع وتطبيقات مستقل.{proj_note_en} يسعدني إرسال فكرتين مختصرتين لتسهيل الحجوزات والتواصل في {city}."
+        em_subj = f"فكرة سريعة لـ {brand}"
+        em_body = fb
+    else:
+        # English (US/GB/AE/AU/CA/etc.) — crisp, conversational, value-before-selling
+        gb = (lead.country_code or "").upper() in ("GB", "AU", "NZ", "IE")
+        colour_word = "enquiries" if gb else "inquiries"
+        if angle == "CASE_B_WEBSITE_DOWN":
+            wa = f"Hey {brand} — quick heads up, the website link listed for your {city} spot isn't loading right now. I'm Mhide, an independent web & app developer. Want me to send a quick note on what's breaking it?"
+            ig = f"Hey {brand} — tried checking your website link for {city} and it looks down on my end. Happy to help check what's causing it if you need a hand."
+            fb = f"Hi {brand} team — quick heads up that the website link for your {city} location didn't load when I checked it. I'm Mhide, an independent web developer.{proj_note_en} Let me know if you'd like me to look at restoring or replacing it."
+            em_subj = f"Heads up on {brand}'s website link"
+            em_body = fb
+        elif angle == "CASE_D_SOCIAL_ONLY":
+            wa = f"Hey {brand} — saw your {city} business runs straight off social/booking platforms without your own website. Imagine clients seeing your services, prices, and booking directly in one spot. I'm Mhide, a web developer — open to 2 quick ideas?"
+            ig = f"Hey {brand} — love the {city} page! Do you have a standalone website for prices & direct booking, or mostly running off DMs/links here?"
+            fb = f"Hi {brand} team — noticed customers searching for you in {city} land on social/booking platforms instead of your own website. I'm Mhide, an independent web developer.{proj_note_en} Would a quick 2-bullet idea for an independent booking page be useful?"
+            em_subj = f"Direct booking page for {brand}"
+            em_body = fb
+        elif angle == "CASE_A_NO_WEBSITE":
+            wa = f"Hey {brand} — searched for your {city} business and couldn't find a dedicated website for services, pricing, or quick {colour_word}. I'm Mhide, an independent web & app developer — want me to share 2 quick ideas for a clean starter site?"
+            ig = f"Hey {brand} — quick question: do you have a website for your {city} location I missed, or mostly taking {colour_word} by phone/DM?"
+            fb = f"Hi {brand} team — when someone looks up {brand} in {city}, there isn't a standalone website showing your services and making it easy to reach out. I'm Mhide, an independent web developer.{proj_note_en} Happy to send a simple 2-bullet outline if you've considered setting one up."
+            em_subj = f"Quick website idea for {brand}"
+            em_body = fb
+        elif angle == "APP":
+            wa = f"Hey {brand} — your {city} website already looks solid. Have you considered a lightweight branded iOS & Android app so repeat clients can rebook in 2 taps? I'm Mhide, a web & mobile app developer — open to a quick outline?"
+            ig = f"Hey {brand} — great setup in {city}! Have you ever thought about adding a simple branded booking app for your regulars?"
+            fb = f"Hi {brand} team — your {city} website covers first-time visitors well. I'm Mhide, an independent web & mobile app developer.{proj_note_en} Worth sending a 2-bullet thought on a lightweight repeat-booking app?"
+            em_subj = f"Mobile booking app idea for {brand}"
+            em_body = fb
+        elif is_http:
+            wa = f"Hey {brand} — quick heads up, your {city} site still loads over HTTP so browsers flag it as 'Not Secure'. I'm Mhide, a web developer — want me to send a quick note on fixing that cleanly?"
+            ig = f"Hey {brand} — quick heads up that your {city} website shows a 'Not Secure' warning in Chrome on my end. Happy to share how to fix it if helpful."
+            fb = f"Hi {brand} team — noticed your {city} website opens over HTTP ('Not Secure'). I'm Mhide, an independent web developer.{proj_note_en} Want two quick notes on securing it and tidying the mobile contact flow?"
+            em_subj = f"Not Secure warning on {brand}"
+            em_body = fb
+        else:
+            wa = f"Hey {brand} — checked your {city} website on my phone ({first_reason[0].lower() + first_reason[1:] if first_reason else 'saw a simple mobile usability tweak'}). I'm Mhide, a web developer — want 2 quick ideas to make {colour_word} easier?"
+            ig = f"Hey {brand} — checked your {city} site on mobile and spotted a quick fix that makes booking/contact simpler. Mind if I share it?"
+            fb = f"Hi {brand} team — looked through your {city} site on my phone and spotted a small improvement that would make it easier for visitors to see services and enquire. I'm Mhide, an independent web developer.{proj_note_en} Worth a quick 2-line note?"
+            em_subj = f"Mobile idea for {brand}"
+            em_body = fb
+
+    return {
+        "lead_id": lead.id,
+        "business_name": lead.business_name,
+        "language_code": lang_code,
+        "language_name": lang_name,
+        "sales_angle": angle,
+        "matched_portfolio": proj.to_dict() if proj else None,
+        "matched_portfolio_note": proj_note_plain.strip() if proj_note_plain else None,
+        "email_subject": em_subj,
+        "email_body": em_body,
+        "instagram_dm": ig,
+        "facebook_message": fb,
+        "whatsapp_message": wa,
+    }
+
+
+def build_dm_script(lead: Lead) -> str:
+    """Generate a short, localized, platform-natural WhatsApp/DM message."""
+    bundle = build_multichannel_scripts(lead)
+    return str(bundle["whatsapp_message"])
 
 
 def _format_work_links(cfg) -> str:
@@ -117,7 +239,6 @@ def build_reply_suggestion(lead: Lead | None, inbound_msg: Message) -> dict[str,
     cfg = get_settings()
     brand = lead.business_name if lead else "there"
     sentiment = (inbound_msg.sentiment or "unknown").lower()
-
     work_block = _format_work_links(cfg)
 
     if sentiment == "positive":
@@ -205,24 +326,7 @@ def build_concept_brief(lead: Lead) -> dict[str, str]:
     cfg = get_settings()
     niche = get_niche_preset(lead.niche_key)
     niche_label = niche.label if niche else lead.niche_key.replace("_", " ").title()
-    raw_reasons = lead.audit.reasons_json if (lead.audit and lead.audit.reasons_json) else []
-    redirects_soc = bool(lead.audit and lead.audit.redirects_to_social)
-    if lead.website_url and not redirects_soc:
-        reasons = [
-            r
-            for r in raw_reasons
-            if not any(
-                stale in (r or "").lower()
-                for stale in (
-                    "no website listed",
-                    "no official standalone website",
-                    "only uses a social/link-in-bio",
-                    "redirects straight to a social",
-                )
-            )
-        ]
-    else:
-        reasons = list(raw_reasons)
+    reasons = _clean_lead_reasons(lead)
 
     primary_fix = (
         reasons[0]
