@@ -3252,6 +3252,13 @@ def create_app() -> FastAPI:
             "is_gmail_address": cfg.is_gmail_address,
         }
 
+    @app.get("/ai/telemetry", tags=["analytics"])
+    def get_ai_telemetry() -> dict[str, Any]:
+        """Privacy-safe AI reliability, token, cost, latency, repair, fallback, and cache telemetry."""
+        from app.services.ai_reliability import ai_telemetry
+
+        return ai_telemetry.summary()
+
     @app.get("/email/diagnostics", tags=["outreach"])
     def email_delivery_diagnostics(db: Session = Depends(get_db)) -> dict[str, Any]:
         """Read-only diagnostics for SMTP connectivity, failed/bounced reasons & Gmail API OAuth readiness."""

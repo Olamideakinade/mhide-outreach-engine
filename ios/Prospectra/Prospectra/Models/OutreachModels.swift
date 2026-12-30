@@ -446,6 +446,68 @@ struct LeadLanguageResponse: Codable {
     }
 }
 
+struct IntelligenceConfirmedFacts: Codable {
+    let businessName: String?
+    let location: String?
+    let whatTheyDo: String?
+    let targetCustomers: String?
+    let digitalPresenceSummary: String?
+    let websiteStatus: String?
+    let bookingAndContactSystems: [String]?
+    let verifiedStrengths: [String]?
+    let verifiedWeaknesses: [String]?
+    let uncertaintiesAndMissing: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case location
+        case businessName = "business_name"
+        case whatTheyDo = "what_they_do"
+        case targetCustomers = "target_customers"
+        case digitalPresenceSummary = "digital_presence_summary"
+        case websiteStatus = "website_status"
+        case bookingAndContactSystems = "booking_and_contact_systems"
+        case verifiedStrengths = "verified_strengths"
+        case verifiedWeaknesses = "verified_weaknesses"
+        case uncertaintiesAndMissing = "uncertainties_and_missing"
+    }
+}
+
+struct IntelligenceRecommendations: Codable {
+    let recommendedService: String?
+    let whyRelevant: String?
+    let outreachAngle: String?
+    let skipRecommended: Bool?
+    let skipReason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case recommendedService = "recommended_service"
+        case whyRelevant = "why_relevant"
+        case outreachAngle = "outreach_angle"
+        case skipRecommended = "skip_recommended"
+        case skipReason = "skip_reason"
+    }
+}
+
+struct IntelligenceCardResponse: Codable {
+    let leadId: Int?
+    let cacheHit: Bool?
+    let sourceMode: String?
+    let confidenceScore: Int?
+    let stale: Bool?
+    let confirmedFacts: IntelligenceConfirmedFacts?
+    let aiRecommendations: IntelligenceRecommendations?
+
+    enum CodingKeys: String, CodingKey {
+        case stale
+        case leadId = "lead_id"
+        case cacheHit = "cache_hit"
+        case sourceMode = "source_mode"
+        case confidenceScore = "confidence_score"
+        case confirmedFacts = "confirmed_facts"
+        case aiRecommendations = "ai_recommendations"
+    }
+}
+
 enum LocalTimeHelper {
     static let supportedLanguages: [(code: String, label: String)] = [
         ("en", "EN"), ("fr", "FR"), ("de", "DE"),

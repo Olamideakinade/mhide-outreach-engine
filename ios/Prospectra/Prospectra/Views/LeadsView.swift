@@ -511,6 +511,7 @@ private struct LeadDetailSheet: View {
 
     @State private var dmScript: DMScriptResponse?
     @State private var multichannel: MultichannelScriptsResponse?
+    @State private var intelCard: IntelligenceCardResponse?
     @State private var selectedChannel: String = "whatsapp" // whatsapp | email | ig | fb
     @State private var quickEmailDraft: QuickEmailDraft?
     @State private var busyAction: String?
@@ -609,6 +610,88 @@ private struct LeadDetailSheet: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(ProspectraPalette.emerald)
                                 .padding(.horizontal, 4)
+                        }
+
+                        // Cached AI Business Intelligence Card (Confirmed Facts vs Recommendations)
+                        if let card = intelCard, let facts = card.confirmedFacts, let recs = card.aiRecommendations {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Text("BUSINESS INTELLIGENCE")
+                                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                        .tracking(1)
+                                        .foregroundStyle(ProspectraPalette.textMuted)
+                                    if let conf = card.confidenceScore {
+                                        Text("\(conf)%")
+                                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(ProspectraPalette.emerald)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(ProspectraPalette.emerald.opacity(0.14)))
+                                    }
+                                    Text((card.cacheHit == true) ? "CACHED" : "FRESH")
+                                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white.opacity(0.8))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                                    Spacer()
+                                    Button {
+                                        refreshIntel()
+                                    } label: {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(.white.opacity(0.85))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(busyAction != nil)
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("CONFIRMED FACTS")
+                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(.white.opacity(0.6))
+                                    if let what = facts.whatTheyDo, !what.isEmpty {
+                                        Text("• \(what)")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(ProspectraPalette.textPrimary.opacity(0.9))
+                                    }
+                                    if let presence = facts.digitalPresenceSummary, !presence.isEmpty {
+                                        Text("• \(presence)")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(ProspectraPalette.textSecondary)
+                                    }
+                                    if let systems = facts.bookingAndContactSystems, !systems.isEmpty {
+                                        Text("• Contact: \(systems.joined(separator: ", "))")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(ProspectraPalette.textSecondary)
+                                    }
+                                    if let missing = facts.uncertaintiesAndMissing, !missing.isEmpty {
+                                        Text("• Uncertain: \(missing[0])")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(ProspectraPalette.amber)
+                                    }
+                                }
+
+                                Divider().background(Color.white.opacity(0.06))
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("AI RECOMMENDATION")
+                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle((recs.skipRecommended == true) ? ProspectraPalette.amber : ProspectraPalette.emerald)
+                                    if let svc = recs.recommendedService, !svc.isEmpty {
+                                        Text(svc)
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    if let why = recs.whyRelevant, !why.isEmpty {
+                                        Text(why)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(ProspectraPalette.textSecondary)
+                                            .lineLimit(3)
+                                    }
+                                }
+                            }
+                            .designerCard(radius: 20, padding: 14)
                         }
 
                         // Auto-Detected Language Indicator (Zero Manual Selection) + Local Time Window
@@ -929,8 +1012,10 @@ private struct LeadDetailSheet: View {
         .task {
             async let dmTask = try? api.fetchDMScript(leadId: lead.id)
             async let mcTask = try? api.fetchMultichannelScripts(leadId: lead.id)
+            async let icTask = try? api.fetchIntelligenceCard(leadId: lead.id)
             dmScript = await dmTask
             multichannel = await mcTask
+            intelCard = await icTask
         }
         .sheet(item: $quickEmailDraft) { qd in
             QuickSendEmailSheet(draft: qd) { sentTo in
@@ -1168,6 +1253,22 @@ private struct LeadDetailSheet: View {
                         .background(Capsule().fill(ProspectraPalette.surfaceHigh))
                 }
             }
+        }
+    }
+
+    private func refreshIntel() {
+        busyAction = "intel"
+        Haptics.impact()
+        Task {
+            do {
+                intelCard = try await api.refreshIntelligenceCard(leadId: lead.id)
+                Haptics.success()
+                feedback = "Intelligence card refreshed"
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
         }
     }
 

@@ -206,6 +206,15 @@ async def _try_gemini_enrichment(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Optional concise Gemini enrichment strictly constrained to confirmed_facts (never invents facts)."""
+    import time as _time
+    from app.services.ai_reliability import (
+        DOSSIER_GEMINI_SCHEMA,
+        DossierEnrichmentSchema,
+        ai_telemetry,
+        check_unsupported_claims,
+        extract_gemini_usage,
+    )
+
     if not api_key.strip():
         return card, None
     facts_blob = json.dumps(card["confirmed_facts"], ensure_ascii=False)
@@ -223,31 +232,65 @@ async def _try_gemini_enrichment(
         "generationConfig": {
             "temperature": 0.25,
             "responseMimeType": "application/json",
+            "responseSchema": DOSSIER_GEMINI_SCHEMA,
             "maxOutputTokens": 400,
         },
     }
+    t0 = _time.monotonic()
+    in_tok = 0
+    out_tok = 0
+    val_failed = False
+    halluc_flagged = False
     try:
         async with httpx.AsyncClient(timeout=15.0, transport=transport) as client:
             resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
             resp.raise_for_status()
             data = resp.json()
+            in_tok, out_tok = extract_gemini_usage(data)
             parts = data["candidates"][0]["content"]["parts"]
             raw = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-            parsed = json.loads(raw)
-            if not isinstance(parsed, dict):
-                return card, None
+            try:
+                parsed = DossierEnrichmentSchema.model_validate(json.loads(raw))
+            except Exception as v_exc:
+                val_failed = True
+                raise ValueError(f"Dossier schema validation failed: {v_exc}") from v_exc
+
+            ws_status = str(card["confirmed_facts"].get("website_status") or "")
+            combined = f"{parsed.what_they_do_summary} {parsed.target_customers_refined} {parsed.why_service_is_relevant}"
+            unsupported = check_unsupported_claims(combined, website_status=ws_status)
+            if unsupported:
+                halluc_flagged = True
+                raise ValueError(f"Unsupported AI claim rejected: {'; '.join(unsupported)}")
+
             recs = dict(card["ai_recommendations"])
-            if isinstance(parsed.get("why_service_is_relevant"), str) and parsed["why_service_is_relevant"].strip():
-                recs["why_relevant"] = parsed["why_service_is_relevant"].strip()[:320]
-            if isinstance(parsed.get("what_they_do_summary"), str) and parsed["what_they_do_summary"].strip():
-                recs["business_summary"] = parsed["what_they_do_summary"].strip()[:240]
-            if isinstance(parsed.get("target_customers_refined"), str) and parsed["target_customers_refined"].strip():
-                recs["target_customers_refined"] = parsed["target_customers_refined"].strip()[:180]
+            recs["why_relevant"] = parsed.why_service_is_relevant
+            recs["business_summary"] = parsed.what_they_do_summary
+            recs["target_customers_refined"] = parsed.target_customers_refined
             card["ai_recommendations"] = recs
             card["source_mode"] = "gemini_enriched"
             card["model_used"] = model
+            ai_telemetry.record(
+                operation="dossier_enrichment",
+                model=model,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                latency_ms=(_time.monotonic() - t0) * 1000.0,
+                success=True,
+            )
             return card, model
     except Exception as exc:
+        ai_telemetry.record(
+            operation="dossier_enrichment",
+            model=model,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            latency_ms=(_time.monotonic() - t0) * 1000.0,
+            success=False,
+            validation_failed=val_failed,
+            hallucination_flagged=halluc_flagged,
+            used_fallback=True,
+            error_category="hallucination" if halluc_flagged else ("validation" if val_failed else "api_error"),
+        )
         logger.info("Optional Gemini dossier enrichment skipped for lead %s: %s", lead.id, str(exc)[:180])
         return card, None
 
@@ -261,14 +304,18 @@ def get_cached_intelligence_card(
     cached = meta.get("ai_dossier")
     current_hash = compute_dossier_source_hash(lead)
 
+    from app.services.ai_reliability import ai_telemetry
+
     if (
         isinstance(cached, dict)
         and cached.get("schema_version") == DOSSIER_SCHEMA_VERSION
         and cached.get("source_hash") == current_hash
         and not cached.get("stale")
     ):
+        ai_telemetry.record_cache("dossier", hit=True)
         return cached, True
 
+    ai_telemetry.record_cache("dossier", hit=False)
     card = _build_base_intelligence_card(db, lead)
     meta["ai_dossier"] = card
     lead.metadata_json = meta

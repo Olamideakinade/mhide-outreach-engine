@@ -1035,11 +1035,21 @@ class GeminiCopywriter(CopywriterAdapter):
             if fm not in models_to_try:
                 models_to_try.append(fm)
 
+        import time as _time
+        from app.services.ai_reliability import (
+            OUTREACH_GEMINI_SCHEMA,
+            OutreachSequenceResponseSchema,
+            ai_telemetry,
+            check_unsupported_claims,
+            extract_gemini_usage,
+        )
+
         payload = {
             "contents": [{"parts": [{"text": _build_llm_prompt(ctx)}]}],
             "generationConfig": {
                 "temperature": 0.45,
                 "responseMimeType": "application/json",
+                "responseSchema": OUTREACH_GEMINI_SCHEMA,
                 "thinkingConfig": {"thinkingBudget": 1024},
             },
         }
@@ -1047,27 +1057,66 @@ class GeminiCopywriter(CopywriterAdapter):
         async with httpx.AsyncClient(
             timeout=self.timeout_seconds, transport=self._transport
         ) as client:
-            for model_name in models_to_try:
+            retry_count = 0
+            for model_idx, model_name in enumerate(models_to_try):
+                if model_idx > 0:
+                    retry_count += 1
                 url = (
                     f"https://generativelanguage.googleapis.com/v1beta/models/"
                     f"{model_name}:generateContent"
                 )
+                t0 = _time.monotonic()
+                in_tok = 0
+                out_tok = 0
+                val_failed = False
+                halluc_flagged = False
+                rep_attempted = False
+                rep_succeeded = False
                 try:
                     resp = await client.post(
                         url, headers={"x-goog-api-key": self.api_key}, json=payload
                     )
                     resp.raise_for_status()
                     data = resp.json()
+                    in_tok, out_tok = extract_gemini_usage(data)
                     parts = data["candidates"][0]["content"]["parts"]
                     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-                    drafts, brief = _parse_llm_response(text)
 
-                    # Second-pass Fact & Consistency Verifier: auto-repair if any violation caught
+                    # Strict Pydantic validation (with legacy list fallback only if dict missing brief)
+                    parsed_obj = json.loads(
+                        re.sub(r"\s*```$", "", re.sub(r"^```(?:json)?\s*", "", text.strip()))
+                    )
+                    if isinstance(parsed_obj, dict) and "emails" in parsed_obj:
+                        try:
+                            validated = OutreachSequenceResponseSchema.model_validate(parsed_obj)
+                            drafts = [DraftEmail(step=e.step, subject=e.subject, body=e.body) for e in validated.emails]
+                            brief = {
+                                "business_understanding": validated.business_understanding,
+                                "research_findings": validated.research_findings,
+                                "opportunity": validated.opportunity,
+                                "recommendation": validated.recommendation,
+                                "recommendation_reason": validated.recommendation_reason,
+                            }
+                        except Exception as v_exc:
+                            val_failed = True
+                            raise ValueError(f"Schema validation failed: {v_exc}") from v_exc
+                    else:
+                        drafts, brief = _parse_llm_response(text)
+
+                    # Second-pass Fact, Hallucination & Consistency Verifier (AT MOST 1 repair attempt!)
                     problems = _check_drafts_consistency(drafts, ctx)
+                    ws_hint = "NO_WEBSITE_FOUND" if not ctx.website_url else "WORKING"
+                    for d in drafts:
+                        u_issues = check_unsupported_claims(f"{d.subject} {d.body}", website_status=ws_hint)
+                        if u_issues:
+                            halluc_flagged = True
+                            problems.extend(u_issues)
+
                     if problems and (not brief or brief.get("recommendation") != "SKIP"):
+                        rep_attempted = True
                         repair_prompt = (
                             _build_llm_prompt(ctx)
-                            + "\n\nSECOND-PASS FACT & LINT CRITIQUE — FIX THESE EXACT VIOLATIONS IN YOUR PREVIOUS DRAFT:\n"
+                            + "\n\nSECOND-PASS FACT & LINT CRITIQUE — FIX THESE EXACT VIOLATIONS WITHOUT INVENTING NEW FACTS:\n"
                             + "\n".join(f"- {p}" for p in problems)
                             + f"\n\nPREVIOUS JSON TO FIX:\n{text}"
                         )
@@ -1079,22 +1128,60 @@ class GeminiCopywriter(CopywriterAdapter):
                                 "generationConfig": {
                                     "temperature": 0.35,
                                     "responseMimeType": "application/json",
+                                    "responseSchema": OUTREACH_GEMINI_SCHEMA,
                                     "thinkingConfig": {"thinkingBudget": 512},
                                 },
                             },
                         )
                         if rep_resp.status_code == 200:
-                            rep_parts = rep_resp.json()["candidates"][0]["content"]["parts"]
+                            rep_data = rep_resp.json()
+                            r_in, r_out = extract_gemini_usage(rep_data)
+                            in_tok += r_in
+                            out_tok += r_out
+                            rep_parts = rep_data["candidates"][0]["content"]["parts"]
                             rep_text = "".join(p.get("text", "") for p in rep_parts if isinstance(p, dict))
-                            drafts, brief_rep = _parse_llm_response(rep_text)
+                            rep_drafts, brief_rep = _parse_llm_response(rep_text)
+                            rep_probs = _check_drafts_consistency(rep_drafts, ctx)
+                            if not rep_probs:
+                                rep_succeeded = True
+                            drafts = rep_drafts
                             if brief_rep:
                                 brief = brief_rep
 
                     self.last_brief = brief or build_factual_brief(ctx)
                     self.last_model_used = model_name
+                    ai_telemetry.record(
+                        operation="outreach_sequence",
+                        model=model_name,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        latency_ms=(_time.monotonic() - t0) * 1000.0,
+                        success=True,
+                        validation_failed=val_failed,
+                        hallucination_flagged=halluc_flagged,
+                        repair_attempted=rep_attempted,
+                        repair_succeeded=rep_succeeded,
+                        retry_count=retry_count,
+                    )
                     return drafts
                 except Exception as exc:
                     last_exc = exc
+                    err_cat = "rate_limit" if "429" in str(exc) else ("timeout" if isinstance(exc, httpx.TimeoutException) else ("validation" if val_failed else "api_error"))
+                    ai_telemetry.record(
+                        operation="outreach_sequence",
+                        model=model_name,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        latency_ms=(_time.monotonic() - t0) * 1000.0,
+                        success=False,
+                        validation_failed=val_failed,
+                        hallucination_flagged=halluc_flagged,
+                        repair_attempted=rep_attempted,
+                        repair_succeeded=False,
+                        retry_count=1 if model_idx > 0 else 0,
+                        used_fallback=(model_idx == len(models_to_try) - 1),
+                        error_category=err_cat,
+                    )
                     error = str(exc).replace(self.api_key, "[redacted]")[:240]
                     logger.info("Gemini model '%s' failed (%s); trying next.", model_name, error)
                     continue
