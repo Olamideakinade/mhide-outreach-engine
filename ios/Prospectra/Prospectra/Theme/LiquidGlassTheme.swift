@@ -108,9 +108,10 @@ struct DesignerCardModifier: ViewModifier {
     var radius: CGFloat = 22
     var padding: CGFloat = 18
     var accent: Color? = nil
-    @State private var rimBreath = false
 
     func body(content: Content) -> some View {
+        // Static refined titanium rim: identical visual look without spawning 80+ infinite
+        // repeatForever border animations inside scrolling lists (major 120Hz scroll win).
         content
             .padding(padding)
             .background(
@@ -121,7 +122,7 @@ struct DesignerCardModifier: ViewModifier {
                             .strokeBorder(
                                 LinearGradient(
                                     colors: [
-                                        (accent ?? Color.white).opacity(rimBreath ? 0.20 : 0.10),
+                                        (accent ?? Color.white).opacity(0.14),
                                         Color.white.opacity(0.03)
                                     ],
                                     startPoint: .topLeading,
@@ -131,11 +132,6 @@ struct DesignerCardModifier: ViewModifier {
                             )
                     )
             )
-            .onAppear {
-                withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
-                    rimBreath = true
-                }
-            }
     }
 }
 

@@ -20,8 +20,10 @@ struct CampaignsView: View {
     @State private var toast: String?
     @State private var jobPollTask: Task<Void, Never>?
     @State private var shimmerPhase: CGFloat = -0.75
+    @State private var cachedTotals: (leads: Int, drafts: Int, active: Int) = (0, 0, 0)
+    @State private var didHydrateCache = false
 
-    private let steps: [(String, String, String)] = [
+    private static let stepDefs: [(String, String, String)] = [
         ("discover", "Discover", "magnifyingglass"),
         ("scan", "Audit", "globe.badge.chevron.backward"),
         ("enrich-reviews", "Reviews", "star.fill"),
@@ -54,28 +56,31 @@ struct CampaignsView: View {
                             emptyCampaignsCard
                                 .staggerEntrance(index: 0)
                         } else {
-                            // Summary Strip
+                            // Summary Strip (precomputed totals — zero repeated O(N) reduce on every tick)
                             statsStrip
-                                .staggerEntrance(index: 0)
 
-                            // Campaign Cards
+                            // Equatable Campaign Cards (skip re-diffing unaffected rows + no per-row shimmer/3D!)
                             LazyVStack(spacing: 12) {
-                                ForEach(Array(campaigns.enumerated()), id: \.element.id) { idx, camp in
+                                let runningCampaignId = (activeJob != nil && !activeJob!.isFinished) ? activeJob!.campaignId : nil
+                                ForEach(campaigns) { camp in
                                     SwipeActionsRow(
                                         onDelete: { deleteCampaign(camp) }
                                     ) {
-                                        campaignCard(camp)
+                                        CampaignCardRow(
+                                            camp: camp,
+                                            isThisRunning: runningCampaignId == camp.id,
+                                            onRunPipeline: { launchPipeline(for: camp) },
+                                            onRunStep: { stepKey, title in launchStep(for: camp, step: stepKey, label: title) },
+                                            onDelete: { deleteCampaign(camp) }
+                                        )
+                                        .equatable()
                                     }
-                                    .staggerEntrance(index: min(idx + 1, 7))
-                                    .creativeScrollMotion()
                                 }
                             }
                         }
 
                         if !recentJobs.isEmpty {
                             recentJobsSection
-                                .staggerEntrance(index: 3)
-                                .creativeScrollMotion()
                         }
                     }
                     .padding(.horizontal, 18)
@@ -121,11 +126,26 @@ struct CampaignsView: View {
             }
         }
         .task {
-            await loadAll()
+            // Instant first frame from in-memory cache (0ms perceived open), then silent refresh
+            if !didHydrateCache {
+                didHydrateCache = true
+                if !api.cachedCampaigns.isEmpty {
+                    campaigns = api.cachedCampaigns
+                    recomputeTotals()
+                    isLoading = false
+                }
+                if let p = api.cachedPresets {
+                    presets = p
+                }
+                if !api.cachedRecentJobs.isEmpty {
+                    recentJobs = api.cachedRecentJobs
+                }
+            }
             if openBuilderOnAppear {
-                try? await Task.sleep(nanoseconds: 220_000_000)
+                try? await Task.sleep(nanoseconds: 140_000_000)
                 showBuilder = true
             }
+            await loadAll()
         }
         .onDisappear {
             jobPollTask?.cancel()
@@ -286,15 +306,21 @@ struct CampaignsView: View {
     // MARK: - Stats Strip
 
     private var statsStrip: some View {
-        let totalLeads = campaigns.reduce(0) { $0 + $1.leadCount }
-        let totalDrafts = campaigns.reduce(0) { $0 + ($1.draftCount ?? 0) }
-        let totalActive = campaigns.reduce(0) { $0 + ($1.approvedActiveCount ?? 0) }
-
-        return HStack(spacing: 10) {
-            miniStat("Leads", value: totalLeads, color: .white)
-            miniStat("Drafts", value: totalDrafts, color: ProspectraPalette.amber)
-            miniStat("Active", value: totalActive, color: ProspectraPalette.emerald)
+        HStack(spacing: 10) {
+            miniStat("Leads", value: cachedTotals.leads, color: .white)
+            miniStat("Drafts", value: cachedTotals.drafts, color: ProspectraPalette.amber)
+            miniStat("Active", value: cachedTotals.active, color: ProspectraPalette.emerald)
         }
+    }
+
+    private func recomputeTotals() {
+        var leads = 0, drafts = 0, active = 0
+        for c in campaigns {
+            leads += c.leadCount
+            drafts += (c.draftCount ?? 0)
+            active += (c.approvedActiveCount ?? 0)
+        }
+        cachedTotals = (leads, drafts, active)
     }
 
     private func miniStat(_ label: String, value: Int, color: Color) -> some View {
@@ -311,126 +337,6 @@ struct CampaignsView: View {
         }
         .frame(maxWidth: .infinity)
         .designerCard(radius: 16, padding: 12)
-    }
-
-    // MARK: - Campaign Card
-
-    private func campaignCard(_ camp: CampaignItem) -> some View {
-        let isThisRunning = activeJob != nil && !activeJob!.isFinished && activeJob!.campaignId == camp.id
-        let appReady = isMobileAppNiche(camp.nicheKey)
-
-        return VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(ProspectraPalette.surfaceHigh)
-                        .frame(width: 44, height: 44)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                        )
-                    Text(camp.countryCode.uppercased())
-                        .font(.system(size: 12.5, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(camp.name)
-                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text("\(camp.city) · \(camp.dailyCap)/day")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(ProspectraPalette.textSecondary)
-                        if appReady {
-                            PillTag(text: "WEB + APP", color: .white)
-                        }
-                    }
-                }
-
-                Spacer()
-
-                Button {
-                    deleteCampaign(camp)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(ProspectraPalette.coral.opacity(0.85))
-                        .padding(8)
-                        .background(Circle().fill(ProspectraPalette.coral.opacity(0.12)))
-                }
-                .buttonStyle(TactileButtonStyle())
-            }
-
-            // Metrics Row
-            HStack(spacing: 8) {
-                PillTag(text: "\(camp.leadCount) leads", color: .white)
-                if let d = camp.draftCount, d > 0 {
-                    PillTag(text: "\(d) draft", color: ProspectraPalette.amber)
-                }
-                if let a = camp.approvedActiveCount, a > 0 {
-                    PillTag(text: "\(a) active", color: ProspectraPalette.emerald)
-                }
-                Spacer()
-                Text(camp.timezone.split(separator: "/").last.map(String.init) ?? camp.timezone)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(ProspectraPalette.textMuted)
-            }
-
-            // Primary Full Pipeline Button
-            Button {
-                launchPipeline(for: camp)
-            } label: {
-                HStack(spacing: 8) {
-                    if isThisRunning {
-                        OrbitalRadarRing(size: 16, color: .black)
-                    } else {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11.5, weight: .black))
-                            .foregroundStyle(ProspectraPalette.modernGreenDeep)
-                    }
-                    Text(isThisRunning ? "Running Full Pipeline…" : "Run Full Pipeline (Generate All)")
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                }
-                .foregroundStyle(Color.black)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11.5)
-                .background(Capsule().fill(Color.white))
-                .metallicShimmer()
-            }
-            .buttonStyle(TactileButtonStyle())
-            .disabled(isThisRunning)
-
-            // Granular Step Generator Buttons
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(steps, id: \.0) { stepKey, title, icon in
-                        Button {
-                            launchStep(for: camp, step: stepKey, label: title)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: icon)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(title)
-                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            }
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7.5)
-                            .background(
-                                Capsule()
-                                    .fill(ProspectraPalette.surfaceHigh)
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7))
-                            )
-                        }
-                        .buttonStyle(TactileButtonStyle(scale: 0.93))
-                        .disabled(isThisRunning)
-                    }
-                }
-            }
-        }
-        .designerCard(radius: 22, padding: 16)
     }
 
     // MARK: - Empty Card
@@ -518,24 +424,25 @@ struct CampaignsView: View {
 
     // MARK: - Helpers & Actions
 
-    private func isMobileAppNiche(_ key: String) -> Bool {
-        let appFriendly = ["dentist", "med_spa", "salon_spa", "clinic", "gym_fitness", "boutique_hotel", "restaurant", "real_estate"]
-        return appFriendly.contains(key.lowercased())
-    }
-
     private func loadAll() async {
         isLoading = campaigns.isEmpty
         async let campsTask = api.fetchCampaigns()
-        async let presetsTask = api.fetchPresets()
         async let jobsTask = api.fetchRecentJobs(limit: 8)
+        let shouldFetchPresets = (presets == nil && api.cachedPresets == nil)
+
+        if shouldFetchPresets {
+            Task {
+                if let p = try? await api.fetchPresets() {
+                    await MainActor.run { presets = p }
+                }
+            }
+        } else if presets == nil {
+            presets = api.cachedPresets
+        }
 
         if let c = try? await campsTask {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                campaigns = c
-            }
-        }
-        if presets == nil, let p = try? await presetsTask {
-            presets = p
+            campaigns = c
+            recomputeTotals()
         }
         if let j = try? await jobsTask {
             recentJobs = j
@@ -586,9 +493,8 @@ struct CampaignsView: View {
                 if Task.isCancelled { break }
                 if let status = try? await api.fetchJobStatus(jobId: jobId) {
                     await MainActor.run {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                            activeJob = status
-                        }
+                        // Avoid wrapping full CampaignsView body in spring animation every tick
+                        activeJob = status
                     }
                     if status.isFinished {
                         await MainActor.run {
@@ -605,7 +511,7 @@ struct CampaignsView: View {
                         break
                     }
                 }
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
             }
         }
     }
@@ -614,7 +520,9 @@ struct CampaignsView: View {
         Haptics.warning()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
             campaigns.removeAll { $0.id == camp.id }
+            recomputeTotals()
         }
+        api.cachedCampaigns = campaigns
         Task {
             do {
                 try await api.deleteCampaign(id: camp.id, protectApproved: true)
@@ -651,6 +559,142 @@ struct CampaignsView: View {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             withAnimation { toast = nil }
         }
+    }
+}
+
+// MARK: - Equatable Campaign Row (Zero per-row shimmer / 3D transform / redundant re-renders)
+
+private struct CampaignCardRow: View, Equatable {
+    let camp: CampaignItem
+    let isThisRunning: Bool
+    let onRunPipeline: () -> Void
+    let onRunStep: (String, String) -> Void
+    let onDelete: () -> Void
+
+    static func == (lhs: CampaignCardRow, rhs: CampaignCardRow) -> Bool {
+        lhs.camp == rhs.camp && lhs.isThisRunning == rhs.isThisRunning
+    }
+
+    private static let appFriendlyKeys: Set<String> = [
+        "dentist", "med_spa", "salon_spa", "clinic", "gym_fitness", "boutique_hotel", "restaurant", "real_estate"
+    ]
+
+    private static let stepDefs: [(String, String, String)] = [
+        ("discover", "Discover", "magnifyingglass"),
+        ("scan", "Audit", "globe.badge.chevron.backward"),
+        ("enrich-reviews", "Reviews", "star.fill"),
+        ("find-emails", "Emails", "at"),
+        ("generate-drafts", "Drafts", "sparkles"),
+    ]
+
+    var body: some View {
+        let appReady = Self.appFriendlyKeys.contains(camp.nicheKey.lowercased())
+        let tzShort = camp.timezone.split(separator: "/").last.map(String.init) ?? camp.timezone
+
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(ProspectraPalette.surfaceHigh)
+                        .frame(width: 44, height: 44)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                        )
+                    Text(camp.countryCode.uppercased())
+                        .font(.system(size: 12.5, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(camp.name)
+                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text("\(camp.city) · \(camp.dailyCap)/day")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(ProspectraPalette.textSecondary)
+                        if appReady {
+                            PillTag(text: "WEB + APP", color: .white)
+                        }
+                    }
+                }
+
+                Spacer()
+
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(ProspectraPalette.coral.opacity(0.85))
+                        .padding(8)
+                        .background(Circle().fill(ProspectraPalette.coral.opacity(0.12)))
+                }
+                .buttonStyle(TactileButtonStyle())
+            }
+
+            HStack(spacing: 8) {
+                PillTag(text: "\(camp.leadCount) leads", color: .white)
+                if let d = camp.draftCount, d > 0 {
+                    PillTag(text: "\(d) draft", color: ProspectraPalette.amber)
+                }
+                if let a = camp.approvedActiveCount, a > 0 {
+                    PillTag(text: "\(a) active", color: ProspectraPalette.emerald)
+                }
+                Spacer()
+                Text(tzShort)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(ProspectraPalette.textMuted)
+            }
+
+            Button(action: onRunPipeline) {
+                HStack(spacing: 8) {
+                    if isThisRunning {
+                        OrbitalRadarRing(size: 16, color: .black)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 11.5, weight: .black))
+                            .foregroundStyle(ProspectraPalette.modernGreenDeep)
+                    }
+                    Text(isThisRunning ? "Running Full Pipeline…" : "Run Full Pipeline (Generate All)")
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                }
+                .foregroundStyle(Color.black)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11.5)
+                .background(Capsule().fill(Color.white))
+            }
+            .buttonStyle(TactileButtonStyle())
+            .disabled(isThisRunning)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(Self.stepDefs, id: \.0) { stepKey, title, icon in
+                        Button {
+                            onRunStep(stepKey, title)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: icon)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(title)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7.5)
+                            .background(
+                                Capsule()
+                                    .fill(ProspectraPalette.surfaceHigh)
+                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7))
+                            )
+                        }
+                        .buttonStyle(TactileButtonStyle(scale: 0.93))
+                        .disabled(isThisRunning)
+                    }
+                }
+            }
+        }
+        .designerCard(radius: 22, padding: 16)
     }
 }
 

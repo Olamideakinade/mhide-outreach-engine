@@ -36,6 +36,12 @@ final class APIClient: ObservableObject {
     @Published var latestOverview: OverviewResponse? = nil
     @Published var islandAlert: String? = nil
 
+    // Lightweight in-memory Campaign Studio cache (instant open + silent background refresh)
+    var cachedCampaigns: [CampaignItem] = []
+    var cachedPresets: PresetsResponse? = nil
+    var cachedRecentJobs: [JobStatusResponse] = []
+    var cachedCampaignsAt: Date? = nil
+
     private var passcode: String {
         KeychainStore.load(key: "dashboard_passcode") ?? ""
     }
@@ -462,11 +468,16 @@ final class APIClient: ObservableObject {
     // MARK: - Campaigns & Self-Serve Generation Studio
 
     func fetchPresets() async throws -> PresetsResponse {
-        try await request("GET", path: "/presets")
+        let res: PresetsResponse = try await request("GET", path: "/presets")
+        cachedPresets = res
+        return res
     }
 
     func fetchCampaigns() async throws -> [CampaignItem] {
-        try await request("GET", path: "/campaigns")
+        let res: [CampaignItem] = try await request("GET", path: "/campaigns")
+        cachedCampaigns = res
+        cachedCampaignsAt = Date()
+        return res
     }
 
     func createCampaign(
@@ -517,6 +528,8 @@ final class APIClient: ObservableObject {
     }
 
     func fetchRecentJobs(limit: Int = 8) async throws -> [JobStatusResponse] {
-        try await request("GET", path: "/jobs?limit=\(limit)")
+        let res: [JobStatusResponse] = try await request("GET", path: "/jobs?limit=\(limit)")
+        cachedRecentJobs = res
+        return res
     }
 }

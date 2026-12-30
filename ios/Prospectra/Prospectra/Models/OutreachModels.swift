@@ -837,7 +837,7 @@ enum FetchedDateFormatter {
 
 // MARK: - Campaigns, Presets & Live Background Generation Jobs
 
-struct CampaignItem: Codable, Identifiable {
+struct CampaignItem: Codable, Identifiable, Equatable {
     let id: Int
     let name: String
     let countryCode: String
