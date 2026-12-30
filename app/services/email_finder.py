@@ -1194,7 +1194,7 @@ async def run_email_finding(
         select(Lead)
         .where(
             Lead.campaign_id == campaign_id,
-            Lead.status.in_(("qualified", "warm")),
+            Lead.status.in_(("qualified", "warm", "no_email")),
         )
         .order_by(
             Lead.id.in_(already_has_valid_primary).asc(),
@@ -1217,6 +1217,10 @@ async def run_email_finding(
             verifier=active_verifier,
             transport=transport,
         )
+        # Recompute unified 5-factor qualification immediately after contact discovery
+        from app.services.qualification import apply_unified_qualification
+
+        apply_unified_qualification(db, lead, update_lead_status=True)
         db.commit()
         summary.processed += 1
         summary.contacts_saved += saved

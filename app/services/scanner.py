@@ -531,6 +531,7 @@ class ScanSummary:
     scanned: int = 0
     hot: int = 0
     warm: int = 0
+    unreachable: int = 0
     skipped: int = 0
     chains_skipped: int = 0
     errors: int = 0
@@ -1708,17 +1709,14 @@ def persist_lead_audit(
     meta["pages_inspected"] = result.pages_inspected
     meta["detected_language"] = result.detected_language
     meta["detected_language_name"] = result.detected_language_name
-    meta["qualification"] = build_qualification_breakdown(lead, result)
     lead.metadata_json = meta
 
-    if result.need_bucket == "hot":
-        if lead.status in ("new", "warm", "skipped"):
-            lead.status = "qualified"
-    elif result.need_bucket == "warm":
-        if lead.status in ("new", "skipped"):
-            lead.status = "warm"
-    else:
-        lead.status = "skipped"
+    # Phase 1 (P0.2): Single authoritative 5-factor qualification engine
+    # Ensures need_score, need_bucket, qualification_label, and qualification_reason NEVER conflict
+    # and unreachable leads NEVER become HOT.
+    from app.services.qualification import apply_unified_qualification
+
+    apply_unified_qualification(db, lead, audit=existing, update_lead_status=True)
 
     return existing
 
@@ -1795,10 +1793,12 @@ async def run_campaign_scan(
 
         persist_lead_audit(db, lead, result)
         db.commit()
-        if result.need_bucket == "hot":
+        if lead.need_bucket == "hot":
             summary.hot += 1
-        elif result.need_bucket == "warm":
+        elif lead.need_bucket == "warm":
             summary.warm += 1
+        elif lead.need_bucket == "unreachable":
+            summary.unreachable += 1
         else:
             summary.skipped += 1
             if result.is_corporate_chain:

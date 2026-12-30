@@ -212,7 +212,9 @@ def test_scanner_audit_lead_cases(tmp_path: Path) -> None:
             )
         )
         assert summary.scanned == 4
-        assert summary.hot == 3
+        assert summary.hot == 0
+        assert summary.warm == 2  # social_only + redirect_ig have social DM routes
+        assert summary.unreachable == 1  # no_site has zero contact routes
         assert summary.skipped == 1
         assert summary.chains_skipped == 1
 
@@ -236,10 +238,11 @@ def test_scanner_audit_lead_cases(tmp_path: Path) -> None:
         db.refresh(social_only)
         db.refresh(chain)
         db.refresh(redirect_ig)
-        assert no_site.need_score == 85 and no_site.status == "qualified"
-        assert social_only.need_score == 90 and social_only.status == "qualified"
-        assert chain.need_score == 0 and chain.status == "skipped"
-        assert redirect_ig.need_score == 75 and redirect_ig.audit.redirects_to_social is True
+        # Phase 1 unified 5-factor qualification: no contact route -> UNREACHABLE (never HOT!)
+        assert no_site.need_bucket == "unreachable" and no_site.qualification_label == "UNREACHABLE"
+        assert social_only.need_bucket == "warm" and social_only.qualification_label == "WARM"
+        assert chain.need_bucket == "skip" and chain.status == "skipped"
+        assert redirect_ig.audit.redirects_to_social is True and redirect_ig.need_bucket == "warm"
     finally:
         db.close()
 
@@ -563,7 +566,7 @@ def test_phase3_api_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     with TestClient(app) as client:
         scan_res = client.post(f"/campaigns/{camp_id}/scan", json={"limit": 10})
         assert scan_res.status_code == 200
-        assert scan_res.json()["hot"] == 1
+        assert scan_res.json()["unreachable"] == 1
 
         email_res = client.post(f"/campaigns/{camp_id}/find-emails", json={"limit": 10})
         assert email_res.status_code == 200
@@ -572,7 +575,8 @@ def test_phase3_api_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         detail_res = client.get(f"/leads/{lead_id}")
         assert detail_res.status_code == 200
         detail = detail_res.json()
-        assert detail["need_bucket"] == "hot"
+        assert detail["need_bucket"] == "unreachable"
+        assert detail["qualification_label"] == "UNREACHABLE"
         assert detail["call_dm_only"] is True
         assert detail["audit"]["need_score"] == 85
 

@@ -510,7 +510,7 @@ def _serialize_sequence_review(
         "identity_evidence": meta.get("identity_evidence") or [],
         "identity_conflicts": meta.get("identity_conflicts") or [],
         "qualification_label": lead.qualification_label or (
-            "HOT" if lead.need_bucket == "hot" else ("WARM" if lead.need_bucket == "warm" else ("COLD" if lead.need_bucket == "skip" else "NEEDS_REVIEW"))
+            lead.need_bucket.upper() if lead.need_bucket else "NEEDS_REVIEW"
         ),
         "qualification_reason": lead.qualification_reason,
         "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
@@ -699,7 +699,7 @@ def _serialize_lead(
         "identity_evidence": meta.get("identity_evidence") or [],
         "identity_conflicts": meta.get("identity_conflicts") or [],
         "qualification_label": lead.qualification_label or (
-            "HOT" if lead.need_bucket == "hot" else ("WARM" if lead.need_bucket == "warm" else ("COLD" if lead.need_bucket == "skip" else "NEEDS_REVIEW"))
+            lead.need_bucket.upper() if lead.need_bucket else "NEEDS_REVIEW"
         ),
         "qualification_reason": lead.qualification_reason,
         "website_status": (lead.audit.website_status if lead.audit else meta.get("website_status")) or ("NO_WEBSITE_FOUND" if not lead.website_url else "UNKNOWN"),
@@ -1088,7 +1088,8 @@ def create_app() -> FastAPI:
                   (SELECT COUNT(*) FROM leads WHERE identity_status IN ('VERIFIED', 'LIKELY_MATCH')) AS verified_businesses,
                   (SELECT COUNT(*) FROM leads WHERE qualification_label = 'HOT') AS qual_hot,
                   (SELECT COUNT(*) FROM leads WHERE qualification_label = 'WARM') AS qual_warm,
-                  (SELECT COUNT(*) FROM leads WHERE qualification_label = 'COLD') AS qual_cold,
+                  (SELECT COUNT(*) FROM leads WHERE qualification_label = 'UNREACHABLE') AS qual_unreachable,
+                  (SELECT COUNT(*) FROM leads WHERE qualification_label IN ('COLD', 'SKIP')) AS qual_cold,
                   (SELECT COUNT(*) FROM leads WHERE qualification_label = 'REJECTED') AS qual_rejected,
                   (SELECT COUNT(*) FROM leads WHERE qualification_label = 'NEEDS_REVIEW') AS qual_needs_review,
                   (SELECT COUNT(*) FROM website_audits WHERE website_status IN ('WORKING', 'WORKING_WITH_REDIRECT')) AS sites_working,
@@ -1294,6 +1295,7 @@ def create_app() -> FastAPI:
                 "unverified_emails": int(counts_row["unverified_emails"] or 0),
                 "qual_hot": int(counts_row["qual_hot"] or 0),
                 "qual_warm": int(counts_row["qual_warm"] or 0),
+                "qual_unreachable": int(counts_row["qual_unreachable"] or 0),
                 "qual_cold": int(counts_row["qual_cold"] or 0),
                 "qual_rejected": int(counts_row["qual_rejected"] or 0),
                 "qual_needs_review": int(counts_row["qual_needs_review"] or 0),
@@ -1422,8 +1424,10 @@ def create_app() -> FastAPI:
                 stmt = stmt.where(Lead.qualification_label == "HOT")
             elif tf == "qual_warm":
                 stmt = stmt.where(Lead.qualification_label == "WARM")
+            elif tf == "qual_unreachable":
+                stmt = stmt.where(Lead.qualification_label == "UNREACHABLE")
             elif tf == "qual_cold":
-                stmt = stmt.where(Lead.qualification_label == "COLD")
+                stmt = stmt.where(Lead.qualification_label.in_(("COLD", "SKIP")))
             elif tf == "qual_rejected":
                 stmt = stmt.where(Lead.qualification_label == "REJECTED")
             elif tf == "qual_needs_review":
@@ -3400,15 +3404,31 @@ def create_app() -> FastAPI:
             "whatsapp_reason": ch["whatsapp_reason"],
         }
 
+    @app.get("/leads/{lead_id}/qualification", tags=["leads"])
+    def get_lead_qualification(
+        lead_id: int, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        """Return the transparent 5-factor qualification breakdown for a single lead."""
+        from app.services.qualification import evaluate_lead_qualification
+
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        res = evaluate_lead_qualification(lead, audit=lead.audit, contacts=list(lead.contacts or []))
+        return {"lead_id": lead.id, "business_name": lead.business_name, **res.to_dict()}
+
     @app.post("/leads/{lead_id}/verify-whatsapp", tags=["leads"])
     async def verify_lead_whatsapp_endpoint(
         lead_id: int, db: Session = Depends(get_db)
     ) -> dict[str, Any]:
         """Convert a lead's phone number to a wa.me link and run an honest live HTTP probe."""
+        from app.services.qualification import apply_unified_qualification
+
         lead = db.get(Lead, lead_id)
         if lead is None:
             raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
         res = await probe_and_save_lead_whatsapp(lead)
+        apply_unified_qualification(db, lead, update_lead_status=True)
         db.commit()
         return {"lead_id": lead.id, "business_name": lead.business_name, **res}
 
