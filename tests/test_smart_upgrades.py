@@ -1237,7 +1237,7 @@ def test_email_open_tracking_pixel_and_telegram_alerts(
         with SessionCls() as db:
             assert int((db.get(Lead, lead_id).metadata_json or {}).get("email_opens") or 0) == 0
 
-        # Real client open (>35s after send) records open count + mail client
+        # Gmail proxy fetch (>120s after send) logs honestly as Gmail (Proxy) with human_opens=0 so Sent-folder previews never fake-alert
         r_open = client.get(
             f"/t/o/{tok_ready}.gif",
             headers={"User-Agent": "Mozilla/5.0 (via ggpht.com GoogleImageProxy)"},
@@ -1246,16 +1246,17 @@ def test_email_open_tracking_pixel_and_telegram_alerts(
         with SessionCls() as db:
             meta = db.get(Lead, lead_id).metadata_json or {}
             assert meta["email_opens"] == 1
-            assert meta["last_open_client"] == "Gmail"
+            assert meta["human_opens"] == 0
+            assert meta["last_open_client"] == "Gmail (Proxy)"
 
-        # Authenticate and verify /assistant/hit-list floats opened leads to the top
+        # Authenticate and verify /assistant/hit-list surfaces opened leads honestly
         assert client.post("/auth/login", json={"password": "supersecret123"}).status_code == 200
         hl_resp = client.get("/assistant/hit-list?limit=5")
         assert hl_resp.status_code == 200
         hl_items = hl_resp.json()
         assert len(hl_items) == 1
         assert hl_items[0]["email_opens"] == 1
-        assert hl_items[0]["last_open_client"] == "Gmail"
+        assert hl_items[0]["last_open_client"] == "Gmail (Proxy)"
 
     # Mocked Telegram detect_and_save_chat_id + send_telegram_alert
     sent_payloads: list[dict] = []
@@ -1473,9 +1474,10 @@ def test_owner_finder_consistency_verifier_hot_open_escalation_and_analytics(
     probs = _check_drafts_consistency(bad_cross_draft, ctx)
     assert any("clinic" in p.lower() for p in probs)
 
-    # 3. Apple Mail Privacy Auto-Proxy detection vs Gmail + Hot-Open Escalation + Analytics & Seed Check
+    # 3. Apple Mail Privacy Auto-Proxy & Gmail ImageProxy detection vs non-proxy Hot-Open Escalation
     assert classify_open_user_agent_detailed("Mozilla/5.0") == ("Apple Mail (Auto-Proxy)", True)
-    assert classify_open_user_agent_detailed("Mozilla/5.0 (via ggpht.com GoogleImageProxy)") == ("Gmail", False)
+    assert classify_open_user_agent_detailed("Mozilla/5.0 (via ggpht.com GoogleImageProxy)") == ("Gmail (Proxy)", True)
+    assert classify_open_user_agent_detailed("Microsoft Outlook 16.0") == ("Outlook", False)
 
     db_url = f"sqlite:///{tmp_path / 'hot_open.db'}"
     eng = create_db_engine(db_url)
@@ -1560,9 +1562,9 @@ def test_owner_finder_consistency_verifier_hot_open_escalation_and_analytics(
     test_app.dependency_overrides[app_db.get_db] = _override_db
 
     with TestClient(test_app) as client:
-        # 2 real Gmail opens escalate next_send_at forward (<48h instead of 4 days!)
-        client.get(f"/t/o/{tok}.gif", headers={"User-Agent": "Mozilla/5.0 (via ggpht.com GoogleImageProxy)"})
-        client.get(f"/t/o/{tok}.gif", headers={"User-Agent": "Mozilla/5.0 (via ggpht.com GoogleImageProxy)"})
+        # 2 confirmed non-proxy Outlook opens escalate next_send_at forward (<48h instead of 4 days!)
+        client.get(f"/t/o/{tok}.gif", headers={"User-Agent": "Microsoft Outlook 16.0"})
+        client.get(f"/t/o/{tok}.gif", headers={"User-Agent": "Microsoft Outlook 16.0"})
         with SessionCls() as db:
             updated_seq = db.get(Sequence, seq_id)
             updated_lead = db.get(Lead, lead_id)

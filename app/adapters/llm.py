@@ -22,6 +22,154 @@ _PREMADE_OFFER_RE = re.compile(
 
 OPT_OUT_LINE = "If this isn't relevant, just reply 'no' and I won't reach out again."
 
+LOCALIZED_OPT_OUT_LINES: dict[str, str] = {
+    "en": OPT_OUT_LINE,
+    "fr": "Si ce n'est pas pertinent, répondez simplement « non » et je ne vous recontacterai plus.",
+    "es": "Si no te resulta relevante, responde simplemente «no» y no volveré a escribirte.",
+    "de": "Falls das aktuell kein Thema ist, antworten Sie einfach kurz mit „Nein“ und ich melde mich nicht weiter.",
+    "it": "Se non è pertinente, rispondi semplicemente «no» e non ti scriverò più.",
+    "pt": "Se não for relevante, basta responder «não» e não entrarei mais em contacto.",
+    "nl": "Als dit niet relevant is, antwoord dan simpelweg 'nee' en ik neem geen contact meer op.",
+    "ar": "إذا لم يكن هذا مناسباً لكم، فقط ردّوا بـ «لا» ولن أتواصل معكم مجدداً.",
+    "tr": "İlgilenmiyorsanız kısaca 'hayır' yazmanız yeterli, tekrar yazmam.",
+    "pl": "Jeśli to nieaktualne, wystarczy odpisać „nie” i nie będę się więcej kontaktować.",
+    "ja": "ご不要でしたら「不要」と一言だけご返信ください。以後ご連絡いたしません。",
+    "ko": "관심이 없으시면 '괜찮습니다'라고만 회신해 주세요. 다시 연락드리지 않겠습니다.",
+    "zh": "如果暂时不需要，直接回复“不需要”即可，我不会再打扰您。",
+}
+
+LOCALIZED_BEST_SIGN_OFF: dict[str, str] = {
+    "en": "Best,",
+    "fr": "Bien cordialement,",
+    "es": "Un saludo,",
+    "de": "Viele Grüße,",
+    "it": "Un cordiale saluto,",
+    "pt": "Cumprimentos,",
+    "nl": "Met vriendelijke groet,",
+    "ar": "مع التحية،",
+    "tr": "İyi çalışmalar,",
+    "pl": "Pozdrawiam,",
+    "ja": "よろしくお願いいたします。",
+    "ko": "감사합니다.",
+    "zh": "祝好，",
+}
+
+
+def get_opt_out_line(language_code: str | None) -> str:
+    code = (language_code or "en").strip().lower().split("-", 1)[0].split("_", 1)[0]
+    return LOCALIZED_OPT_OUT_LINES.get(code, OPT_OUT_LINE)
+
+
+def _compose_localized_template(ctx: CopyContext) -> tuple[str, str, str, str] | None:
+    """Native fallback emails for major non-English markets so drafts never fall back to English."""
+    lang = (ctx.language_code or "en").strip().lower().split("-", 1)[0].split("_", 1)[0]
+    if lang not in ("fr", "es", "de", "it", "pt", "nl", "ar"):
+        return None
+    brand = _short_brand(ctx.business_name)
+    city = ctx.city.strip()
+    situation = classify_situation(ctx)
+    sig = _format_signature(ctx)
+    opt_out = get_opt_out_line(lang)
+    has_site = bool(ctx.website_url) and situation != "A"
+    is_broken = situation == "D"
+    is_app = situation == "APP"
+
+    if lang == "fr":
+        if is_app:
+            subj = f"Application mobile pour {brand}"
+            b1 = f"Bonjour l'équipe {brand},\n\nVotre site à {city} présente déjà clairement votre activité. Avez-vous déjà envisagé une petite application iOS & Android à votre nom pour que vos clients réguliers réservent en deux gestes ?\n\nJe suis Mhide, développeur web et mobile indépendant. Souhaitez-vous que je vous envoie 2 ou 3 idées concrètes par écrit ?\n\nBien cordialement,\n{sig}\n\n{opt_out}"
+        elif is_broken:
+            subj = f"Lien du site {brand}"
+            b1 = f"Bonjour l'équipe {brand},\n\nPetit signalement utile : le lien affiché pour {brand} à {city} ne s'ouvre pas correctement actuellement. Cela peut freiner les nouveaux clients qui cherchent vos services.\n\nJe suis Mhide, développeur web et mobile indépendant — voulez-vous que je vous décrive rapidement comment remettre une page propre en ligne ?\n\nBien cordialement,\n{sig}\n\n{opt_out}"
+        elif not has_site:
+            subj = f"Page web pour {brand} à {city}"
+            b1 = f"Bonjour l'équipe {brand},\n\nEn recherchant {brand} à {city}, on ne trouve pas encore de site dédié regroupant vos services, horaires et un contact direct.\n\nJe suis Mhide, développeur web et mobile indépendant. Souhaitez-vous que je vous réponde avec une proposition simple en 3 points pour une page claire et rapide ?\n\nBien cordialement,\n{sig}\n\n{opt_out}"
+        else:
+            subj = f"Idée rapide pour {brand}"
+            b1 = f"Bonjour l'équipe {brand},\n\nEn consultant le site de {brand} à {city} sur téléphone, j'ai repéré un point simple qui pourrait faciliter la prise de contact pour vos clients.\n\nJe suis Mhide, développeur web et mobile indépendant. Voulez-vous que je vous partage deux pistes concrètes par écrit ?\n\nBien cordialement,\n{sig}\n\n{opt_out}"
+        b2 = f"Bonjour,\n\nPetite relance rapide concernant {brand}. Une prise de contact claire sur mobile fait souvent toute la différence pour transformer une recherche locale en demande. Souhaitez-vous que je vous envoie ce résumé en 2 points ?\n\nBien cordialement,\n{sig}"
+        b3 = f"Bonjour,\n\nJe m'arrête là pour ne pas encombrer votre boîte mail. N'hésitez pas à répondre si un projet web ou mobile devient d'actualité pour {brand}.\n\nBien cordialement,\n{sig}"
+        return subj, b1, b2, b3
+
+    if lang == "es":
+        if is_app:
+            subj = f"App móvil para {brand}"
+            b1 = f"Hola equipo de {brand},\n\nVuestra web en {city} ya se ve clara y cuidada. ¿Os habéis planteado ofrecer a los clientes habituales una app propia para reservar en dos toques?\n\nSoy Mhide, desarrollador web y móvil independiente. ¿Os envío 2 o 3 ideas breves por escrito?\n\nUn saludo,\n{sig}\n\n{opt_out}"
+        elif is_broken:
+            subj = f"Aviso sobre la web de {brand}"
+            b1 = f"Hola equipo de {brand},\n\nUn aviso rápido: el enlace web que aparece para {brand} en {city} no está cargando correctamente ahora mismo.\n\nSoy Mhide, desarrollador web y móvil independiente — ¿queréis que os cuente en dos líneas qué habría que corregir para dejarlo operativo?\n\nUn saludo,\n{sig}\n\n{opt_out}"
+        elif not has_site:
+            subj = f"Página web para {brand} en {city}"
+            b1 = f"Hola equipo de {brand},\n\nAl buscar {brand} en {city} no aparece una página propia donde ver vuestros servicios, horarios y contactar directamente.\n\nSoy Mhide, desarrollador web y móvil independiente. ¿Os gustaría recibir una idea breve en 3 puntos de cómo estructurarlo?\n\nUn saludo,\n{sig}\n\n{opt_out}"
+        else:
+            subj = f"Idea rápida para {brand}"
+            b1 = f"Hola equipo de {brand},\n\nAl revisar la web de {brand} en {city} desde el móvil vi un detalle concreto que facilitaría mucho las consultas y reservas.\n\nSoy Mhide, desarrollador web y móvil independiente. ¿Queréis que os comparta dos sugerencias breves?\n\nUn saludo,\n{sig}\n\n{opt_out}"
+        b2 = f"Hola de nuevo,\n\nRetomo mi mensaje sobre {brand}. Facilitar el contacto desde el móvil suele marcar la diferencia para quienes buscan en {city}. ¿Os envío ese breve esquema?\n\nUn saludo,\n{sig}"
+        b3 = f"Hola,\n\nCierro aquí para no saturar vuestro correo. Si más adelante os interesa mejorar la web o lanzar una app para {brand}, solo tenéis que responder.\n\nUn saludo,\n{sig}"
+        return subj, b1, b2, b3
+
+    if lang == "de":
+        if is_app:
+            subj = f"Eigene App für {brand}"
+            b1 = f"Hallo {brand}-Team,\n\nIhre Website in {city} wirkt bereits sehr stimmig. Haben Sie schon über eine schlanke eigene App für Stammkunden nachgedacht, um Termine in zwei Tipps zu buchen?\n\nIch bin Mhide, selbstständiger Web- & App-Entwickler. Soll ich Ihnen 2–3 kurze Ideen per E-Mail skizzieren?\n\nViele Grüße,\n{sig}\n\n{opt_out}"
+        elif is_broken:
+            subj = f"Kurzer Hinweis zu {brand}"
+            b1 = f"Hallo {brand}-Team,\n\nkurzer Hinweis: Der hinterlegte Website-Link für {brand} in {city} öffnet sich derzeit nicht richtig.\n\nIch bin Mhide, selbstständiger Web- & App-Entwickler — soll ich Ihnen kurz schreiben, woran es liegt und wie man das sauber behebt?\n\nViele Grüße,\n{sig}\n\n{opt_out}"
+        elif not has_site:
+            subj = f"Website für {brand} in {city}"
+            b1 = f"Hallo {brand}-Team,\n\nbei der Suche nach {brand} in {city} findet man aktuell keine eigene Seite mit Leistungen, Öffnungszeiten und direkter Kontaktmöglichkeit.\n\nIch bin Mhide, selbstständiger Web- & App-Entwickler. Wären 3 kurze Ideen für eine klare, schnelle Seite hilfreich?\n\nViele Grüße,\n{sig}\n\n{opt_out}"
+        else:
+            subj = f"Kurze Idee für {brand}"
+            b1 = f"Hallo {brand}-Team,\n\nauf dem Smartphone fiel mir bei {brand} in {city} ein konkreter Punkt auf, mit dem Anfragen für Besucher noch einfacher würden.\n\nIch bin Mhide, selbstständiger Web- & App-Entwickler. Soll ich Ihnen zwei kurze Hinweise dazu schicken?\n\nViele Grüße,\n{sig}\n\n{opt_out}"
+        b2 = f"Hallo,\n\nkurze Nachfrage zu meiner Nachricht über {brand}. Eine klare mobile Anfrageführung macht bei lokalen Suchanfragen in {city} oft einen spürbaren Unterschied. Soll ich die 2 Punkte kurz senden?\n\nViele Grüße,\n{sig}"
+        b3 = f"Hallo,\n\nich belasse es dabei, um Ihr Postfach nicht zu füllen. Melden Sie sich gern jederzeit, falls ein Web- oder App-Projekt für {brand} ansteht.\n\nViele Grüße,\n{sig}"
+        return subj, b1, b2, b3
+
+    if lang == "nl":
+        subj = f"Kort idee voor {brand}" if has_site else f"Website voor {brand} in {city}"
+        b1 = (
+            f"Hallo team van {brand},\n\nBij het opzoeken van {brand} in {city} "
+            + ("viel me mobiel een klein verbeterpunt op waardoor klanten makkelijker contact opnemen." if has_site else "zag ik nog geen eigen website met diensten, openingstijden en direct contact.")
+            + f"\n\nIk ben Mhide, zelfstandig web- & app-ontwikkelaar. Zal ik 2–3 concrete ideeën in het kort doorsturen?\n\nMet vriendelijke groet,\n{sig}\n\n{opt_out}"
+        )
+        b2 = f"Hallo,\n\nEven een korte opvolging over {brand}. Een duidelijke mobiele contactflow helpt bezoekers uit {city} sneller een afspraak of aanvraag te doen. Zal ik het korte overzicht delen?\n\nMet vriendelijke groet,\n{sig}"
+        b3 = f"Hallo,\n\nIk laat het hierbij om uw inbox rustig te houden. Laat gerust iets weten als een web- of app-project voor {brand} speelt.\n\nMet vriendelijke groet,\n{sig}"
+        return subj, b1, b2, b3
+
+    if lang == "it":
+        subj = f"Idea rapida per {brand}" if has_site else f"Sito web per {brand} a {city}"
+        b1 = (
+            f"Ciao team di {brand},\n\nCercando {brand} a {city} "
+            + ("da smartphone ho notato un piccolo dettaglio migliorabile per rendere il contatto più semplice." if has_site else "non risulta ancora un sito dedicato con servizi, orari e contatto diretto.")
+            + f"\n\nSono Mhide, sviluppatore web e app indipendente. Vi farebbe piacere ricevere 2–3 idee brevi per iscritto?\n\nUn cordiale saluto,\n{sig}\n\n{opt_out}"
+        )
+        b2 = f"Ciao,\n\nUn breve seguito sul mio messaggio per {brand}. Rendere immediato il contatto da telefono aiuta chi cerca servizi a {city}. Vi invio lo schema in 2 punti?\n\nUn cordiale saluto,\n{sig}"
+        b3 = f"Ciao,\n\nChiudo qui per non riempire la vostra casella. Scrivetemi pure se in futuro vorrete lavorare sul sito o un'app per {brand}.\n\nUn cordiale saluto,\n{sig}"
+        return subj, b1, b2, b3
+
+    if lang == "pt":
+        subj = f"Ideia rápida para {brand}" if has_site else f"Site para {brand} em {city}"
+        b1 = (
+            f"Olá equipa {brand},\n\nAo procurar {brand} em {city} "
+            + ("no telemóvel notei um ponto simples que facilitaria o contacto direto dos clientes." if has_site else "ainda não aparece um site próprio com serviços, horários e contacto direto.")
+            + f"\n\nSou o Mhide, programador web e mobile independente. Quer que lhe envie 2–3 ideias curtas por escrito?\n\nCumprimentos,\n{sig}\n\n{opt_out}"
+        )
+        b2 = f"Olá,\n\nSeguimento rápido sobre {brand}. Um contacto simples no telemóvel faz diferença para quem procura em {city}. Envio esse resumo em 2 pontos?\n\nCumprimentos,\n{sig}"
+        b3 = f"Olá,\n\nFico por aqui para não encher a sua caixa de entrada. Responda quando quiser se surgir algum projeto web ou app para {brand}.\n\nCumprimentos,\n{sig}"
+        return subj, b1, b2, b3
+
+    if lang == "ar":
+        subj = f"فكرة سريعة لـ {brand}" if has_site else f"موقع إلكتروني لـ {brand} في {city}"
+        b1 = (
+            f"مرحباً فريق {brand}،\n\nعند البحث عن {brand} في {city} "
+            + ("من الهاتف لاحظت تفصيلاً بسيطاً يمكن تحسينه لتسهيل تواصل العملاء معكم." if has_site else "لم أجد موقعاً مخصصاً يعرض خدماتكم ومواعيد العمل وطريقة التواصل المباشر.")
+            + f"\n\nأنا Mhide، مطوّر مواقع وتطبيقات مستقل. هل تودّون أن أرسل لكم فكرتين مختصرتين مكتوبتين؟\n\nمع التحية،\n{sig}\n\n{opt_out}"
+        )
+        b2 = f"مرحباً،\n\nمتابعة سريعة بخصوص رسالتي عن {brand}. تسهيل الحجز والتواصل من الجوال يختصر الوقت على العملاء في {city}. هل أرسل لكم الملخص القصير؟\n\nمع التحية،\n{sig}"
+        b3 = f"مرحباً،\n\nسأتوقف هنا حتى لا أزدحم بريدكم. يسعدني تواصلكم في أي وقت إن احتجتم لموقع أو تطبيق لـ {brand}.\n\nمع التحية،\n{sig}"
+        return subj, b1, b2, b3
+    return None
+
 _INTERNAL_NOTE_MARKERS = (
     "verify speed manually",
     "verify manually",
@@ -531,7 +679,11 @@ class TemplateCopywriter(CopywriterAdapter):
     name = "template"
 
     async def generate_sequence(self, ctx: CopyContext) -> list[DraftEmail]:
-        subject_1, body_1, body_2, body_3 = _compose_distinct_email(ctx)
+        localized = _compose_localized_template(ctx)
+        if localized is not None:
+            subject_1, body_1, body_2, body_3 = localized
+        else:
+            subject_1, body_1, body_2, body_3 = _compose_distinct_email(ctx)
         reply_subject = f"Re: {subject_1}"
         return [
             DraftEmail(step=1, subject=subject_1, body=body_1),
@@ -604,7 +756,7 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
         forbidden_cross_nouns = ("clinic", "patients", "salon", "dentist", "roofing")
 
     for d in drafts:
-        lint = lint_draft(d.step, d.subject, d.body)
+        lint = lint_draft(d.step, d.subject, d.body, language_code=ctx.language_code)
         if not lint.passed:
             problems.extend(f"Step {d.step}: {iss}" for iss in lint.issues)
         if d.step == 1:
@@ -614,14 +766,18 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
                 problems.append("Do not claim an audit, outline, mock-up, or concept is already prepared.")
             if "\n\n" not in d.body.strip():
                 problems.append("Step 1 must use short readable paragraphs separated by blank lines (never one wall of text).")
-            if not re.match(r"^(?:hi|hello|hey|dear|bonjour|hola|hallo|ciao|olá|مرحباً)\b", d.body.strip(), re.IGNORECASE):
-                problems.append("Step 1 must begin with a brief, natural greeting (e.g. 'Hi <Name>,' or 'Hi <Business> team,').")
+            if not re.match(
+                r"^(?:hi|hello|hey|dear|bonjour|bonsoir|hola|buenos|buenas|hallo|guten|ciao|buongiorno|olá|ola|مرحباً|مرحبا|merhaba|cześć|dzień dobry|こんにちは|いつも|안녕하세요|您好|你好)\b",
+                d.body.strip(),
+                re.IGNORECASE,
+            ):
+                problems.append("Step 1 must begin with a brief, natural greeting in the target language.")
             if re.search(r"\bi am writing (?:to you )?(?:regarding|about|to)\b", d.body, re.IGNORECASE):
                 problems.append("Avoid stiff formal openers like 'I am writing to you regarding...' — write like a real human.")
             first_para = d.body.strip().split("\n\n")[1] if "\n\n" in d.body.strip() else d.body.strip()
-            if re.match(r"^(?:i'm|i’m|i am|my name is)\s+mhide\b", first_para.strip(), re.IGNORECASE):
+            if re.match(r"^(?:i'm|i’m|i am|my name is|je suis|ich bin|soy|sono|sou|ik ben|أنا)\s+mhide\b", first_para.strip(), re.IGNORECASE):
                 problems.append(
-                    "Do NOT start your opening sentence after the greeting with 'I'm Mhide...' — open sentence 1 with a specific observation about THEIR business, and introduce yourself naturally in paragraph 2."
+                    "Do NOT start your opening sentence after the greeting by introducing yourself ('I'm Mhide...') — open sentence 1 with a specific observation about THEIR business, and introduce yourself naturally in paragraph 2."
                 )
             if re.search(r"\b(?:h1 headings?|h1 tags?|meta tags?|seo basics)\b", f"{d.subject} {d.body}", re.IGNORECASE):
                 problems.append(
@@ -661,12 +817,26 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
     usable_reasons = _filter_usable_reasons(ctx.audit_reasons)
     situation = classify_situation(ctx)
     adaptive_offer = _situation_offer_hint(situation, ctx.offer_summary)
+    lang_code = (ctx.language_code or "en").strip().lower().split("-", 1)[0].split("_", 1)[0] or "en"
+    lang_name = (ctx.language_name or "English").strip() or "English"
+    opt_out_line = get_opt_out_line(lang_code)
+    sign_off = LOCALIZED_BEST_SIGN_OFF.get(lang_code, "Best,")
+    language_directive = (
+        f"LANGUAGE REQUIREMENT — CRITICAL: Write ALL 3 emails (subject lines, greetings, bodies, CTAs, sign-offs, and opt-out line) "
+        f"in 100% natural, idiomatic {lang_name} ({lang_code}) as a native business writer would — NOT word-for-word translation from English! "
+        f"Use culturally appropriate polite register (e.g. 'vous' in French, 'Sie' in German, 'u' in Dutch, polite です/ます in Japanese). "
+        f"Keep the business name, street name, and 'Mhide' exact. Use sign-off '{sign_off}' and end Step 1 with: \"{opt_out_line}\""
+        if lang_code != "en"
+        else f"Write in crisp, conversational English with short sentences that pass the 'thumb test' on a phone screen. End Step 1 with: \"{opt_out_line}\""
+    )
     facts = {
         "business_name": ctx.business_name,
         "verified_business_type": ctx.inferred_specialty or ctx.niche_label,
         "verified_decision_maker_name": ctx.decision_maker_name,
         "city": ctx.city,
         "country_code": ctx.country_code,
+        "outreach_language_code": lang_code,
+        "outreach_language_name": lang_name,
         "street_or_area_address": ctx.address,
         "opening_hours": ctx.opening_hours,
         "has_phone_listed": ctx.has_phone,
@@ -693,8 +863,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "You are Mhide, a sharp, observant independent web & mobile app developer writing a personal 1-to-1 "
         "note to a real business owner after actually visiting their business online.\n\n"
         "Your #1 goal is EARNING A REAL HUMAN REPLY — NOT sounding like a cold-email agency or SEO salesperson.\n"
-        "Write in crisp, conversational English (or natural idiomatic phrasing in the business's local language if non-English) "
-        "with short sentences that pass the 'thumb test' on a phone screen.\n\n"
+        f"{language_directive}\n\n"
         f"VERIFIED DOSSIER ON THIS BUSINESS (ground EVERY single word in these facts — invent NOTHING):\n"
         f"{json.dumps(facts, indent=2)}\n\n"
         "PHASE 1 — HUMAN PATTERN-INTERRUPT OPENING (CRITICAL FOR REPLIES):\n"
@@ -726,9 +895,9 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "  * COPYRIGHT & ORIGINALITY: Write 100% original wording for THIS business. NEVER copy 8+ consecutive words from `website_visible_text_excerpt`.\n"
         "  * ZERO URLs, links, or domains with dots (`http`, `www`, `.com`, `.co.uk`, `.au`) in ANY of the 3 emails.\n\n"
         "PHASE 3 — 3-STEP SEQUENCE SPECS:\n"
-        "- Step 1 (Day 0): 45–65 words total across 2–3 short airy paragraphs (`\\n\\n`). Open with the verified business detail (NOT 'I'm Mhide'), weave in Mhide + practical fix/app angle in paragraph 2, end with one easy reply question. Sign off:\nBest,\nMhide\nWeb & Mobile App Developer\n\n"
-        f"And include this exact opt-out line at the very end of Step 1: \"{OPT_OUT_LINE}\"\n"
-        "- Step 2 (Day 4): 26–52 words. Subject starts with 'Re: '. One practical customer-facing idea + plain-text mention of matching past project + easy reply question.\n"
+        f"- Step 1 (Day 0): 45–65 words total across 2–3 short airy paragraphs (`\\n\\n`). Open with the verified business detail (NOT 'I'm Mhide'), weave in Mhide + practical fix/app angle in paragraph 2, end with one easy reply question. Sign off:\n{sign_off}\nMhide\nWeb & Mobile App Developer\n\n"
+        f"And include this exact opt-out line at the very end of Step 1: \"{opt_out_line}\"\n"
+        "- Step 2 (Day 4): 26–52 words. Subject starts with 'Re: '. Do NOT repeat Step 1 — add ONE brand-new practical customer-facing idea + plain-text mention of matching past project + easy reply question.\n"
         "- Step 3 (Day 9): 18–30 words. Subject starts with 'Re: '. Warm, zero-pressure close-out.\n\n"
         "Output VALID JSON ONLY with this exact object shape:\n"
         "{\n"

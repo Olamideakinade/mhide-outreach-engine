@@ -18,6 +18,8 @@ COUNTRY_DEFAULT_LANGUAGE: dict[str, tuple[str, str]] = {
     "NZ": ("en", "English"),
     "IE": ("en", "English"),
     "SG": ("en", "English"),
+    "CN": ("zh", "Chinese"),
+    "TW": ("zh", "Chinese"),
     "HK": ("en", "English"),
     "NG": ("en", "English"),
     "GH": ("en", "English"),
@@ -71,6 +73,7 @@ _LANGUAGE_NAMES: dict[str, str] = {
     "tr": "Turkish",
     "ja": "Japanese",
     "ko": "Korean",
+    "zh": "Chinese",
 }
 
 _STOPWORD_MARKERS: dict[str, tuple[str, ...]] = {
@@ -80,11 +83,14 @@ _STOPWORD_MARKERS: dict[str, tuple[str, ...]] = {
     "it": ("contatti", "servizi", "prenota", "siamo", "nostri", "studio", "informazioni", "appuntamento"),
     "pt": ("início", "serviços", "contato", "agendar", "nosso", "nossa", "sobre", "atendimento"),
     "nl": ("diensten", "contact", "over ons", "afspraak", "onze", "welkom", "meer informatie"),
+    "tr": ("iletişim", "hizmetler", "randevu", "hakkımızda", "merhaba", "klinik"),
+    "pl": ("kontakt", "usługi", "umów", "wizytę", "nasz", "gabinet"),
 }
 
 _ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
 _JAPANESE_CHAR_RE = re.compile(r"[\u3040-\u30FF]")
 _KOREAN_CHAR_RE = re.compile(r"[\uAC00-\uD7AF]")
+_CJK_CHAR_RE = re.compile(r"[\u4E00-\u9FFF]")
 
 _SERVICE_HEADING_RE = re.compile(
     r"\b(services?|treatments?|procedures?|solutions?|specialties?|practice areas?|"
@@ -302,6 +308,8 @@ def detect_communication_language(
             return {"code": "ja", "name": "Japanese", "source": "website_script", "confidence": 0.92}
         if len(_KOREAN_CHAR_RE.findall(text)) >= 15:
             return {"code": "ko", "name": "Korean", "source": "website_script", "confidence": 0.92}
+        if len(_CJK_CHAR_RE.findall(text)) >= 20:
+            return {"code": "zh", "name": "Chinese", "source": "website_script", "confidence": 0.90}
 
     if html_lang:
         code = re.split(r"[-_]", html_lang.strip().lower(), maxsplit=1)[0]

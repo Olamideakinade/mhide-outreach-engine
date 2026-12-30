@@ -17,6 +17,7 @@ from app.adapters.llm import (
     TemplateCopywriter,
     build_factual_brief,
     get_copywriter,
+    get_opt_out_line,
 )
 from app.config import get_settings
 from app.models import Campaign, Contact, Lead, Message, Sequence, WebsiteAudit
@@ -112,8 +113,8 @@ class DraftGenerationSummary:
         return asdict(self)
 
 
-def lint_draft(step: int, subject: str, body: str) -> LintResult:
-    """Block placeholders, spam phrasing, video offers, link overload, and bad length."""
+def lint_draft(step: int, subject: str, body: str, *, language_code: str = "en") -> LintResult:
+    """Block placeholders, spam phrasing, video offers, link overload, and bad length (multilingual-safe)."""
     issues: list[str] = []
     subj = (subject or "").strip()
     text = (body or "").strip()
@@ -193,10 +194,30 @@ def lint_draft(step: int, subject: str, body: str) -> LintResult:
                 "unsubscribe",
                 "opt out",
                 "stop reaching out",
+                # French / Spanish / German / Italian / Portuguese / Dutch / Arabic / Turkish / Polish / CJK
+                "répondez",
+                "recontacterai",
+                "responde simplemente",
+                "volveré a escribirte",
+                "antworten sie einfach",
+                "melde mich nicht",
+                "rispondi semplicemente",
+                "non ti scriverò",
+                "basta responder",
+                "não entrarei mais",
+                "antwoord dan",
+                "geen contact meer",
+                "ردّوا",
+                "لن أتواصل",
+                "tekrar yazmam",
+                "wystarczy odpisać",
+                "ご返信ください",
+                "연락드리지 않겠습니다",
+                "不需要",
             )
         ):
             issues.append("Step 1 should include a polite opt-out line")
-        if "?" not in text:
+        if "?" not in text and "؟" not in text and "？" not in text:
             issues.append("Step 1 should include one clear question inviting a reply")
 
     return LintResult(
@@ -354,6 +375,24 @@ def build_copy_context(
         if pain not in reasons:
             reasons.append(pain)
 
+    from app.services.research_intelligence import detect_communication_language
+
+    manual_lang = meta.get("manual_language_override")
+    raw_lang = (
+        str(manual_lang).strip().lower()
+        if manual_lang
+        else (
+            (audit.detected_language if audit else None)
+            or lead.preferred_language
+            or ""
+        )
+    )
+    lang_info = detect_communication_language(
+        country_code=lead.country_code,
+        page_text=excerpt or "",
+        manual_override=raw_lang or None,
+    )
+
     return CopyContext(
         business_name=lead.business_name,
         niche_label=niche_label,
@@ -383,6 +422,8 @@ def build_copy_context(
         decision_maker_name=str(dm_name) if dm_name else None,
         matching_project_proof=match_relevant_project_proof(specialty),
         offer_summary=effective_offer,
+        language_code=str(lang_info["code"]),
+        language_name=str(lang_info["name"]),
     )
 
 
@@ -490,16 +531,17 @@ async def generate_drafts_for_lead(
         )
     brief = getattr(writer, "last_brief", None) or build_factual_brief(ctx)
 
-    # Auto-ensure Step 1 includes a clean opt-out line if the LLM omitted or varied it
+    # Auto-ensure Step 1 includes a clean localized opt-out line if the LLM omitted or varied it
+    localized_opt_out = get_opt_out_line(ctx.language_code)
     for d in drafts:
         if d.step == 1:
-            chk1 = lint_draft(d.step, d.subject, d.body)
+            chk1 = lint_draft(d.step, d.subject, d.body, language_code=ctx.language_code)
             if "Step 1 should include a polite opt-out line" in chk1.issues:
-                d.body = f"{d.body.rstrip()}\n\n{OPT_OUT_LINE}"
+                d.body = f"{d.body.rstrip()}\n\n{localized_opt_out}"
 
     # Validate every draft through our strict linter; if an LLM draft fails lint,
     # fall back cleanly to our deterministic grounded template so bad copy never ships.
-    lint_results = [lint_draft(d.step, d.subject, d.body) for d in drafts]
+    lint_results = [lint_draft(d.step, d.subject, d.body, language_code=ctx.language_code) for d in drafts]
     lint_warnings = sum(1 for r in lint_results if not r.passed)
     if lint_warnings > 0 and writer.name != "template":
         logger.warning(
@@ -508,7 +550,7 @@ async def generate_drafts_for_lead(
             lead.id,
         )
         drafts = await TemplateCopywriter().generate_sequence(ctx)
-        lint_results = [lint_draft(d.step, d.subject, d.body) for d in drafts]
+        lint_results = [lint_draft(d.step, d.subject, d.body, language_code=ctx.language_code) for d in drafts]
         lint_warnings = sum(1 for r in lint_results if not r.passed)
         used_fallback = True
         if not brief:

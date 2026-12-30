@@ -90,15 +90,17 @@ def should_attach_open_pixel(message_id: int, tracking_mode: str | bool = True) 
 
 
 def classify_open_user_agent_detailed(user_agent: str | None) -> tuple[str, bool]:
-    """Return (client_label, is_apple_privacy_auto_proxy).
+    """Return (client_label, is_auto_or_image_proxy).
 
-    Apple Mail Privacy Protection fetches pixels using a generic 'Mozilla/5.0' UA
-    with no OS/device tokens — flagging it honestly prevents false 'hot opener' signals.
+    BOTH Apple Mail Privacy Protection AND Gmail's GoogleImageProxy route pixel fetches
+    through shared proxy servers — and GoogleImageProxy looks identical whether the
+    *recipient* opens your email OR *you* open it in your own Gmail Sent folder!
+    Flagging both honestly prevents fake 'Client opened!' notifications.
     """
     raw = (user_agent or "").strip()
     ua = raw.lower()
     if "googleimageproxy" in ua or "ggpht" in ua:
-        return "Gmail", False
+        return "Gmail (Proxy)", True
     if "outlook" in ua or "microsoft" in ua or "office" in ua:
         return "Outlook", False
     if "yahoo" in ua:

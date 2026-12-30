@@ -788,6 +788,24 @@ def create_app() -> FastAPI:
 
         return hashlib.sha256(f"mhide-outreach::{secret}".encode("utf-8")).hexdigest()
 
+    recent_owner_ips: list[str] = []
+
+    def _client_ip(request: Request) -> str:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            return xff.split(",", 1)[0].strip()
+        return (request.client.host if request.client else "").strip()
+
+    def _record_owner_ip(request: Request) -> None:
+        ip = _client_ip(request)
+        if not ip:
+            return
+        if ip in recent_owner_ips:
+            recent_owner_ips.remove(ip)
+        recent_owner_ips.append(ip)
+        if len(recent_owner_ips) > 12:
+            del recent_owner_ips[:-12]
+
     @app.middleware("http")
     async def dashboard_password_gate(request: Request, call_next: Any):
         cfg = get_settings()
@@ -831,10 +849,12 @@ def create_app() -> FastAPI:
         cookie_val = request.cookies.get("mhide_auth", "")
         expected_tok = _auth_token(pw)
         if cookie_val and hmac.compare_digest(cookie_val, expected_tok):
+            _record_owner_ip(request)
             return await call_next(request)
 
         header_pw = request.headers.get("x-dashboard-password", "").strip()
         if header_pw and hmac.compare_digest(header_pw, pw):
+            _record_owner_ip(request)
             return await call_next(request)
 
         if path == "/":
@@ -931,10 +951,15 @@ def create_app() -> FastAPI:
             return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
 
         now = datetime.now(timezone.utc)
-        # Anti-false-positive guard: ignore immediate automated gateway/Sent-folder prefetches (<35s after send)
+        # Ignore self-opens from Mhide's own recent authenticated Mac/iPhone IP!
+        req_ip = _client_ip(request)
+        if req_ip and req_ip in recent_owner_ips:
+            return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
+
+        # Anti-false-positive guard: ignore immediate automated gateway/Sent-folder prefetches (<120s after send)
         if msg.sent_at is not None:
             sent_dt = msg.sent_at if msg.sent_at.tzinfo else msg.sent_at.replace(tzinfo=timezone.utc)
-            if (now - sent_dt).total_seconds() < 35:
+            if (now - sent_dt).total_seconds() < 120:
                 return Response(content=TRANSPARENT_1X1_GIF, media_type="image/gif", headers=pixel_headers)
 
         lead = db.get(Lead, msg.lead_id)
@@ -958,9 +983,8 @@ def create_app() -> FastAPI:
         msg_opens[str(msg.id)] = int(msg_opens.get(str(msg.id)) or 0) + 1
         meta["msg_opens"] = msg_opens
 
-        # Hot-Open Escalation: when a client opens 2+ times (excluding single Apple Privacy Proxy fetch),
-        # pull their next follow-up forward to the next local business window while top-of-mind!
-        if human_opens >= 2 or opens >= 3:
+        # Hot-Open Escalation: only escalate on CONFIRMED non-proxy human opens (never single Sent-folder/proxy fetches!)
+        if human_opens >= 2:
             meta["hot_opener"] = True
             seq = db.execute(select(Sequence).where(Sequence.lead_id == lead.id)).scalar_one_or_none()
             if seq is not None and seq.state == "active" and seq.next_send_at is not None:
@@ -977,9 +1001,9 @@ def create_app() -> FastAPI:
                         settings=cfg,
                     )
 
-        # Alert on first genuine open, and again on high-intent 3rd+ re-open (throttled 15 min)
-        should_notify = (opens == 1 and not is_auto_proxy) or (human_opens == 1 and not meta.get("last_open_tg_at"))
-        if human_opens >= 3 or opens >= 3:
+        # Alert ONLY on non-proxy confirmed opens (or strong repeat non-proxy opens), never on a single Gmail/Apple proxy fetch
+        should_notify = (not is_auto_proxy and human_opens == 1 and not meta.get("last_open_tg_at"))
+        if not is_auto_proxy and human_opens >= 3:
             last_tg_raw = meta.get("last_open_tg_at")
             if not last_tg_raw:
                 should_notify = True

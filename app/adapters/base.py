@@ -156,6 +156,8 @@ class CopyContext:
     decision_maker_name: str | None = None
     matching_project_proof: str | None = None
     offer_summary: str | None = None
+    language_code: str = "en"
+    language_name: str = "English"
 
 
 @dataclass
