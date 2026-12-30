@@ -508,6 +508,7 @@ def run_scheduler_tick(
                 seq.next_send_at = None
 
             event_type = "dry_run_sent" if result.dry_run else "sent"
+            delivery_state = "DRY_RUN" if result.dry_run else "SENT_TO_PROVIDER"
             db.add(
                 SendLog(
                     log_date=now.strftime("%Y-%m-%d"),
@@ -515,7 +516,7 @@ def run_scheduler_tick(
                     campaign_id=campaign.id,
                     lead_id=lead.id,
                     message_id=msg.id,
-                    detail=f"step={msg.step} to={contact.email}",
+                    detail=f"step={msg.step} to={contact.email} delivery_state={delivery_state}",
                 )
             )
             summary.sent += 1

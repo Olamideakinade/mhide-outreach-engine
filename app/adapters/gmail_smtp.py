@@ -10,6 +10,7 @@ import re
 import smtplib
 import socket
 import ssl
+import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid, parseaddr, parsedate_to_datetime
@@ -84,6 +85,23 @@ _BOUNCE_SUBJECT_RE = re.compile(
     r"returned mail|failure notice|address not found|message not delivered)",
     re.IGNORECASE,
 )
+
+
+def classify_smtp_error(exc: BaseException) -> tuple[str, bool, str]:
+    """Classify an SMTP/network exception into (category, retryable, concise_message)."""
+    raw = f"{type(exc).__name__}: {exc}"
+    low = raw.lower()
+    if isinstance(exc, smtplib.SMTPAuthenticationError) or "535" in low or "username and password not accepted" in low:
+        return "auth_error", False, f"Authentication rejected ({raw[:160]})"
+    if isinstance(exc, smtplib.SMTPRecipientsRefused) or any(code in low for code in ("550", "551", "553")):
+        return "permanent_recipient", False, f"Recipient rejected ({raw[:160]})"
+    if any(code in low for code in ("421", "450", "451", "452", "454", "quota", "too many")):
+        return "rate_limited", True, f"Temporary SMTP throttling ({raw[:160]})"
+    if isinstance(exc, (OSError, TimeoutError, socket.timeout, smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError)):
+        return "transient_network", True, f"Network/connection error ({raw[:160]})"
+    if isinstance(exc, smtplib.SMTPResponseException) and 400 <= exc.smtp_code < 500:
+        return "transient_smtp", True, f"Temporary SMTP {exc.smtp_code} ({raw[:140]})"
+    return "smtp_error", False, raw[:180]
 
 
 def _extract_plain_body(msg: email.message.Message) -> str:
@@ -206,6 +224,8 @@ class GmailSMTPAdapter(MailerAdapter):
         *,
         dry_run: bool = True,
         socket_timeout: float = 8.0,
+        max_attempts: int = 3,
+        backoff_base_seconds: float = 1.0,
     ) -> SendResult:
         msg, rfc_id = self._build_message(email_payload)
         thread_ref = email_payload.references or email_payload.in_reply_to or rfc_id
@@ -229,50 +249,74 @@ class GmailSMTPAdapter(MailerAdapter):
                 success=False,
                 rfc_message_id=rfc_id,
                 thread_ref=thread_ref,
-                error="SMTP credentials not configured. Set SMTP_PASSWORD in .env.",
+                error="config_error: SMTP credentials not configured. Set SMTP_PASSWORD in .env.",
                 dry_run=False,
             )
 
-        try:
-            context = ssl.create_default_context()
-            if self.smtp_port == 465:
-                try:
-                    with _IPv4SMTP_SSL(
-                        self.smtp_host,
-                        self.smtp_port,
-                        timeout=socket_timeout,
-                        context=context,
-                    ) as server:
-                        server.login(self.username, self.password)
-                        server.send_message(msg)
-                except OSError as exc_465:
-                    # Automatic STARTTLS port 587 fallback if host blocks port 465
-                    logger.warning("SMTP port 465 failed (%s); retrying STARTTLS on 587", exc_465)
-                    with _IPv4SMTP(self.smtp_host, 587, timeout=socket_timeout) as server:
+        context = ssl.create_default_context()
+        attempts = max(1, min(int(max_attempts), 3))
+        last_err = ""
+
+        for attempt in range(1, attempts + 1):
+            try:
+                if self.smtp_port == 465:
+                    try:
+                        with _IPv4SMTP_SSL(
+                            self.smtp_host,
+                            self.smtp_port,
+                            timeout=socket_timeout,
+                            context=context,
+                        ) as server:
+                            server.login(self.username, self.password)
+                            server.send_message(msg)
+                    except OSError as exc_465:
+                        # Automatic STARTTLS port 587 fallback if host blocks port 465
+                        logger.warning(
+                            "SMTP port 465 failed on attempt %s/%s (%s); retrying STARTTLS on 587",
+                            attempt,
+                            attempts,
+                            exc_465,
+                        )
+                        with _IPv4SMTP(self.smtp_host, 587, timeout=socket_timeout) as server:
+                            server.starttls(context=context)
+                            server.login(self.username, self.password)
+                            server.send_message(msg)
+                else:
+                    with _IPv4SMTP(self.smtp_host, self.smtp_port, timeout=socket_timeout) as server:
                         server.starttls(context=context)
                         server.login(self.username, self.password)
                         server.send_message(msg)
-            else:
-                with _IPv4SMTP(self.smtp_host, self.smtp_port, timeout=socket_timeout) as server:
-                    server.starttls(context=context)
-                    server.login(self.username, self.password)
-                    server.send_message(msg)
 
-            return SendResult(
-                success=True,
-                rfc_message_id=rfc_id,
-                thread_ref=thread_ref,
-                dry_run=False,
-            )
-        except Exception as exc:
-            logger.exception("SMTP send failed for %s", email_payload.to_email)
-            return SendResult(
-                success=False,
-                rfc_message_id=rfc_id,
-                thread_ref=thread_ref,
-                error=f"{type(exc).__name__}: {exc}",
-                dry_run=False,
-            )
+                return SendResult(
+                    success=True,
+                    rfc_message_id=rfc_id,
+                    thread_ref=thread_ref,
+                    dry_run=False,
+                )
+            except Exception as exc:
+                category, retryable, concise = classify_smtp_error(exc)
+                last_err = f"{category}: {concise} (attempt {attempt}/{attempts})"
+                if retryable and attempt < attempts:
+                    sleep_s = max(0.0, backoff_base_seconds * (2 ** (attempt - 1)))
+                    logger.warning(
+                        "Transient SMTP failure for %s (%s); backing off %.1fs",
+                        email_payload.to_email,
+                        last_err,
+                        sleep_s,
+                    )
+                    if sleep_s > 0:
+                        time.sleep(sleep_s)
+                    continue
+                logger.exception("SMTP send failed for %s: %s", email_payload.to_email, last_err)
+                break
+
+        return SendResult(
+            success=False,
+            rfc_message_id=rfc_id,
+            thread_ref=thread_ref,
+            error=last_err,
+            dry_run=False,
+        )
 
     def test_connection(self) -> dict[str, Any]:
         """Verify SMTP & IMAP authentication without sending any email."""

@@ -389,6 +389,11 @@ struct MultichannelScriptsResponse: Codable {
     let confidenceScore: Int?
     let detectionReason: String?
     let salesAngle: String
+    let outreachAngle: String?
+    let angleReason: String?
+    let recommendedService: String?
+    let skipRecommended: Bool?
+    let qualityScore: Int?
     let matchedPortfolio: PortfolioProjectRef?
     let matchedPortfolioNote: String?
     let emailSubject: String
@@ -409,6 +414,11 @@ struct MultichannelScriptsResponse: Codable {
         case confidenceScore = "confidence_score"
         case detectionReason = "detection_reason"
         case salesAngle = "sales_angle"
+        case outreachAngle = "outreach_angle"
+        case angleReason = "angle_reason"
+        case recommendedService = "recommended_service"
+        case skipRecommended = "skip_recommended"
+        case qualityScore = "quality_score"
         case matchedPortfolio = "matched_portfolio"
         case matchedPortfolioNote = "matched_portfolio_note"
         case emailSubject = "email_subject"

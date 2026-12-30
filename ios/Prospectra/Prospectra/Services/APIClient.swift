@@ -258,6 +258,10 @@ final class APIClient: ObservableObject {
         try await request("GET", path: "/assistant/leads/\(leadId)/multichannel")
     }
 
+    func regenerateMultichannelScripts(leadId: Int) async throws -> MultichannelScriptsResponse {
+        try await request("POST", path: "/assistant/leads/\(leadId)/multichannel/regenerate")
+    }
+
     func setLeadLanguage(leadId: Int, languageCode: String, regenerate: Bool = true) async throws -> LeadLanguageResponse {
         try await request("POST", path: "/leads/\(leadId)/language", body: [
             "language_code": languageCode,

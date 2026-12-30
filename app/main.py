@@ -3252,15 +3252,95 @@ def create_app() -> FastAPI:
             "is_gmail_address": cfg.is_gmail_address,
         }
 
+    @app.get("/email/diagnostics", tags=["outreach"])
+    def email_delivery_diagnostics(db: Session = Depends(get_db)) -> dict[str, Any]:
+        """Read-only diagnostics for SMTP connectivity, failed/bounced reasons & Gmail API OAuth readiness."""
+        cfg = get_settings()
+        failed_rows = db.execute(
+            select(Message.error_message, func.count(Message.id))
+            .where(Message.status == "failed")
+            .group_by(Message.error_message)
+        ).all()
+        bounced_rows = db.execute(
+            select(Message.error_message, func.count(Message.id))
+            .where(Message.status == "bounced")
+            .group_by(Message.error_message)
+        ).all()
+        return {
+            "sender_email": cfg.sender_email,
+            "smtp_host": cfg.smtp_host,
+            "smtp_port": cfg.smtp_port,
+            "smtp_configured": GmailSMTPAdapter(settings=cfg).is_configured,
+            "delivery_semantics": "SMTP acceptance logs SENT_TO_PROVIDER (not confirmed inbox DELIVERED)",
+            "failed_breakdown": [
+                {"error": str(e or "NULL"), "count": int(c)} for e, c in failed_rows
+            ],
+            "bounced_breakdown": [
+                {"error": str(e or "NULL"), "count": int(c)} for e, c in bounced_rows
+            ],
+            "https_oauth_alternative": {
+                "provider": "Gmail API OAuth (HTTPS port 443)",
+                "recommended_when": "Host intermittently blocks outbound SMTP ports 465/587",
+                "configured": False,
+                "setup_note": "Free Google Cloud OAuth credentials bypass SMTP socket egress restrictions without adding a paid email provider.",
+            },
+        }
+
     @app.get("/assistant/leads/{lead_id}/multichannel", tags=["assistant"])
     def lead_multichannel_scripts(
-        lead_id: int, db: Session = Depends(get_db)
+        lead_id: int,
+        variant: int | None = Query(default=None),
+        include_portfolio: bool = Query(default=False),
+        db: Session = Depends(get_db),
     ) -> dict[str, Any]:
-        """Generate localized Email, Instagram DM, Facebook Message, and WhatsApp scripts + matched portfolio."""
+        """Generate dossier-grounded Email, Instagram DM, Facebook Message, and WhatsApp scripts."""
         lead = db.get(Lead, lead_id)
         if lead is None:
             raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
-        bundle = build_multichannel_scripts(lead)
+        bundle = build_multichannel_scripts(
+            lead, variant=variant, include_portfolio=include_portfolio
+        )
+        ch = evaluate_lead_free_channels(lead)
+        db.commit()
+        wa_send_url = (
+            build_whatsapp_send_url(ch["whatsapp_e164"], str(bundle["whatsapp_message"]))
+            if ch["whatsapp_capable"]
+            else None
+        )
+        return {
+            **bundle,
+            "search_url": build_google_search_url(lead),
+            "whatsapp_capable": ch["whatsapp_capable"],
+            "whatsapp_status": ch["whatsapp_status"],
+            "whatsapp_e164": ch["whatsapp_e164"],
+            "whatsapp_send_url": wa_send_url,
+            "whatsapp_reason": ch["whatsapp_reason"],
+        }
+
+    @app.post("/assistant/leads/{lead_id}/multichannel/regenerate", tags=["assistant"])
+    def regenerate_lead_multichannel_scripts(
+        lead_id: int,
+        variant: int | None = Query(default=None),
+        include_portfolio: bool = Query(default=False),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Regenerate fresh 4-channel copy from existing researched dossier WITHOUT re-running web research."""
+        lead = db.get(Lead, lead_id)
+        if lead is None:
+            raise HTTPException(status_code=404, detail=f"Lead {lead_id} not found.")
+        meta = dict(lead.metadata_json or {})
+        next_variant = int(variant) if variant is not None else int(meta.get("copy_variant") or 0) + 1
+        meta["copy_variant"] = next_variant
+        bundle = build_multichannel_scripts(
+            lead, variant=next_variant, include_portfolio=include_portfolio
+        )
+        meta["last_outreach_quality"] = {
+            "quality_score": bundle.get("quality_score"),
+            "outreach_angle": bundle.get("outreach_angle"),
+            "angle_reason": bundle.get("angle_reason"),
+            "variant": next_variant,
+        }
+        lead.metadata_json = meta
         ch = evaluate_lead_free_channels(lead)
         db.commit()
         wa_send_url = (

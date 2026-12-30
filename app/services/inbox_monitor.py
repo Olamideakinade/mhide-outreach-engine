@@ -107,6 +107,33 @@ def _add_suppression(db: Session, email_addr: str, *, reason: str, notes: str = 
         )
 
 
+_SMTP_CODE_RE = re.compile(
+    r"\b([45]\d{2}(?:\s+[45]\.\d+\.\d+)?)\s*([^\r\n]{0,140})",
+    re.IGNORECASE,
+)
+
+
+def extract_bounce_reason(subject: str, body: str) -> str:
+    """Extract a concise, human-readable SMTP DSN bounce reason so error_message is never NULL."""
+    raw_body = (body or "").strip()
+    m = _SMTP_CODE_RE.search(raw_body)
+    if m:
+        code = m.group(1).strip()
+        detail = re.sub(r"\s+", " ", m.group(2)).strip(" .:-")
+        return f"{code} {detail}".strip()[:240]
+    low = f"{subject}\n{raw_body}".lower()
+    if "address not found" in low or "does not exist" in low or "user unknown" in low:
+        return "550 5.1.1 Address not found"
+    if "domain" in low and ("not found" in low or "couldn't be found" in low or "nxdomain" in low):
+        return "550 Domain not found"
+    if "mailbox full" in low or "over quota" in low:
+        return "552 Mailbox full / over quota"
+    if "blocked" in low or "rejected" in low or "spam" in low or "policy" in low:
+        return "550 Message rejected by recipient server policy"
+    clean_subj = (subject or "").strip()
+    return f"Delivery failure: {clean_subj[:180]}" if clean_subj else "Delivery failure (DSN received without status code)"
+
+
 def _match_bounce_recipient(db: Session, body: str) -> tuple[Contact, Lead] | None:
     """Locate the contacted lead referenced inside a bounce DSN body."""
     candidates = {
@@ -314,9 +341,12 @@ def process_inbound_messages(
                 .order_by(Message.sent_at.desc().nulls_last(), Message.id.desc())
                 .limit(1)
             ).scalar_one_or_none()
+            # Always extract and persist the exact DSN bounce reason on BOTH outbound and inbound records
+            bounce_reason = extract_bounce_reason(incoming.subject or "", incoming.body or "")
             if last_out is not None:
                 last_out.status = "bounced"
-            _add_suppression(db, contact.email, reason="hard_bounce", notes=incoming.subject)
+                last_out.error_message = bounce_reason
+            _add_suppression(db, contact.email, reason="hard_bounce", notes=bounce_reason)
             db.add(
                 Message(
                     sequence_id=seq.id if seq else None,
@@ -329,6 +359,7 @@ def process_inbound_messages(
                     rfc_message_id=incoming.rfc_message_id,
                     in_reply_to=incoming.in_reply_to,
                     status="bounced",
+                    error_message=bounce_reason,
                     received_at=incoming.received_at or now,
                 )
             )
@@ -337,7 +368,7 @@ def process_inbound_messages(
                     log_date=now.strftime("%Y-%m-%d"),
                     event_type="hard_bounce",
                     lead_id=lead.id,
-                    detail=f"bounced={contact.email}",
+                    detail=f"bounced={contact.email} reason={bounce_reason}",
                 )
             )
             summary.bounces_processed += 1

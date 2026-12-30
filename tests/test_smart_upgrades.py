@@ -1696,7 +1696,7 @@ def test_portfolio_matcher_typo_guard_multichannel_and_safe_deletes(tmp_path) ->
         except ValueError as exc:
             assert "typo" in str(exc).lower()
 
-    # Multichannel localized endpoint (automatic detection: Paris FR + Noa Spa match + confidence & reason)
+    # Multichannel localized endpoint (automatic detection: Paris FR + NO portfolio link unless requested)
     mc = client.get(f"/assistant/leads/{lead_id}/multichannel")
     assert mc.status_code == 200
     data = mc.json()
@@ -1704,7 +1704,10 @@ def test_portfolio_matcher_typo_guard_multichannel_and_safe_deletes(tmp_path) ->
     assert data["detected_language"] == "French"
     assert 0 <= data["confidence_score"] <= 100
     assert data["detection_reason"]
-    assert data["matched_portfolio"]["key"] == "noa_spa"
+    assert data["matched_portfolio"] is None
+    mc_with_port = client.get(f"/assistant/leads/{lead_id}/multichannel?include_portfolio=true")
+    assert mc_with_port.status_code == 200
+    assert mc_with_port.json()["matched_portfolio"]["key"] == "noa_spa"
     assert "Bonjour" in data["whatsapp_message"]
     assert "instagram_dm" in data and "facebook_message" in data and "email_body" in data
 

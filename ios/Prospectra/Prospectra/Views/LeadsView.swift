@@ -670,16 +670,60 @@ private struct LeadDetailSheet: View {
                                         .tracking(1)
                                         .foregroundStyle(ProspectraPalette.textMuted)
                                     Spacer()
-                                    Button {
-                                        UIPasteboard.general.string = activeBody
-                                        Haptics.success()
-                                        feedback = "Copied \(selectedChannel.uppercased()) message"
-                                    } label: {
-                                        Label("Copy", systemImage: "doc.on.doc")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(.white)
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            regenerateChannelCopy()
+                                        } label: {
+                                            Label(busyAction == "regen" ? "…" : "New", systemImage: "arrow.clockwise")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(ProspectraPalette.textSecondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(busyAction != nil)
+
+                                        Button {
+                                            UIPasteboard.general.string = activeBody
+                                            Haptics.success()
+                                            feedback = "Copied \(selectedChannel.uppercased()) message"
+                                        } label: {
+                                            Label("Copy", systemImage: "doc.on.doc")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
+                                }
+
+                                if let angleReason = mc.angleReason, !angleReason.isEmpty {
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Image(systemName: (mc.skipRecommended == true) ? "hand.raised.fill" : "scope")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle((mc.skipRecommended == true) ? ProspectraPalette.amber : ProspectraPalette.emerald)
+                                            .padding(.top, 2)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text((mc.outreachAngle ?? mc.salesAngle).replacingOccurrences(of: "_", with: " "))
+                                                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                                                    .foregroundStyle((mc.skipRecommended == true) ? ProspectraPalette.amber : ProspectraPalette.modernGreenMint)
+                                                if let qs = mc.qualityScore {
+                                                    Text("Q\(qs)")
+                                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                                        .foregroundStyle(.white.opacity(0.85))
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                                                }
+                                            }
+                                            Text(angleReason)
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(ProspectraPalette.textSecondary)
+                                                .lineLimit(3)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
                                 }
 
                                 HStack(spacing: 6) {
@@ -1124,6 +1168,23 @@ private struct LeadDetailSheet: View {
                         .background(Capsule().fill(ProspectraPalette.surfaceHigh))
                 }
             }
+        }
+    }
+
+    private func regenerateChannelCopy() {
+        busyAction = "regen"
+        Haptics.impact()
+        Task {
+            do {
+                let fresh = try await api.regenerateMultichannelScripts(leadId: lead.id)
+                multichannel = fresh
+                Haptics.success()
+                feedback = "Generated fresh outreach variant (no re-research needed)"
+            } catch {
+                Haptics.error()
+                feedback = error.localizedDescription
+            }
+            busyAction = nil
         }
     }
 
