@@ -391,6 +391,19 @@ class MailboxRouter(MailerAdapter):
                 dry_run=dry_run,
             )
         last: SendResult | None = None
+        # Re-read live DB count for each slot right before sending so overlapping
+        # cloud runners never exceed a warming-up mailbox's daily cap.
+        if not dry_run:
+            live_counts = sent_today_by_mailbox(self.db, self.cfg, self.now)
+            for s in self.slots:
+                s.used = max(s.used, live_counts.get(s.email, 0))
+            order = self._ordered(email.preferred_mailbox)
+            if not order:
+                return SendResult(
+                    success=False,
+                    error="no_mailbox_available: every mailbox is at its daily cap or resting",
+                    dry_run=dry_run,
+                )
         for slot in order:
             payload = replace(email, from_email=slot.email, from_name=email.from_name or self.cfg.sender_name)
             result = slot.adapter.send(payload, dry_run=dry_run, **kwargs)

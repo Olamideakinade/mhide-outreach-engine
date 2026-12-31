@@ -253,6 +253,7 @@ final class APIClient: ObservableObject {
 
     func fetchOpportunityQueue(
         bucket: String = "priority",
+        sourceCategory: String = "all",
         query: String = "",
         whatsappOnly: Bool = false,
         limit: Int = 25,
@@ -263,6 +264,9 @@ final class APIClient: ObservableObject {
             "limit=\(limit)",
             "offset=\(offset)",
         ]
+        if !sourceCategory.isEmpty && sourceCategory != "all" {
+            items.append("source_category=\(sourceCategory)")
+        }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, let enc = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
             items.append("q=\(enc)")

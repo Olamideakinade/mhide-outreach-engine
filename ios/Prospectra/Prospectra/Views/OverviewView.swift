@@ -276,6 +276,17 @@ struct OverviewView: View {
                         Text("\(ov.funnel.sentTotal) total sent all-time")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(ProspectraPalette.textSecondary)
+                        if let mbCount = ov.status.activeMailboxCount, mbCount > 1 {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(ProspectraPalette.emerald)
+                                Text("\(mbCount) Mailboxes · Auto-Failover Active")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(ProspectraPalette.emerald)
+                            }
+                            .padding(.top, 1)
+                        }
                     }
                     Spacer()
                     VStack(spacing: 4) {

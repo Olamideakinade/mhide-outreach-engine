@@ -8,12 +8,14 @@ struct LeadsView: View {
     @State private var leads: [LeadItem] = []
     @State private var opportunitiesById: [Int: OpportunityItem] = [:]
     @State private var bucketCounts: [String: Int] = [:]
+    @State private var sourceCounts: [String: Int] = [:]
     @State private var totalCount: Int = 0
     @State private var hasMore: Bool = false
     @State private var isLoadingMore: Bool = false
     @State private var loadError: String?
     @State private var searchText = ""
     @State private var activeFilter: String = "priority"
+    @State private var activeSourceCategory: String = "all"
     @State private var isLoading = true
     @State private var selectMode = false
     @State private var checkedIds: Set<Int> = []
@@ -21,6 +23,7 @@ struct LeadsView: View {
     @State private var showCampaigns = false
     @State private var toast: String?
     @Namespace private var filterNS
+    @Namespace private var sourceNS
 
     private let pageSize = 25
 
@@ -33,6 +36,36 @@ struct LeadsView: View {
         ("unreachable", "No Contact"),
         ("sent", "Sent"),
     ]
+
+    private let sourceCategories: [(String, String, String)] = [
+        ("all", "All Sources", "square.grid.2x2"),
+        ("campaign", "Campaigns", "globe"),
+        ("new_company", "New Co", "building.2.fill"),
+        ("web3_builder", "Web3", "link.circle.fill"),
+        ("linktree_brand", "Bio / Ads", "sparkles"),
+        ("indie_mvp", "Startups", "paperplane.fill"),
+    ]
+
+    private func sourcePillCount(for key: String) -> Int? {
+        guard !sourceCounts.isEmpty else { return nil }
+        return sourceCounts[key]
+    }
+
+    private func channelBadgeStyle(for lead: LeadItem, opp: OpportunityItem?) -> (label: String, color: Color) {
+        let cat = (opp?.sourceCategory ?? lead.sourceCategory ?? "campaign").lowercased()
+        switch cat {
+        case "new_company":
+            return ("NEW CO", ProspectraPalette.emerald)
+        case "web3_builder":
+            return ("WEB3", Color(red: 0.45, green: 0.72, blue: 1.0))
+        case "linktree_brand":
+            return ("BIO / ADS", ProspectraPalette.amber)
+        case "indie_mvp":
+            return ("STARTUP", Color(red: 0.80, green: 0.62, blue: 1.0))
+        default:
+            return ("CAMPAIGN", ProspectraPalette.textSecondary)
+        }
+    }
 
     private func pillCount(for key: String) -> Int? {
         guard !bucketCounts.isEmpty else { return nil }
@@ -177,51 +210,100 @@ struct LeadsView: View {
                     )
                     .padding(.horizontal, 18)
 
-                    // Filter Pills
+                    // Filter Pills + Source Channel Categories
                     if telemetryRoute == nil {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(filters, id: \.0) { key, title in
-                                    let active = activeFilter == key
-                                    let countVal = pillCount(for: key)
-                                    Button {
-                                        Haptics.tap()
-                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                                            activeFilter = key
-                                        }
-                                        Task { await loadLeads(reset: true) }
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Text(title)
-                                            if let countVal {
-                                                Text("\(countVal)")
-                                                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                                    .foregroundStyle(active ? Color.black.opacity(0.65) : ProspectraPalette.textMuted)
+                        VStack(spacing: 8) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(filters, id: \.0) { key, title in
+                                        let active = activeFilter == key
+                                        let countVal = pillCount(for: key)
+                                        Button {
+                                            Haptics.tap()
+                                            withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                                                activeFilter = key
+                                            }
+                                            Task { await loadLeads(reset: true) }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Text(title)
+                                                if let countVal {
+                                                    Text("\(countVal)")
+                                                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                                        .foregroundStyle(active ? Color.black.opacity(0.65) : ProspectraPalette.textMuted)
+                                                }
+                                            }
+                                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 7)
+                                            .background {
+                                                if active {
+                                                    Capsule()
+                                                        .fill(Color.white)
+                                                        .matchedGeometryEffect(id: "lead_filter_pill", in: filterNS)
+                                                } else {
+                                                    Capsule()
+                                                        .fill(ProspectraPalette.surface)
+                                                        .overlay(
+                                                            Capsule()
+                                                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                                                        )
+                                                }
                                             }
                                         }
-                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background {
-                                            if active {
-                                                Capsule()
-                                                    .fill(Color.white)
-                                                    .matchedGeometryEffect(id: "lead_filter_pill", in: filterNS)
-                                            } else {
-                                                Capsule()
-                                                    .fill(ProspectraPalette.surface)
-                                                    .overlay(
-                                                        Capsule()
-                                                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                                                    )
-                                            }
-                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
+                                .padding(.horizontal, 18)
                             }
-                            .padding(.horizontal, 18)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(sourceCategories, id: \.0) { key, title, icon in
+                                        let active = activeSourceCategory == key
+                                        let cnt = sourcePillCount(for: key)
+                                        Button {
+                                            Haptics.tick()
+                                            withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                                                activeSourceCategory = key
+                                            }
+                                            Task { await loadLeads(reset: true) }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: icon)
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                Text(title)
+                                                if let cnt, cnt > 0 {
+                                                    Text("\(cnt)")
+                                                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                                        .opacity(active ? 0.72 : 0.60)
+                                                }
+                                            }
+                                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 5.5)
+                                            .background {
+                                                if active {
+                                                    Capsule()
+                                                        .fill(ProspectraPalette.emerald)
+                                                        .matchedGeometryEffect(id: "lead_source_pill", in: sourceNS)
+                                                } else {
+                                                    Capsule()
+                                                        .fill(Color.white.opacity(0.055))
+                                                        .overlay(
+                                                            Capsule()
+                                                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
+                                                        )
+                                                }
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 18)
+                            }
                         }
                     }
 
@@ -428,6 +510,14 @@ struct LeadsView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
+                    let chBadge = channelBadgeStyle(for: lead, opp: opp)
+                    Text(chBadge.label)
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .tracking(0.4)
+                        .foregroundStyle(chBadge.color)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(chBadge.color.opacity(0.14)))
                     Text(lead.businessName)
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .foregroundStyle(ProspectraPalette.textPrimary)
@@ -658,6 +748,9 @@ struct LeadsView: View {
         let qp = queueQueryParams(for: activeFilter)
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         var keyParts = ["bucket=\(qp.bucket)", "limit=\(pageSize)", "offset=0"]
+        if activeSourceCategory != "all" {
+            keyParts.append("source_category=\(activeSourceCategory)")
+        }
         if !trimmed.isEmpty, let enc = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
             keyParts.append("q=\(enc)")
         }
@@ -673,6 +766,7 @@ struct LeadsView: View {
         do {
             let page = try await api.fetchOpportunityQueue(
                 bucket: qp.bucket,
+                sourceCategory: activeSourceCategory,
                 query: trimmed,
                 whatsappOnly: qp.whatsappOnly,
                 limit: pageSize,
@@ -698,6 +792,7 @@ struct LeadsView: View {
         do {
             let page = try await api.fetchOpportunityQueue(
                 bucket: qp.bucket,
+                sourceCategory: activeSourceCategory,
                 query: trimmed,
                 whatsappOnly: qp.whatsappOnly,
                 limit: pageSize,
@@ -712,8 +807,11 @@ struct LeadsView: View {
 
     private func applyOpportunityPage(_ page: OpportunityQueueResponse, append: Bool) {
         let mapped = page.items.map { $0.asLeadItem() }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
             self.bucketCounts = page.bucketCounts
+            if let sc = page.sourceCounts {
+                self.sourceCounts = sc
+            }
             self.totalCount = page.total
             self.hasMore = page.hasMore
             if append {

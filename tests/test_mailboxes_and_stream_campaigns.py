@@ -250,3 +250,53 @@ def test_stream_campaigns_presets_and_creation(tmp_path) -> None:
         created = rc.json()
         assert created["niche_key"] == expected_niche
         assert (created.get("sources") or created.get("sources_json")) == [stream_key]
+
+
+def test_opportunity_queue_source_channel_categories(tmp_path) -> None:
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'src_cat.db'}")
+    init_db(engine)
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def _ov():
+        with SessionCls() as s:
+            yield s
+
+    app = create_app()
+    app.dependency_overrides[app_db.get_db] = _ov
+    client = TestClient(app)
+
+    with SessionCls() as db:
+        camp = Campaign(name="Mixed", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London")
+        db.add(camp)
+        db.flush()
+        db.add_all([
+            Lead(campaign_id=camp.id, business_name="Classic Salon", normalized_name="classic salon", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London", source="overpass", source_ref="o/1", qualification_label="HOT", need_bucket="hot", need_score=80, status="qualified"),
+            Lead(campaign_id=camp.id, business_name="Fresh Studio Ltd", normalized_name="fresh studio", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London", source="new_company_registry", source_ref="n/1", qualification_label="UNREACHABLE", need_bucket="unreachable", need_score=48, status="new", metadata_json={"newly_registered": True}),
+            Lead(campaign_id=camp.id, business_name="PayStream DAO", normalized_name="paystream dao", niche_key="web3_builder", city="Global", country_code="GL", timezone="UTC", source="web3_builder", source_ref="w/1", qualification_label="UNREACHABLE", need_bucket="unreachable", need_score=45, status="new", metadata_json={"signal_type": "web3_builder"}),
+            Lead(campaign_id=camp.id, business_name="Glow Linktree", normalized_name="glow linktree", niche_key="linktree_brand", city="Global", country_code="GL", timezone="UTC", source="linktree_brand", source_ref="l/1", qualification_label="WARM", need_bucket="warm", need_score=62, status="new", metadata_json={"signal_type": "linktree_brand"}),
+            Lead(campaign_id=camp.id, business_name="ClausePilot MVP", normalized_name="clausepilot", niche_key="indie_mvp", city="Global", country_code="GL", timezone="UTC", source="indie_mvp", source_ref="i/1", qualification_label="NEEDS_REVIEW", need_bucket="needs_review", need_score=50, status="new", metadata_json={"signal_type": "indie_mvp"}),
+        ])
+        db.commit()
+
+    # Check source_counts totals across all non-SKIP leads
+    r_all = client.get("/opportunities/queue?bucket=priority").json()
+    assert r_all["source_counts"] == {
+        "all": 5,
+        "campaign": 1,
+        "new_company": 1,
+        "web3_builder": 1,
+        "linktree_brand": 1,
+        "indie_mvp": 1,
+    }
+
+    # Filtering by each radar stream surfaces leads even if qualification is UNREACHABLE/NEEDS_REVIEW
+    for cat, expected_name in (
+        ("campaign", "Classic Salon"),
+        ("new_company", "Fresh Studio Ltd"),
+        ("web3_builder", "PayStream DAO"),
+        ("linktree_brand", "Glow Linktree"),
+        ("indie_mvp", "ClausePilot MVP"),
+    ):
+        rc = client.get(f"/opportunities/queue?bucket=priority&source_category={cat}").json()
+        assert [x["business_name"] for x in rc["items"]] == [expected_name]
+        assert rc["items"][0]["source_category"] == cat

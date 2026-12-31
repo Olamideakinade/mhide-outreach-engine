@@ -37,6 +37,32 @@ _CONTACTED_SENT_STATUSES = (
     "not_interested",
 )
 
+SOURCE_CHANNEL_LABELS: dict[str, str] = {
+    "campaign": "Campaign",
+    "new_company": "New Co",
+    "web3_builder": "Web3",
+    "linktree_brand": "Bio / Ads",
+    "indie_mvp": "Startup MVP",
+}
+
+_STREAM_SOURCE_CHANNELS = ("new_company", "web3_builder", "linktree_brand", "indie_mvp")
+
+
+def classify_lead_source_channel(lead: Lead) -> str:
+    """Return canonical lead channel category so campaign leads and radar streams are distinguishable."""
+    src = (lead.source or "").strip().lower()
+    meta = lead.metadata_json if isinstance(lead.metadata_json, dict) else {}
+    sig = str(meta.get("signal_type") or "").strip().lower()
+    if src == "new_company_registry" or meta.get("newly_registered") or sig == "new_company":
+        return "new_company"
+    if src == "web3_builder" or sig == "web3_builder":
+        return "web3_builder"
+    if src == "linktree_brand" or sig == "linktree_brand":
+        return "linktree_brand"
+    if src == "indie_mvp" or sig == "indie_mvp":
+        return "indie_mvp"
+    return "campaign"
+
 
 def _is_whatsapp_verified(meta: dict[str, Any]) -> bool:
     """Strictly check whether WhatsApp reachability is explicitly verified (never treats 'unverified' as verified)."""
@@ -154,9 +180,10 @@ def _extract_contact_methods(lead: Lead) -> tuple[list[dict[str, Any]], bool, di
 def build_opportunity_queue(
     db: Session,
     *,
-    bucket: str = "priority",  # priority | HOT | WARM | NEEDS_REVIEW | UNREACHABLE | ALL
+    bucket: str = "priority",  # priority | HOT | WARM | NEEDS_REVIEW | UNREACHABLE | ALL | SENT
     niche_key: str | None = None,
     campaign_id: int | None = None,
+    source_category: str | None = None,  # all | campaign | new_company | web3_builder | linktree_brand | indie_mvp
     q: str | None = None,
     whatsapp_only: bool = False,
     include_contacted: bool = False,
@@ -165,8 +192,15 @@ def build_opportunity_queue(
 ) -> dict[str, Any]:
     """Return fast, paginated, reachable-first opportunities using existing qualification fields."""
     norm_bucket = (bucket or "priority").strip().upper()
+    norm_source = (source_category or "").strip().lower()
+    if norm_source in ("", "all"):
+        norm_source = ""
     is_sent_bucket = norm_bucket == "SENT"
-    if norm_bucket == "PRIORITY":
+    # When filtering explicitly to a radar stream channel (New Co / Web3 / Bio / Startups),
+    # include all non-SKIP qualification labels so freshly imported leads always appear immediately!
+    if norm_bucket == "PRIORITY" and norm_source in _STREAM_SOURCE_CHANNELS:
+        target_labels = ("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE")
+    elif norm_bucket == "PRIORITY":
         target_labels = ("HOT", "WARM")
     elif norm_bucket in ("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE", "SKIP"):
         target_labels = (norm_bucket,)
@@ -216,9 +250,42 @@ def build_opportunity_queue(
     if niche_key and niche_key.strip():
         wa_meta_stmt = wa_meta_stmt.where(Lead.niche_key == niche_key.strip().lower())
     wa_verified_ids: list[int] = []
-    for lid, lmeta in db.execute(wa_meta_stmt).all():
-        if _is_whatsapp_verified(lmeta if isinstance(lmeta, dict) else {}):
+    source_counts: dict[str, int] = {
+        "all": 0,
+        "campaign": 0,
+        "new_company": 0,
+        "web3_builder": 0,
+        "linktree_brand": 0,
+        "indie_mvp": 0,
+    }
+    source_ids: dict[str, list[int]] = {k: [] for k in _STREAM_SOURCE_CHANNELS}
+    for lid, lsrc, lmeta in db.execute(
+        select(Lead.id, Lead.source, Lead.metadata_json).where(
+            Lead.qualification_label.in_(("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE")),
+            *((Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES),) if not include_contacted else ()),
+            *((Lead.campaign_id == campaign_id,) if campaign_id is not None else ()),
+            *((Lead.niche_key == niche_key.strip().lower(),) if (niche_key and niche_key.strip()) else ()),
+        )
+    ).all():
+        md = lmeta if isinstance(lmeta, dict) else {}
+        if _is_whatsapp_verified(md):
             wa_verified_ids.append(int(lid))
+        s_low = (lsrc or "").strip().lower()
+        sig = str(md.get("signal_type") or "").strip().lower()
+        if s_low == "new_company_registry" or md.get("newly_registered") or sig == "new_company":
+            ch_key = "new_company"
+        elif s_low == "web3_builder" or sig == "web3_builder":
+            ch_key = "web3_builder"
+        elif s_low == "linktree_brand" or sig == "linktree_brand":
+            ch_key = "linktree_brand"
+        elif s_low == "indie_mvp" or sig == "indie_mvp":
+            ch_key = "indie_mvp"
+        else:
+            ch_key = "campaign"
+        source_counts[ch_key] += 1
+        source_counts["all"] += 1
+        if ch_key in source_ids:
+            source_ids[ch_key].append(int(lid))
     bucket_counts["WHATSAPP_VERIFIED"] = len(wa_verified_ids)
 
     # Main paginated query with eager-loaded audit + contacts (zero N+1 roundtrips!)
@@ -230,16 +297,38 @@ def build_opportunity_queue(
             if not wa_verified_ids:
                 return {
                     "bucket": norm_bucket,
+                    "source_category": norm_source or "all",
                     "total": 0,
                     "limit": limit,
                     "offset": offset,
                     "has_more": False,
                     "bucket_counts": bucket_counts,
+                    "source_counts": source_counts,
                     "items": [],
                 }
             base_where.append(Lead.id.in_(wa_verified_ids))
         if not include_contacted:
             base_where.append(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
+
+    if norm_source in _STREAM_SOURCE_CHANNELS:
+        stream_match_ids = source_ids[norm_source]
+        if not stream_match_ids:
+            return {
+                "bucket": norm_bucket,
+                "source_category": norm_source,
+                "total": 0,
+                "limit": limit,
+                "offset": offset,
+                "has_more": False,
+                "bucket_counts": bucket_counts,
+                "source_counts": source_counts,
+                "items": [],
+            }
+        base_where.append(Lead.id.in_(stream_match_ids))
+    elif norm_source == "campaign":
+        all_stream_ids = [i for ids in source_ids.values() for i in ids]
+        if all_stream_ids:
+            base_where.append(Lead.id.not_in(all_stream_ids))
     if campaign_id is not None:
         base_where.append(Lead.campaign_id == campaign_id)
     if niche_key and niche_key.strip():
@@ -353,16 +442,22 @@ def build_opportunity_queue(
                 "has_cached_dossier": dossier is not None,
                 "positive_factors": (qual.get("positive_factors") or [])[:3],
                 "missing_information": (qual.get("missing_information") or [])[:2],
+                "source": lead.source,
+                "source_category": classify_lead_source_channel(lead),
+                "source_label": SOURCE_CHANNEL_LABELS.get(classify_lead_source_channel(lead), "Campaign"),
+                "preferred_channel": meta.get("preferred_channel"),
                 "created_at": lead.created_at.isoformat() if lead.created_at else None,
             }
         )
 
     return {
         "bucket": norm_bucket,
+        "source_category": norm_source or "all",
         "total": total,
         "limit": safe_limit,
         "offset": safe_offset,
         "has_more": (safe_offset + len(items)) < total,
         "bucket_counts": bucket_counts,
+        "source_counts": source_counts,
         "items": items,
     }

@@ -139,17 +139,13 @@ struct DesignerCardModifier: ViewModifier {
 
 struct CreativeScrollMotionModifier: ViewModifier {
     func body(content: Content) -> some View {
+        // Pure compositor-friendly 120Hz scroll choreography (no 3D perspective offscreen pass = zero lag!)
         content
             .scrollTransition(.interactive(timingCurve: .easeOut)) { view, phase in
                 view
-                    .opacity(phase.isIdentity ? 1.0 : 0.76)
-                    .scaleEffect(phase.isIdentity ? 1.0 : 0.955)
-                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 14 : -8))
-                    .rotation3DEffect(
-                        .degrees(phase.isIdentity ? 0 : Double(phase.value) * 4.0),
-                        axis: (x: 1, y: 0, z: 0),
-                        perspective: 0.7
-                    )
+                    .opacity(phase.isIdentity ? 1.0 : 0.86)
+                    .scaleEffect(phase.isIdentity ? 1.0 : 0.975)
+                    .offset(y: phase.isIdentity ? 0 : (phase.value > 0 ? 8 : -4))
             }
     }
 }
@@ -217,11 +213,11 @@ struct SwipeActionsRow<Content: View>: View {
             content()
                 .offset(x: offsetX)
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 22, coordinateSpace: .local)
+                    DragGesture(minimumDistance: 28, coordinateSpace: .local)
                         .onChanged { value in
                             let dx = value.translation.width
                             let dy = abs(value.translation.height)
-                            guard abs(dx) > dy * 1.4 else { return }
+                            guard abs(dx) > dy * 1.8 else { return }
                             let base: CGFloat = isOpen ? -actionWidth : 0
                             let proposed = base + dx
                             offsetX = min(0, max(-actionWidth - 28, proposed))
@@ -261,69 +257,46 @@ struct SwipeActionsRow<Content: View>: View {
 struct CardSpecularSweepModifier: ViewModifier {
     var radius: CGFloat = 22
     var delay: Double = 0.0
-    @State private var sweep: CGFloat = -1.35
 
     func body(content: Content) -> some View {
+        // Lightweight static titanium top-left specular highlight — crisp Apple look with zero GPU frame drain
         content
-            .overlay {
-                GeometryReader { geo in
-                    LinearGradient(
-                        colors: [
-                            .clear,
-                            Color.white.opacity(0.025),
-                            Color.white.opacity(0.075),
-                            Color.white.opacity(0.02),
-                            .clear,
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.18),
+                                Color.white.opacity(0.03),
+                                .clear
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.9
                     )
-                    .frame(width: max(84, geo.size.width * 0.46))
-                    .offset(x: sweep * geo.size.width)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                .allowsHitTesting(false)
-            }
-            .onAppear {
-                withAnimation(.easeInOut(duration: 4.4).delay(delay).repeatForever(autoreverses: false)) {
-                    sweep = 1.65
-                }
-            }
+                    .allowsHitTesting(false)
+            )
     }
 }
 
-// MARK: - Luxury Monochrome Silver Light Glint for Primary White Capsule Buttons
+// MARK: - Crisp Satin Specular Rim for Primary Capsule Buttons (Zero Scroll Lag)
 
 struct MetallicShimmerModifier: ViewModifier {
-    @State private var phase: CGFloat = -1.15
-
     func body(content: Content) -> some View {
         content
-            .overlay {
-                GeometryReader { geo in
-                    LinearGradient(
-                        colors: [
-                            .clear,
-                            Color.black.opacity(0.08),
-                            Color.white.opacity(0.85),
-                            Color.black.opacity(0.05),
-                            .clear
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
                     )
-                    .frame(width: max(48, geo.size.width * 0.40))
-                    .offset(x: phase * geo.size.width)
-                    .blendMode(.softLight)
-                }
-                .clipShape(Capsule())
-                .allowsHitTesting(false)
-            }
-            .onAppear {
-                withAnimation(.easeInOut(duration: 2.35).delay(0.35).repeatForever(autoreverses: false)) {
-                    phase = 1.5
-                }
-            }
+                    .allowsHitTesting(false)
+            )
     }
 }
 
@@ -366,17 +339,12 @@ struct StaggerEntranceModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 22)
-            .scaleEffect(shown ? 1 : 0.945)
-            .rotation3DEffect(
-                .degrees(shown ? 0 : 4.5),
-                axis: (x: 1, y: 0, z: 0),
-                perspective: 0.7
-            )
+            .offset(y: shown ? 0 : 12)
+            .scaleEffect(shown ? 1 : 0.98)
             .onAppear {
                 guard !shown else { return }
-                let delay = min(Double(index) * 0.045, 0.25)
-                withAnimation(.spring(response: 0.46, dampingFraction: 0.76).delay(delay)) {
+                let delay = index < 4 ? Double(index) * 0.025 : 0.0
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.84).delay(delay)) {
                     shown = true
                 }
             }
@@ -426,18 +394,12 @@ struct AnimatedCountText: View {
 // MARK: - Bouncy 3D Magnetic Spring Press Button Style
 
 struct TactileButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.925
+    var scale: CGFloat = 0.95
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .rotation3DEffect(
-                .degrees(configuration.isPressed ? 3.2 : 0.0),
-                axis: (x: 1, y: -0.25, z: 0),
-                perspective: 0.65
-            )
-            .brightness(configuration.isPressed ? 0.05 : 0.0)
-            .opacity(configuration.isPressed ? 0.90 : 1.0)
-            .animation(.spring(response: 0.20, dampingFraction: 0.50), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .animation(.spring(response: 0.16, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 

@@ -2758,6 +2758,7 @@ def create_app() -> FastAPI:
         bucket: str = Query(default="priority"),
         niche_key: str | None = Query(default=None),
         campaign_id: int | None = Query(default=None),
+        source_category: str | None = Query(default=None),
         q: str | None = Query(default=None),
         whatsapp_only: bool = Query(default=False),
         include_contacted: bool = Query(default=False),
@@ -2773,6 +2774,7 @@ def create_app() -> FastAPI:
             bucket=bucket,
             niche_key=niche_key,
             campaign_id=campaign_id,
+            source_category=source_category,
             q=q,
             whatsapp_only=whatsapp_only,
             include_contacted=include_contacted,
@@ -3529,7 +3531,9 @@ def create_app() -> FastAPI:
             pixel_url = build_open_pixel_url(out_msg.id, settings=cfg)
             html_body = build_tracked_html_body(out_msg.body, pixel_url)
 
-        mailer = GmailSMTPAdapter(settings=cfg)
+        from app.services.mailboxes import build_mailer
+
+        mailer = build_mailer(db, cfg)
         result = mailer.send(
             OutgoingEmail(
                 to_email=contact.email,
@@ -3552,6 +3556,8 @@ def create_app() -> FastAPI:
         out_msg.dry_run = result.dry_run
         out_msg.rfc_message_id = result.rfc_message_id
         out_msg.thread_ref = result.thread_ref or inbound.thread_ref
+        used_mb = (result.sender_mailbox or cfg.sender_email).strip().lower()
+        out_msg.quality_report_json = {**dict(out_msg.quality_report_json or {}), "sender_mailbox": used_mb}
         db.add(
             SendLog(
                 log_date=now.strftime("%Y-%m-%d"),

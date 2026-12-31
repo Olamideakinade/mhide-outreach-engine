@@ -52,6 +52,9 @@ struct RuntimeStatus: Codable {
     let dryRun: Bool
     let reviewMode: Bool
     let dailyCap: Int
+    let primaryDailyCap: Int?
+    let extraMailboxesCap: Int?
+    let activeMailboxCount: Int?
     let sentToday: Int
     let globalPause: Bool
     let pauseDentists: Bool?
@@ -66,6 +69,9 @@ struct RuntimeStatus: Codable {
         case dryRun = "dry_run"
         case reviewMode = "review_mode"
         case dailyCap = "daily_cap"
+        case primaryDailyCap = "primary_daily_cap"
+        case extraMailboxesCap = "extra_mailboxes_cap"
+        case activeMailboxCount = "active_mailbox_count"
         case sentToday = "sent_today"
         case globalPause = "global_pause"
         case pauseDentists = "pause_dentists"
@@ -201,6 +207,10 @@ struct LeadItem: Codable, Identifiable {
     let identityEvidence: [String]?
     let identityConflicts: [String]?
     let servicesFound: [String]?
+    let source: String?
+    let sourceCategory: String?
+    let sourceLabel: String?
+    let preferredChannel: String?
     let createdAt: String?
 
     enum CodingKeys: String, CodingKey {
@@ -235,6 +245,10 @@ struct LeadItem: Codable, Identifiable {
         case identityEvidence = "identity_evidence"
         case identityConflicts = "identity_conflicts"
         case servicesFound = "services_found"
+        case source
+        case sourceCategory = "source_category"
+        case sourceLabel = "source_label"
+        case preferredChannel = "preferred_channel"
         case createdAt = "created_at"
     }
 }
@@ -1107,6 +1121,10 @@ struct OpportunityItem: Codable, Identifiable {
     let hasCachedDossier: Bool?
     let positiveFactors: [String]?
     let missingInformation: [String]?
+    let source: String?
+    let sourceCategory: String?
+    let sourceLabel: String?
+    let preferredChannel: String?
     let createdAt: String?
 
     enum CodingKeys: String, CodingKey {
@@ -1145,6 +1163,10 @@ struct OpportunityItem: Codable, Identifiable {
         case hasCachedDossier = "has_cached_dossier"
         case positiveFactors = "positive_factors"
         case missingInformation = "missing_information"
+        case source
+        case sourceCategory = "source_category"
+        case sourceLabel = "source_label"
+        case preferredChannel = "preferred_channel"
         case createdAt = "created_at"
     }
 
@@ -1184,6 +1206,10 @@ struct OpportunityItem: Codable, Identifiable {
             identityEvidence: positiveFactors,
             identityConflicts: missingInformation,
             servicesFound: nil,
+            source: source,
+            sourceCategory: sourceCategory,
+            sourceLabel: sourceLabel,
+            preferredChannel: preferredChannel,
             createdAt: createdAt
         )
     }
@@ -1191,17 +1217,21 @@ struct OpportunityItem: Codable, Identifiable {
 
 struct OpportunityQueueResponse: Codable {
     let bucket: String
+    let sourceCategory: String?
     let total: Int
     let limit: Int
     let offset: Int
     let hasMore: Bool
     let bucketCounts: [String: Int]
+    let sourceCounts: [String: Int]?
     let items: [OpportunityItem]
 
     enum CodingKeys: String, CodingKey {
         case bucket, total, limit, offset, items
+        case sourceCategory = "source_category"
         case hasMore = "has_more"
         case bucketCounts = "bucket_counts"
+        case sourceCounts = "source_counts"
     }
 }
 
