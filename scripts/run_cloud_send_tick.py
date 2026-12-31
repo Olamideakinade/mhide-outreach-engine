@@ -164,12 +164,27 @@ def main() -> int:
             if step_idx < 5:
                 _time.sleep(6)
 
+        # 4. Post-send instant bounce check: catch fast 550/554/551 NDRs right away so
+        # undelivered messages are automatically removed from today's quota in the same run.
+        if total_sent > 0 or direct_sent > 0:
+            _time.sleep(20)
+            try:
+                post_in = poll_inbox_once(db, mailer=mailer, settings=cfg)
+                result["bounces_processed"] = int(result["bounces_processed"]) + int(post_in.bounces_processed)
+                result["replies_matched"] = int(result["replies_matched"]) + int(post_in.replies_matched)
+                result["post_send_polled"] = True
+            except Exception as exc:
+                logger.warning("Post-send inbox poll failed: %s", exc)
+                result["post_send_polled"] = False
+
         assert last_tick is not None
+        from app.services.scheduler import count_sent_today
+
         result["dry_run"] = dry_run
         result["sent"] = total_sent
         result["failed"] = total_failed
         result["skipped_window"] = last_tick.skipped_window
-        result["sent_today"] = last_tick.sent_today
+        result["sent_today"] = count_sent_today(db)
         result["daily_cap"] = last_tick.daily_cap
         result["paused"] = last_tick.paused
         result["pause_reason"] = last_tick.pause_reason
