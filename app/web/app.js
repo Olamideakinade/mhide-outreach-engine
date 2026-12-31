@@ -1039,6 +1039,7 @@ function updateOpportunityPillCounts(counts) {
     "opp-cnt-needs_review": counts.NEEDS_REVIEW,
     "opp-cnt-unreachable": counts.UNREACHABLE,
     "opp-cnt-whatsapp": counts.WHATSAPP_VERIFIED,
+    "opp-cnt-sent": counts.SENT,
   };
   for (const [id, val] of Object.entries(map)) {
     const el = document.getElementById(id);

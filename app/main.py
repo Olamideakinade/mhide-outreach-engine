@@ -5214,8 +5214,8 @@ def create_app() -> FastAPI:
                     sent_at=None if queued_for_cloud else now_utc,
                 )
             )
-            if not queued_for_cloud and lead.status not in ("replied", "won"):
-                lead.status = "sent"
+            if lead.status not in ("replied", "won", "lost", "not_interested"):
+                lead.status = "queued" if queued_for_cloud else "sent"
             db.add(
                 SendLog(
                     campaign_id=lead.campaign_id,

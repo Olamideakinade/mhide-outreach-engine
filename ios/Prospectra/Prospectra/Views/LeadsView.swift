@@ -31,6 +31,7 @@ struct LeadsView: View {
         ("warm", "WARM"),
         ("review", "Review"),
         ("unreachable", "No Contact"),
+        ("sent", "Sent"),
     ]
 
     private func pillCount(for key: String) -> Int? {
@@ -42,6 +43,7 @@ struct LeadsView: View {
         case "review": return bucketCounts["NEEDS_REVIEW"]
         case "unreachable": return bucketCounts["UNREACHABLE"]
         case "whatsapp": return bucketCounts["WHATSAPP_VERIFIED"]
+        case "sent": return bucketCounts["SENT"]
         default: return nil
         }
     }
@@ -53,6 +55,7 @@ struct LeadsView: View {
         case "review": return ("NEEDS_REVIEW", false)
         case "unreachable": return ("UNREACHABLE", false)
         case "whatsapp": return ("ALL", true)
+        case "sent": return ("SENT", false)
         default: return ("priority", false)
         }
     }
@@ -66,7 +69,7 @@ struct LeadsView: View {
                     // Header
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(telemetryRoute?.title ?? (activeFilter == "whatsapp" ? "WhatsApp Leads" : "Leads"))
+                            Text(telemetryRoute?.title ?? (activeFilter == "whatsapp" ? "WhatsApp Leads" : (activeFilter == "sent" ? "Sent Leads" : "Leads")))
                                 .font(.system(size: 24, weight: .bold, design: .rounded))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
                             Text(
@@ -74,9 +77,11 @@ struct LeadsView: View {
                                     ? "\(checkedIds.count) lead(s) checked"
                                     : (telemetryRoute == nil && activeFilter == "whatsapp"
                                         ? "\(leads.count) verified WhatsApp lead(s)"
-                                        : (telemetryRoute == nil && totalCount > 0
-                                            ? "\(leads.count) of \(totalCount) ranked opportunities"
-                                            : "\(leads.count) businesses indexed"))
+                                        : (telemetryRoute == nil && activeFilter == "sent"
+                                            ? "\(leads.count) contacted lead(s)"
+                                            : (telemetryRoute == nil && totalCount > 0
+                                                ? "\(leads.count) of \(totalCount) ranked opportunities"
+                                                : "\(leads.count) businesses indexed")))
                             )
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
@@ -381,6 +386,17 @@ struct LeadsView: View {
                 LeadDetailSheet(
                     lead: lead,
                     onUpdated: { Task { await loadLeads(reset: true, forceFresh: true) } },
+                    onContacted: {
+                        api.invalidateOpportunityCache()
+                        if activeFilter != "sent" && telemetryRoute == nil {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                leads.removeAll { $0.id == lead.id }
+                                checkedIds.remove(lead.id)
+                            }
+                            showToast("Moved to Sent tab")
+                        }
+                        Task { await loadLeads(reset: true, forceFresh: true) }
+                    },
                     onSuppress: { suppressSingle(lead) },
                     onDelete: { deleteSingle(lead) }
                 )
@@ -731,6 +747,7 @@ private struct LeadDetailSheet: View {
 
     let lead: LeadItem
     let onUpdated: () -> Void
+    let onContacted: () -> Void
     let onSuppress: () -> Void
     let onDelete: () -> Void
 
@@ -1299,8 +1316,8 @@ private struct LeadDetailSheet: View {
         .sheet(item: $quickEmailDraft) { qd in
             QuickSendEmailSheet(draft: qd) { sentTo in
                 sendFlight += 1
-                feedback = "Email sent to \(sentTo)!"
-                onUpdated()
+                feedback = "Email sent to \(sentTo) · moved to Sent tab"
+                onContacted()
             }
         }
     }
@@ -1760,7 +1777,7 @@ private struct LeadDetailSheet: View {
                     : "Marked \(channel.capitalized) sent · follow-up suggested"
                 Haptics.success()
                 timeline = try? await api.fetchLeadTimeline(leadId: lead.id)
-                onUpdated()
+                onContacted()
             } catch {
                 Haptics.error()
                 feedback = error.localizedDescription
@@ -1812,7 +1829,7 @@ private struct LeadDetailSheet: View {
                 feedback = "Outcome updated: \(res.canonicalStage.replacingOccurrences(of: "_", with: " "))"
                 Haptics.success()
                 timeline = try? await api.fetchLeadTimeline(leadId: lead.id)
-                onUpdated()
+                onContacted()
             } catch {
                 Haptics.error()
                 feedback = error.localizedDescription

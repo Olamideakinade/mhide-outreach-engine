@@ -15,8 +15,27 @@ from app.models import Lead
 from app.services.email_finder import describe_email_verification_consistency
 from app.services.normalization import normalize_phone
 
-# Statuses already in active/completed outreach (excluded from pre-outreach queue unless requested)
-_TERMINAL_OUTREACH_STATUSES = ("sent", "replied", "won", "bounced", "suppressed")
+# Statuses already in active/queued/completed outreach (excluded from pre-outreach queue unless requested)
+_TERMINAL_OUTREACH_STATUSES = (
+    "queued",
+    "sent",
+    "replied",
+    "won",
+    "lost",
+    "not_interested",
+    "bounced",
+    "suppressed",
+)
+
+# Statuses surfaced inside the dedicated Sent / Contacted tab
+_CONTACTED_SENT_STATUSES = (
+    "queued",
+    "sent",
+    "replied",
+    "won",
+    "lost",
+    "not_interested",
+)
 
 
 def _is_whatsapp_verified(meta: dict[str, Any]) -> bool:
@@ -146,6 +165,7 @@ def build_opportunity_queue(
 ) -> dict[str, Any]:
     """Return fast, paginated, reachable-first opportunities using existing qualification fields."""
     norm_bucket = (bucket or "priority").strip().upper()
+    is_sent_bucket = norm_bucket == "SENT"
     if norm_bucket == "PRIORITY":
         target_labels = ("HOT", "WARM")
     elif norm_bucket in ("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE", "SKIP"):
@@ -178,6 +198,13 @@ def build_opportunity_queue(
             bucket_counts[key] += int(cnt)
     bucket_counts["PRIORITY"] = bucket_counts["HOT"] + bucket_counts["WARM"]
 
+    sent_cnt_stmt = select(func.count(Lead.id)).where(Lead.status.in_(_CONTACTED_SENT_STATUSES))
+    if campaign_id is not None:
+        sent_cnt_stmt = sent_cnt_stmt.where(Lead.campaign_id == campaign_id)
+    if niche_key and niche_key.strip():
+        sent_cnt_stmt = sent_cnt_stmt.where(Lead.niche_key == niche_key.strip().lower())
+    bucket_counts["SENT"] = int(db.execute(sent_cnt_stmt).scalar() or 0)
+
     # Cross-DB exact count of verified WhatsApp leads (never counts unverified mobile numbers!)
     wa_meta_stmt = select(Lead.id, Lead.metadata_json).where(
         Lead.qualification_label.in_(("HOT", "WARM", "NEEDS_REVIEW", "UNREACHABLE"))
@@ -195,21 +222,24 @@ def build_opportunity_queue(
     bucket_counts["WHATSAPP_VERIFIED"] = len(wa_verified_ids)
 
     # Main paginated query with eager-loaded audit + contacts (zero N+1 roundtrips!)
-    base_where = [Lead.qualification_label.in_(target_labels)]
-    if whatsapp_only:
-        if not wa_verified_ids:
-            return {
-                "bucket": norm_bucket,
-                "total": 0,
-                "limit": limit,
-                "offset": offset,
-                "has_more": False,
-                "bucket_counts": bucket_counts,
-                "items": [],
-            }
-        base_where.append(Lead.id.in_(wa_verified_ids))
-    if not include_contacted:
-        base_where.append(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
+    if is_sent_bucket:
+        base_where = [Lead.status.in_(_CONTACTED_SENT_STATUSES)]
+    else:
+        base_where = [Lead.qualification_label.in_(target_labels)]
+        if whatsapp_only:
+            if not wa_verified_ids:
+                return {
+                    "bucket": norm_bucket,
+                    "total": 0,
+                    "limit": limit,
+                    "offset": offset,
+                    "has_more": False,
+                    "bucket_counts": bucket_counts,
+                    "items": [],
+                }
+            base_where.append(Lead.id.in_(wa_verified_ids))
+        if not include_contacted:
+            base_where.append(Lead.status.not_in(_TERMINAL_OUTREACH_STATUSES))
     if campaign_id is not None:
         base_where.append(Lead.campaign_id == campaign_id)
     if niche_key and niche_key.strip():
@@ -242,17 +272,22 @@ def build_opportunity_queue(
     safe_limit = max(1, min(int(limit), 100))
     safe_offset = max(0, int(offset))
 
+    order_cols = (
+        (Lead.updated_at.desc(), Lead.id.desc())
+        if is_sent_bucket
+        else (
+            priority_rank.asc(),
+            identity_rank.asc(),
+            Lead.need_score.desc().nulls_last(),
+            Lead.id.desc(),
+        )
+    )
     rows = (
         db.execute(
             select(Lead)
             .options(joinedload(Lead.audit), selectinload(Lead.contacts))
             .where(*base_where)
-            .order_by(
-                priority_rank.asc(),
-                identity_rank.asc(),
-                Lead.need_score.desc().nulls_last(),
-                Lead.id.desc(),
-            )
+            .order_by(*order_cols)
             .offset(safe_offset)
             .limit(safe_limit)
         )
