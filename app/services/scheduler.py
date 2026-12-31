@@ -393,13 +393,25 @@ def run_scheduler_tick(
             summary.skipped_suppressed += 1
             continue
 
-        if (contact.email_status or "").upper() in (
-            "DOMAIN_NOT_FOUND",
-            "INVALID_SYNTAX",
-            "CONFLICTING_EMAIL",
+        # Deliverability shield: never auto-send to bounced/invalid contacts, dead MX,
+        # or unconfirmed/risky mailbox guesses before SMTP.
+        if (
+            (contact.verification_status or "").lower() in ("bounced", "invalid")
+            or contact.mx_valid is False
+            or (contact.email_status or "").upper() in (
+                "DOMAIN_NOT_FOUND",
+                "INVALID_SYNTAX",
+                "CONFLICTING_EMAIL",
+                "MX_AVAILABLE_UNCONFIRMED_MAILBOX",
+            )
         ):
+            block_tag = (
+                contact.verification_status
+                if (contact.verification_status or "").lower() in ("bounced", "invalid")
+                else ("mx_invalid" if contact.mx_valid is False else (contact.email_status or "").lower())
+            )
             seq.state = "stopped"
-            seq.stop_reason = f"blocked_{(contact.email_status or '').lower()}"
+            seq.stop_reason = f"blocked_{block_tag}"
             for m in seq.messages:
                 if m.direction == "out" and m.status in ("draft", "approved"):
                     m.status = "discarded"

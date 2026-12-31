@@ -197,3 +197,53 @@ def test_autopilot_focuses_owner_operated_niches_only(tmp_path) -> None:
         assert len(created) == 10
         assert all(nk not in _LOW_REPLY_AUTO_EXCLUDED_NICHES for nk in created)
 
+
+def test_scheduler_deliverability_shield_blocks_risky_contacts(tmp_path) -> None:
+    from app.models import Sequence
+    from app.services.scheduler import run_scheduler_tick
+
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'shield.db'}")
+    init_db(engine)
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime.now(timezone.utc)
+    with SessionCls() as db:
+        camp = Campaign(name="Shield", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London", status="active")
+        db.add(camp)
+        db.flush()
+
+        cases = [
+            ("Unconfirmed MX", "guess@mxonly.co.uk", "valid", "MX_AVAILABLE_UNCONFIRMED_MAILBOX", True),
+            ("Bounced Contact", "dead@salon.co.uk", "bounced", "VERIFIED_PUBLIC_BUSINESS_EMAIL", True),
+            ("Dead MX", "hi@nomx.co.uk", "valid", "VERIFIED_PUBLIC_BUSINESS_EMAIL", False),
+        ]
+        seqs = []
+        for idx, (bname, addr, vs, es, mx) in enumerate(cases, start=1):
+            ld = Lead(
+                campaign_id=camp.id, business_name=bname, normalized_name=bname.lower(),
+                niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London",
+                source="overpass", source_ref=f"sh/{idx}", status="queued",
+            )
+            db.add(ld)
+            db.flush()
+            ct = Contact(
+                lead_id=ld.id, email=addr, local_part=addr.split("@")[0], domain=addr.split("@")[1],
+                source="website", verification_status=vs, email_status=es, mx_valid=mx, is_primary=True,
+            )
+            db.add(ct)
+            db.flush()
+            sq = Sequence(campaign_id=camp.id, lead_id=ld.id, contact_id=ct.id, state="approved", current_step=1, next_send_at=now)
+            db.add(sq)
+            db.flush()
+            db.add(Message(sequence_id=sq.id, lead_id=ld.id, contact_id=ct.id, direction="out", channel="email", step=1, subject="Hi", body="Hello", status="approved"))
+            seqs.append(sq)
+        db.commit()
+
+        tick = run_scheduler_tick(db, now_utc=now, dry_run_override=True, ignore_time_window=True, max_to_send_this_tick=5)
+        assert tick.sent == 0
+        assert tick.skipped_suppressed == 3
+        for sq in seqs:
+            db.refresh(sq)
+            assert sq.state == "stopped"
+            assert (sq.stop_reason or "").startswith("blocked_")
+
+
