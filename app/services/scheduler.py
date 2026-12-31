@@ -397,6 +397,39 @@ def run_scheduler_tick(
             summary.skipped_suppressed += 1
             continue
 
+        # Cross-lead duplicate email guard (prevents emailing two branches sharing info@same.com)
+        if seq.current_step == 1 and contact.email:
+            norm_addr = contact.email.strip().lower()
+            already_sent_other = db.execute(
+                select(Message.id)
+                .join(Contact, Contact.id == Message.contact_id)
+                .where(
+                    func.lower(Contact.email) == norm_addr,
+                    Message.lead_id != lead.id,
+                    Message.direction == "out",
+                    Message.status.in_(("sent", "sent_to_provider", "delivered", "bounced")),
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if already_sent_other is not None:
+                seq.state = "stopped"
+                seq.stop_reason = "duplicate_recipient_email"
+                for m in seq.messages:
+                    if m.direction == "out" and m.status in ("draft", "approved"):
+                        m.status = "discarded"
+                db.add(
+                    SendLog(
+                        log_date=now.strftime("%Y-%m-%d"),
+                        event_type="skipped_duplicate_email",
+                        campaign_id=campaign.id,
+                        lead_id=lead.id,
+                        detail=f"Prevented duplicate send to {norm_addr} (already contacted on another lead/branch)",
+                    )
+                )
+                db.commit()
+                summary.skipped_suppressed += 1
+                continue
+
         # Respect lead's local morning window unless explicitly overridden for a manual test
         if not ignore_time_window and not is_in_local_send_window(
             now,

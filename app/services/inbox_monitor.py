@@ -30,12 +30,15 @@ _UNSUB_RE = re.compile(
 )
 _OOO_RE = re.compile(
     r"\b(out of office|automatic reply|auto[- ]reply|on vacation|away from (?:the )?office|"
-    r"annual leave|will respond when i return)\b",
+    r"annual leave|will respond when i return|automatische antwort|abwesenheitsnotiz|"
+    r"r[eé]ponse automatique|respuesta autom[aá]tica|risposta automatica)\b",
     re.IGNORECASE,
 )
 _NOT_INTERESTED_RE = re.compile(
     r"\b(not interested|no thanks|no thank you|we'?re all set|already have a web|"
-    r"don'?t need a website|not looking right now)\b",
+    r"don'?t need a website|not looking right now|no need to outsource|"
+    r"handles all of that|we have a webmaster|we have someone|"
+    r"no budget|nor any kind of budget|not in the budget|in[- ]house team)\b",
     re.IGNORECASE,
 )
 _POSITIVE_RE = re.compile(
