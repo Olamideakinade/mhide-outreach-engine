@@ -550,6 +550,7 @@ struct InboxMessageItem: Codable, Identifiable {
     let body: String
     let status: String
     let sentiment: String?
+    let sentAt: String?
     let receivedAt: String?
     let replySuggestion: ReplySuggestion?
 
@@ -559,6 +560,7 @@ struct InboxMessageItem: Codable, Identifiable {
         case businessName = "business_name"
         case leadStatus = "lead_status"
         case fromEmail = "from_email"
+        case sentAt = "sent_at"
         case receivedAt = "received_at"
         case replySuggestion = "reply_suggestion"
     }

@@ -2056,9 +2056,10 @@ async function loadInbox() {
         return `<div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
             <div><strong>${esc(m.business_name || "Unknown")}</strong> <span class="muted">· ${esc(m.from_email || "")}</span></div>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <span class="badge ${esc(m.sentiment || "unknown")}">${esc(m.sentiment || m.status)}</span>
-              <span class="muted mono" style="font-size:11.5px;">${esc((m.received_at || "").replace("T", " ").slice(0, 16))}</span>
+              ${(m.original_sent_at || m.sent_at) ? `<span class="muted mono" style="font-size:11px;">Sent ${esc((m.original_sent_at || m.sent_at).replace("T", " ").slice(0, 16))}</span>` : ""}
+              <span class="muted mono" style="font-size:11.5px;">${m.received_at ? `Reply ${esc(m.received_at.replace("T", " ").slice(0, 16))}` : ""}</span>
             </div>
           </div>
           <div style="font-weight:600;margin-bottom:6px;">${esc(m.subject)}</div>

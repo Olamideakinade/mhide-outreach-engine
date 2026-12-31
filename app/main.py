@@ -3263,10 +3263,38 @@ def create_app() -> FastAPI:
             stmt = stmt.where(Message.sentiment == sentiment)
         stmt = stmt.order_by(Message.received_at.desc().nulls_last(), Message.id.desc()).limit(limit)
         rows = db.execute(stmt).scalars().all()
+        lead_ids = {msg.lead_id for msg in rows if msg.lead_id is not None}
+        latest_out_by_lead: dict[int, Message] = {}
+        out_by_rfc: dict[str, Message] = {}
+        if lead_ids:
+            out_rows = (
+                db.execute(
+                    select(Message)
+                    .where(
+                        Message.lead_id.in_(lead_ids),
+                        Message.direction == "out",
+                        Message.sent_at.is_not(None),
+                    )
+                    .order_by(Message.sent_at.desc(), Message.id.desc())
+                )
+                .scalars()
+                .all()
+            )
+            for out_msg in out_rows:
+                if out_msg.lead_id not in latest_out_by_lead:
+                    latest_out_by_lead[out_msg.lead_id] = out_msg
+                if out_msg.rfc_message_id:
+                    out_by_rfc[out_msg.rfc_message_id] = out_msg
         items: list[dict[str, Any]] = []
         for msg in rows:
             lead = db.get(Lead, msg.lead_id)
             contact = db.get(Contact, msg.contact_id) if msg.contact_id else None
+            orig_out = (
+                out_by_rfc.get(msg.in_reply_to) if msg.in_reply_to else None
+            ) or latest_out_by_lead.get(msg.lead_id)
+            orig_sent_iso = (
+                orig_out.sent_at.isoformat() if (orig_out and orig_out.sent_at) else None
+            )
             items.append(
                 {
                     "id": msg.id,
@@ -3279,6 +3307,8 @@ def create_app() -> FastAPI:
                     "body": msg.body,
                     "status": msg.status,
                     "sentiment": msg.sentiment,
+                    "sent_at": orig_sent_iso,
+                    "original_sent_at": orig_sent_iso,
                     "received_at": msg.received_at.isoformat() if msg.received_at else None,
                     "reply_suggestion": build_reply_suggestion(lead, msg),
                 }

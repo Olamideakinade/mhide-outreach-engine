@@ -482,6 +482,34 @@ struct InboxView: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(ProspectraPalette.textSecondary)
                         .lineLimit(2)
+
+                    let hasReceived = FetchedDateFormatter.parse(msg.receivedAt) != nil
+                    let hasSent = FetchedDateFormatter.parse(msg.sentAt) != nil
+                    if hasReceived || hasSent {
+                        HStack(spacing: 10) {
+                            if hasSent {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "paperplane")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text("Sent \(FetchedDateFormatter.label(for: msg.sentAt))")
+                                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                }
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                                .lineLimit(1)
+                            }
+                            if hasReceived {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "arrow.down.left")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text("Reply \(FetchedDateFormatter.label(for: msg.receivedAt))")
+                                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                }
+                                .foregroundStyle(ProspectraPalette.textSecondary)
+                                .lineLimit(1)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
                 }
             }
             .contentShape(Rectangle())
@@ -699,6 +727,22 @@ private struct ReplyComposerSheet: View {
                                 Text(em)
                                     .font(.system(size: 12))
                                     .foregroundStyle(ProspectraPalette.textMuted)
+                            }
+                            let hasSent = FetchedDateFormatter.parse(message.sentAt) != nil
+                            let hasReceived = FetchedDateFormatter.parse(message.receivedAt) != nil
+                            if hasSent || hasReceived {
+                                HStack(spacing: 12) {
+                                    if hasSent {
+                                        Label("Sent \(FetchedDateFormatter.label(for: message.sentAt))", systemImage: "paperplane")
+                                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                                            .foregroundStyle(ProspectraPalette.textMuted)
+                                    }
+                                    if hasReceived {
+                                        Label("Reply \(FetchedDateFormatter.label(for: message.receivedAt))", systemImage: "arrow.down.left")
+                                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                                            .foregroundStyle(ProspectraPalette.textSecondary)
+                                    }
+                                }
                             }
                             Text(message.body)
                                 .font(.system(size: 13.5))
