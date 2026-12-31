@@ -177,14 +177,14 @@ _PRIORITY_AUTO_CITY_KEYS: tuple[str, ...] = (
 )
 
 _PRIORITY_AUTO_NICHE_KEYS: tuple[str, ...] = (
-    # Owner-operated, direct-inbox & repeat-booking niches FIRST (bypassing front-desk gatekeepers!)
-    "roofer_contractor",
+    # High-reply, owner-operated, direct-owner-inbox & repeat-booking niches FIRST
     "salon_spa",
+    "roofer_contractor",
     "med_spa",
-    "interior_design",
-    "gym_fitness",
     "plumber",
     "hvac",
+    "gym_fitness",
+    "interior_design",
     "boutique_hotel",
     "real_estate",
     "clinic",
@@ -192,6 +192,15 @@ _PRIORITY_AUTO_NICHE_KEYS: tuple[str, ...] = (
     "dentist",
     "law_firm",
 )
+
+# Low-reply / gatekeeper / in-house-team niches excluded when focus_owner_operated is ON
+_LOW_REPLY_AUTO_EXCLUDED_NICHES: set[str] = {
+    "law_firm",
+    "dentist",
+    "accountant",
+    "clinic",
+    "real_estate",
+}
 
 
 def _timezone_window_rank(tz_name: str, now_utc: datetime) -> int:
@@ -233,6 +242,7 @@ def auto_create_next_campaign(
             niche_usage_counts[str(nk)] = niche_usage_counts.get(str(nk), 0) + 1
 
     pause_dentists = bool(get_runtime_setting(db, "pause_dentists", True))
+    focus_owner_operated = bool(get_runtime_setting(db, "focus_owner_operated", True))
     ordered_city_keys = list(_PRIORITY_AUTO_CITY_KEYS) + [
         k for k in INTERNATIONAL_CITIES if k not in _PRIORITY_AUTO_CITY_KEYS
     ]
@@ -243,6 +253,7 @@ def auto_create_next_campaign(
             + [k for k in NICHES if k not in _PRIORITY_AUTO_NICHE_KEYS]
         )
         if not (pause_dentists and k == "dentist")
+        and not (focus_owner_operated and k in _LOW_REPLY_AUTO_EXCLUDED_NICHES)
     ]
 
     # Interleave (city, niche) round-robin AND penalize over-represented niches (like dentist!)

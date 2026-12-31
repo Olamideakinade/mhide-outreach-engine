@@ -125,3 +125,75 @@ def test_favicon_returns_204(tmp_path) -> None:
     client = TestClient(app)
     r = client.get("/favicon.ico")
     assert r.status_code == 204
+
+
+def test_hard_bounce_propagates_to_duplicate_email_rows(tmp_path) -> None:
+    from app.adapters.base import IncomingEmail
+    from app.models import Sequence
+    from app.services.inbox_monitor import process_inbound_messages
+
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'bprop.db'}")
+    init_db(engine)
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime.now(timezone.utc)
+    with SessionCls() as db:
+        camp = Campaign(name="Dubai", niche_key="med_spa", city="Dubai", country_code="AE", timezone="Asia/Dubai")
+        db.add(camp)
+        db.flush()
+        l1 = Lead(campaign_id=camp.id, business_name="Branch A", normalized_name="branch a", niche_key="med_spa", city="Dubai", country_code="AE", timezone="Asia/Dubai", status="sent", source="osm", source_ref="ba")
+        l2 = Lead(campaign_id=camp.id, business_name="Branch B", normalized_name="branch b", niche_key="med_spa", city="Dubai", country_code="AE", timezone="Asia/Dubai", status="sent", source="osm", source_ref="bb")
+        db.add_all([l1, l2])
+        db.flush()
+        c1 = Contact(lead_id=l1.id, email="info@dup-bounce.com", local_part="info", domain="dup-bounce.com", source="website", verification_status="valid")
+        c2 = Contact(lead_id=l2.id, email="info@dup-bounce.com", local_part="info", domain="dup-bounce.com", source="website", verification_status="valid")
+        db.add_all([c1, c2])
+        db.flush()
+        s1 = Sequence(lead_id=l1.id, campaign_id=camp.id, contact_id=c1.id, current_step=1, max_steps=3, state="active")
+        s2 = Sequence(lead_id=l2.id, campaign_id=camp.id, contact_id=c2.id, current_step=1, max_steps=3, state="active")
+        db.add_all([s1, s2])
+        db.flush()
+        m1 = Message(sequence_id=s1.id, lead_id=l1.id, contact_id=c1.id, direction="out", step=1, subject="Hi A", body="Body", status="sent", dry_run=False, sent_at=now)
+        m2 = Message(sequence_id=s2.id, lead_id=l2.id, contact_id=c2.id, direction="out", step=1, subject="Hi B", body="Body", status="sent", dry_run=False, sent_at=now)
+        db.add_all([m1, m2])
+        db.commit()
+
+        dsn = IncomingEmail(
+            rfc_message_id="<dsn-dup@googlemail.com>",
+            from_email="mailer-daemon@googlemail.com",
+            subject="Delivery Status Notification (Failure)",
+            body="550 5.1.1 Address not found: info@dup-bounce.com",
+            is_bounce=True,
+        )
+        process_inbound_messages(db, [dsn])
+
+        db.refresh(m1)
+        db.refresh(m2)
+        db.refresh(l1)
+        db.refresh(l2)
+        db.refresh(c2)
+        db.refresh(s2)
+        assert m1.status == "bounced"
+        assert m2.status == "bounced"
+        assert l1.status == "bounced"
+        assert l2.status == "bounced"
+        assert c2.verification_status == "bounced"
+        assert s2.state == "stopped"
+
+
+def test_autopilot_focuses_owner_operated_niches_only(tmp_path) -> None:
+    from app.services.autopilot import _LOW_REPLY_AUTO_EXCLUDED_NICHES, auto_create_next_campaign
+
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'niche.db'}")
+    init_db(engine)
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime.now(timezone.utc)
+    with SessionCls() as db:
+        created = []
+        for _ in range(10):
+            camp = auto_create_next_campaign(db, now)
+            if camp is None:
+                break
+            created.append(camp.niche_key)
+        assert len(created) == 10
+        assert all(nk not in _LOW_REPLY_AUTO_EXCLUDED_NICHES for nk in created)
+

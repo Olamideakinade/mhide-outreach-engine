@@ -325,13 +325,23 @@ def run_scheduler_tick(
         "office",
     )
 
+    _LOW_REPLY_GATEKEEPER_NICHES = {
+        "law_firm",
+        "accountant",
+        "clinic",
+        "dentist",
+        "real_estate",
+    }
+
     def _reply_priority_key(seq_item: Sequence) -> tuple[int, float, int]:
         is_step1 = 1 if seq_item.current_step == 1 else 0
         ld = seq_item.lead
         ct = db.get(Contact, seq_item.contact_id)
         score = float(ld.need_score or 0)
         if ld.niche_key in _OWNER_FAST_REPLY_NICHES:
-            score += 14.0
+            score += 20.0
+        elif ld.niche_key in _LOW_REPLY_GATEKEEPER_NICHES:
+            score -= 18.0
         opp = ((ld.opportunity_type or "") + " " + str((ld.metadata_json or {}).get("situation_code") or "")).upper()
         if any(k in opp for k in ("NO_WEBSITE", "SOCIAL_ONLY", "BROKEN", "SSL", "OFFLINE", "DEAD")):
             score += 16.0

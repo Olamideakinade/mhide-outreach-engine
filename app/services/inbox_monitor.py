@@ -349,6 +349,62 @@ def process_inbound_messages(
             if last_out is not None:
                 last_out.status = "bounced"
                 last_out.error_message = bounce_reason
+
+            # Auto-propagate hard bounce across ALL duplicate/branch leads sharing this exact email
+            # so a twin sent row never stays counted as 'sent' or consumes daily quota!
+            bounced_addr = (contact.email or "").strip().lower()
+            if bounced_addr:
+                twin_contacts = (
+                    db.execute(
+                        select(Contact).where(
+                            func.lower(Contact.email) == bounced_addr,
+                            Contact.id != contact.id,
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for tc in twin_contacts:
+                    tc.verification_status = "bounced"
+                    twin_lead = db.get(Lead, tc.lead_id)
+                    if twin_lead is not None and twin_lead.status not in ("replied", "won"):
+                        twin_lead.status = "bounced"
+                    twin_seq = db.execute(
+                        select(Sequence).where(Sequence.lead_id == tc.lead_id).limit(1)
+                    ).scalar_one_or_none()
+                    if twin_seq is not None:
+                        _cancel_pending_outbound(db, twin_seq, new_state="stopped", reason="hard_bounce")
+                    twin_outs = (
+                        db.execute(
+                            select(Message).where(
+                                Message.contact_id == tc.id,
+                                Message.direction == "out",
+                                Message.status.in_(("sent", "sending")),
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    for tm in twin_outs:
+                        tm.status = "bounced"
+                        tm.error_message = f"{bounce_reason} (bounced address {bounced_addr})"
+                # Also catch any standalone Quick Send rows matching error_message='to:<addr>'
+                orphan_outs = (
+                    db.execute(
+                        select(Message).where(
+                            Message.sequence_id.is_(None),
+                            Message.direction == "out",
+                            Message.status.in_(("sent", "sending", "approved")),
+                            func.lower(Message.error_message) == f"to:{bounced_addr}",
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for om in orphan_outs:
+                    om.status = "bounced"
+                    om.error_message = f"{bounce_reason} (bounced address {bounced_addr})"
+
             _add_suppression(db, contact.email, reason="hard_bounce", notes=bounce_reason)
             db.add(
                 Message(
