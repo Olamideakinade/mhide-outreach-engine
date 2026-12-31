@@ -26,11 +26,11 @@ struct LeadsView: View {
 
     private let filters: [(String, String)] = [
         ("priority", "All"),
+        ("whatsapp", "WhatsApp"),
         ("hot", "HOT"),
         ("warm", "WARM"),
         ("review", "Review"),
         ("unreachable", "No Contact"),
-        ("whatsapp", "WhatsApp"),
     ]
 
     private func pillCount(for key: String) -> Int? {
@@ -66,15 +66,17 @@ struct LeadsView: View {
                     // Header
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(telemetryRoute?.title ?? "Leads")
+                            Text(telemetryRoute?.title ?? (activeFilter == "whatsapp" ? "WhatsApp Leads" : "Leads"))
                                 .font(.system(size: 24, weight: .bold, design: .rounded))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
                             Text(
                                 selectMode
                                     ? "\(checkedIds.count) lead(s) checked"
-                                    : (telemetryRoute == nil && totalCount > 0
-                                        ? "\(leads.count) of \(totalCount) ranked opportunities"
-                                        : "\(leads.count) businesses indexed")
+                                    : (telemetryRoute == nil && activeFilter == "whatsapp"
+                                        ? "\(leads.count) verified WhatsApp lead(s)"
+                                        : (telemetryRoute == nil && totalCount > 0
+                                            ? "\(leads.count) of \(totalCount) ranked opportunities"
+                                            : "\(leads.count) businesses indexed"))
                             )
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)

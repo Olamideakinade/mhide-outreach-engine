@@ -353,9 +353,18 @@ _NON_TARGET_NAME_SUBSTRINGS: tuple[str, ...] = (
     "art tour",
     "chamber of commerce",
     "trade association",
+    "web design",
+    "web development agency",
+    "seo agency",
+    "lawyer web design",
+    "law firm seo",
+    "three great ",
+    "great boutique hotels",
 )
 
 _NON_TARGET_DOMAINS: set[str] = {
+    "sitesforlawfirms.com",
+    "youshouldgohere.com",
     "handwerksratgeber.de",
     "id-china.com.cn",
     "istitutomarangoni.com",

@@ -25,7 +25,7 @@ struct QueueView: View {
     private let stateTabs: [(String, String)] = [
         ("draft", "Waiting"),
         ("approved", "Approved"),
-        ("delivered", "Delivered"),
+        ("delivered", "Sent"),
         ("bounced", "Bounced"),
         ("", "All")
     ]
@@ -423,12 +423,25 @@ struct QueueView: View {
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(tz.isOpen ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
                                         }
+                                        if let sentISO = draft.messages.compactMap(\.sentAt).first, !sentISO.isEmpty {
+                                            HStack(spacing: 3) {
+                                                Image(systemName: "clock.fill")
+                                                    .font(.system(size: 8.5))
+                                                Text(FetchedDateFormatter.label(for: sentISO))
+                                                    .font(.system(size: 10, weight: .semibold))
+                                            }
+                                            .foregroundStyle(
+                                                (draft.deliveryStatus ?? "").lowercased() == "bounced"
+                                                    ? ProspectraPalette.coral
+                                                    : ProspectraPalette.modernGreenMint
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer()
                                 let dStatus = (draft.deliveryStatus ?? draft.state).lowercased()
                                 PillTag(
-                                    text: dStatus.uppercased(),
+                                    text: dStatus == "bounced" ? "BOUNCED" : (dStatus == "delivered" ? "SENT" : dStatus.uppercased()),
                                     color: dStatus == "bounced" ? ProspectraPalette.coral : (dStatus == "draft" ? ProspectraPalette.amber : ProspectraPalette.emerald)
                                 )
                             }

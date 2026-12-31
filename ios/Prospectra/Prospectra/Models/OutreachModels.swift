@@ -358,11 +358,15 @@ struct DraftMessageItem: Codable, Identifiable {
     let status: String
     let errorMessage: String?
     let qualityScore: Int?
+    let sentAt: String?
+    let scheduledFor: String?
 
     enum CodingKeys: String, CodingKey {
         case id, step, subject, body, status
         case errorMessage = "error_message"
         case qualityScore = "quality_score"
+        case sentAt = "sent_at"
+        case scheduledFor = "scheduled_for"
     }
 }
 
