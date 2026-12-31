@@ -229,28 +229,28 @@ def evaluate_bounce_circuit_breaker(
         except ValueError:
             pass
 
-    total_sent = int(
-        db.execute(
-            select(func.count(Message.id)).where(
-                Message.direction == "out",
-                Message.dry_run.is_(False),
-                Message.status.in_(("sent", "bounced")),
-                Message.sent_at >= cutoff,
-            )
-        ).scalar()
-        or 0
-    )
-    total_bounced = int(
-        db.execute(
-            select(func.count(Message.id)).where(
-                Message.direction == "out",
-                Message.dry_run.is_(False),
-                Message.status == "bounced",
-                Message.sent_at >= cutoff,
-            )
-        ).scalar()
-        or 0
-    )
+    # Count UNIQUE recipient emails when known (falls back to msg:<id> when unattached)
+    # so a double-send to the exact same email doesn't artificially double the bounce rate.
+    sent_rows = db.execute(
+        select(Message.id, Message.status, Contact.email)
+        .outerjoin(Contact, Contact.id == Message.contact_id)
+        .where(
+            Message.direction == "out",
+            Message.dry_run.is_(False),
+            Message.status.in_(("sent", "bounced")),
+            Message.sent_at >= cutoff,
+        )
+    ).all()
+    unique_sent: set[str] = set()
+    unique_bounced: set[str] = set()
+    for mid, st, em in sent_rows:
+        key = (em or "").strip().lower() or f"msg:{mid}"
+        unique_sent.add(key)
+        if st == "bounced":
+            unique_bounced.add(key)
+
+    total_sent = len(unique_sent)
+    total_bounced = len(unique_bounced)
 
     if total_sent == 0:
         return False, 0.0

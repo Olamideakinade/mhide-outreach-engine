@@ -1954,6 +1954,10 @@ def create_app() -> FastAPI:
     _health_cache: dict[str, Any] = {"ts": 0.0, "db": None}
     _autopilot_run_lock = threading.Lock()
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon_empty() -> Response:
+        return Response(status_code=204)
+
     @app.get("/healthz", tags=["system"])
     def healthz() -> dict[str, Any]:
         """Instant non-blocking liveness probe (<2ms) for Render health checks."""

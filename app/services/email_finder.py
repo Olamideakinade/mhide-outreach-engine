@@ -563,8 +563,48 @@ def extract_emails_from_html(html: str) -> list[str]:
     return found
 
 
+_DIRECTORY_PATH_PATTERNS = (
+    "/findanagent",
+    "/find-an-agent",
+    "/find-agent",
+    "/agents/",
+    "/agent-directory",
+    "/members/",
+    "/member-directory",
+    "/artists/",
+    "/artist-directory",
+    "/directory/",
+    "/staff-directory",
+    "/dealers/",
+    "studio-tour",
+    "/vendors/",
+)
+
+
+def is_directory_or_member_page(url: str | None) -> bool:
+    """Return True if URL looks like a multi-person directory/agent/artist listing page."""
+    if not url:
+        return False
+    low = url.strip().lower()
+    return any(pat in low for pat in _DIRECTORY_PATH_PATTERNS)
+
+
+def _cap_personal_webmail(emails: list[str], *, max_personal: int = 2) -> list[str]:
+    """Keep business-domain emails untouched while capping scraped personal webmail addresses."""
+    kept: list[str] = []
+    personal_count = 0
+    for em in emails:
+        dom = em.rsplit("@", 1)[-1].lower() if "@" in em else ""
+        if dom in _FREE_WEBMAIL_DOMAINS:
+            if personal_count >= max_personal:
+                continue
+            personal_count += 1
+        kept.append(em)
+    return kept
+
+
 def _discover_contact_links(html: str, base_url: str, root_domain: str) -> list[str]:
-    """Find same-domain internal links likely to hold contact emails."""
+    """Find same-domain internal links likely to hold contact emails (skips member/agent directories)."""
     soup = BeautifulSoup(html, "lxml")
     candidates: list[str] = []
     seen: set[str] = {base_url.rstrip("/")}
@@ -580,7 +620,7 @@ def _discover_contact_links(html: str, base_url: str, root_domain: str) -> list[
         if extract_root_domain(parsed.hostname) != root_domain:
             continue
         clean = f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
-        if clean in seen:
+        if clean in seen or is_directory_or_member_page(clean):
             continue
         label = (a.get_text(" ", strip=True) + " " + parsed.path).lower()
         if any(hint in label for hint in _CONTACT_PATH_HINTS):
@@ -646,7 +686,7 @@ async def crawl_site_for_emails(
         except httpx.HTTPError:
             robots_cache[origin] = None
 
-        if not _can_fetch_url(start_url, ua, robots_cache):
+        if is_directory_or_member_page(start_url) or not _can_fetch_url(start_url, ua, robots_cache):
             return []
 
         try:
@@ -658,7 +698,10 @@ async def crawl_site_for_emails(
         except httpx.HTTPError:
             return []
 
-        for email in extract_emails_from_html(home_html):
+        if is_directory_or_member_page(final_base):
+            return []
+
+        for email in _cap_personal_webmail(extract_emails_from_html(home_html), max_personal=2):
             if email not in seen:
                 seen.add(email)
                 all_emails.append(email)

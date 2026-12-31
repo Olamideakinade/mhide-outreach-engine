@@ -430,6 +430,63 @@ def run_scheduler_tick(
                 summary.skipped_suppressed += 1
                 continue
 
+        # Block non-SMB entities (directories, comparison portals, media, events, universities)
+        # and obvious cross-country Search API mismatches before wasting daily email quota.
+        if seq.current_step == 1:
+            from app.services.data_quality import (
+                detect_location_mismatch,
+                detect_non_target_entity,
+            )
+
+            is_non_target, nt_reason = detect_non_target_entity(
+                lead.business_name, lead.website_url, lead.root_domain
+            )
+            if is_non_target:
+                seq.state = "stopped"
+                seq.stop_reason = f"non_target:{nt_reason}"[:120]
+                for m in seq.messages:
+                    if m.direction == "out" and m.status in ("draft", "approved"):
+                        m.status = "discarded"
+                db.add(
+                    SendLog(
+                        log_date=now.strftime("%Y-%m-%d"),
+                        event_type="skipped_non_target",
+                        campaign_id=campaign.id,
+                        lead_id=lead.id,
+                        detail=f"Blocked non-SMB entity ({nt_reason}): {lead.business_name}",
+                    )
+                )
+                db.commit()
+                summary.skipped_suppressed += 1
+                continue
+
+            is_loc_bad, loc_reason = detect_location_mismatch(
+                lead.business_name,
+                lead.city,
+                lead.country_code,
+                website_url=lead.website_url,
+                phone=lead.phone,
+                email=contact.email,
+            )
+            if is_loc_bad:
+                seq.state = "stopped"
+                seq.stop_reason = f"location_mismatch:{loc_reason}"[:120]
+                for m in seq.messages:
+                    if m.direction == "out" and m.status in ("draft", "approved"):
+                        m.status = "discarded"
+                db.add(
+                    SendLog(
+                        log_date=now.strftime("%Y-%m-%d"),
+                        event_type="skipped_location_mismatch",
+                        campaign_id=campaign.id,
+                        lead_id=lead.id,
+                        detail=f"Blocked location mismatch ({loc_reason}): {lead.business_name} ({lead.city}, {lead.country_code})",
+                    )
+                )
+                db.commit()
+                summary.skipped_suppressed += 1
+                continue
+
         # Respect lead's local morning window unless explicitly overridden for a manual test
         if not ignore_time_window and not is_in_local_send_window(
             now,

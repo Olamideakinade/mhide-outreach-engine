@@ -327,3 +327,162 @@ def audit_data_quality_summary(db: Session) -> dict[str, Any]:
         "duplicate_groups_count": dupes["total_groups"],
         "duplicate_counts": dupes["counts"],
     }
+
+
+_NON_TARGET_NAME_SUBSTRINGS: tuple[str, ...] = (
+    "die 10 besten",
+    "im vergleich",
+    "besten adressen",
+    "handwerksratgeber",
+    "ratgeber",
+    "branchenbuch",
+    "gelbe seiten",
+    "yellow pages",
+    "top 10 ",
+    "top 20 ",
+    "verzeichnis",
+    "directory",
+    "中文网",
+    "istituto ",
+    "university",
+    "universität",
+    "college",
+    "museum",
+    "spring studio tour",
+    "studio tour",
+    "art tour",
+    "chamber of commerce",
+    "trade association",
+)
+
+_NON_TARGET_DOMAINS: set[str] = {
+    "handwerksratgeber.de",
+    "id-china.com.cn",
+    "istitutomarangoni.com",
+    "gelbeseiten.de",
+    "dasoertliche.de",
+    "11880.com",
+    "wlw.de",
+    "yelp.com",
+    "yelp.co.uk",
+    "yelp.de",
+    "checkatrade.com",
+    "bark.com",
+    "angi.com",
+    "homeadvisor.com",
+    "houzz.com",
+    "thumbtack.com",
+    "tripadvisor.com",
+    "yellowpages.com",
+}
+
+_US_ONLY_MARKERS: tuple[str, ...] = (
+    "fort worth",
+    "north texas",
+    "dallas",
+    "houston",
+    "austin tx",
+    "austin, tx",
+    "el dorado hills",
+    "beverly hills",
+    "chicago",
+    "miami",
+    "california",
+    "texas ",
+    " tx ",
+    "nyc ",
+)
+
+_UNAMBIGUOUS_CCTLD_COUNTRY: dict[str, str] = {
+    ".de": "DE",
+    ".fr": "FR",
+    ".mx": "MX",
+    ".com.mx": "MX",
+    ".co.uk": "GB",
+    ".uk": "GB",
+    ".com.au": "AU",
+    ".au": "AU",
+    ".com.cn": "CN",
+    ".cn": "CN",
+    ".jp": "JP",
+    ".co.jp": "JP",
+    ".nl": "NL",
+    ".es": "ES",
+    ".it": "IT",
+}
+
+
+def detect_non_target_entity(
+    business_name: str | None,
+    website_url: str | None = None,
+    root_domain: str | None = None,
+) -> tuple[bool, str | None]:
+    """Flag directories, comparison portals, media sites, universities, and volunteer events."""
+    low_name = f" {(business_name or '').strip().lower()} "
+    for kw in _NON_TARGET_NAME_SUBSTRINGS:
+        if kw in low_name:
+            return True, f"non_target_name:{kw.strip()}"
+
+    dom = (root_domain or "").strip().lower().removeprefix("www.")
+    if not dom and website_url:
+        try:
+            raw = website_url.strip()
+            p = urlparse(raw if raw.lower().startswith(("http://", "https://")) else f"https://{raw}")
+            dom = (p.hostname or "").lower().removeprefix("www.")
+        except ValueError:
+            dom = ""
+    if dom and any(dom == bad or dom.endswith(f".{bad}") for bad in _NON_TARGET_DOMAINS):
+        return True, f"non_target_domain:{dom}"
+
+    return False, None
+
+
+def detect_location_mismatch(
+    business_name: str | None,
+    city: str | None,
+    country_code: str | None,
+    website_url: str | None = None,
+    phone: str | None = None,
+    email: str | None = None,
+) -> tuple[bool, str | None]:
+    """Catch obvious cross-country Search API pollution (e.g. Texas roofer tagged Mexico City/Berlin)."""
+    cc = (country_code or "").strip().upper()
+    if not cc:
+        return False, None
+
+    low_name = f" {(business_name or '').strip().lower()} "
+    if cc != "US":
+        for marker in _US_ONLY_MARKERS:
+            if marker in low_name:
+                return True, f"us_marker_in_{cc}:{marker.strip()}"
+        for txt in (website_url or "", email or ""):
+            low_t = txt.lower()
+            if any(tok in low_t for tok in ("roofingtx.", "texas.com", "dallas", "fortworth", "houston", "eldoradohills")):
+                return True, f"us_domain_in_{cc}"
+
+    # Check unambiguous ccTLDs only (never global .com/.io/.net/.org/.ai/.co)
+    target_dom = ""
+    if website_url:
+        try:
+            raw = website_url.strip()
+            p = urlparse(raw if raw.lower().startswith(("http://", "https://")) else f"https://{raw}")
+            target_dom = (p.hostname or "").lower().removeprefix("www.")
+        except ValueError:
+            target_dom = ""
+    if not target_dom and email and "@" in email:
+        target_dom = email.rsplit("@", 1)[-1].strip().lower()
+    if target_dom:
+        for suffix in sorted(_UNAMBIGUOUS_CCTLD_COUNTRY, key=len, reverse=True):
+            if target_dom.endswith(suffix):
+                expected_cc = _UNAMBIGUOUS_CCTLD_COUNTRY[suffix]
+                if expected_cc != cc:
+                    return True, f"cctld_mismatch:{suffix}_in_{cc}"
+                break
+
+    # Obvious +1 North America phone mismatch on non-US/CA leads
+    ph = (phone or "").strip()
+    if ph.startswith("+1") and cc not in ("US", "CA"):
+        return True, f"na_phone_in_{cc}"
+
+    return False, None
+
