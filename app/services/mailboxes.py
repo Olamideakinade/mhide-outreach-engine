@@ -363,6 +363,10 @@ class MailboxRouter(MailerAdapter):
     def has_capacity(self, preferred: str | None = None) -> bool:
         return any(s.usable for s in self.slots)
 
+    def remaining_capacity(self) -> int:
+        """Exact sum of remaining sends across all usable (non-resting, non-paused) mailboxes."""
+        return sum(s.remaining for s in self.slots if s.usable)
+
     def _ordered(self, preferred: str | None) -> list[_Slot]:
         pref = _norm(preferred)
         usable = [s for s in self.slots if s.usable]

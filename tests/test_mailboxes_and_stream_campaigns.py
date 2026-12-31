@@ -149,6 +149,75 @@ def test_mailbox_router_fails_over_on_cap_and_limit(tmp_path) -> None:
         assert st_map["primary@gmail.com"]["status"] == "paused"
 
 
+def test_scheduler_uses_backup_remaining_when_primary_exceeded_lowered_cap(tmp_path) -> None:
+    """When primary sent 27 earlier and cap was lowered to 15 (while backup has 0/5),
+    scheduler MUST still send through the clean backup mailbox instead of computing 20-27=-7.
+    """
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'overcap.db'}")
+    init_db(engine)
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+    now = datetime.now(timezone.utc)
+    cfg = Settings(app_env="test", sender_email="primary@gmail.com", smtp_password="primarypassword")
+
+    with SessionCls() as db:
+        add_or_update_mailbox(
+            db,
+            cfg,
+            email="backup@gmail.com",
+            app_password="backuppassword16",
+            label="Backup",
+            daily_cap=15,
+        )
+        set_runtime_setting(db, "daily_cap", 15)
+        set_runtime_setting(db, "circuit_breaker_tripped", True)
+        camp = Campaign(name="Test", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London", status="active")
+        db.add(camp)
+        db.flush()
+
+        # Primary already sent 27 today (exceeds 15 + 5 = 20!) and bounced 5 (resting)
+        ld0 = Lead(campaign_id=camp.id, business_name="Old", normalized_name="old", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London", source="osm", source_ref="0")
+        db.add(ld0)
+        db.flush()
+        for i in range(27):
+            db.add(Message(
+                lead_id=ld0.id, direction="out", channel="email", step=1,
+                subject=f"S{i}", body="B",
+                status="bounced" if i < 5 else "sent",
+                dry_run=False, sent_at=now,
+                quality_report_json={"sender_mailbox": "primary@gmail.com"},
+            ))
+
+        # Queue 1 clean lead ready to go
+        ld1 = Lead(campaign_id=camp.id, business_name="Velvet Studio", normalized_name="velvet studio", niche_key="salon_spa", city="London", country_code="GB", timezone="Europe/London", source="osm", source_ref="1", status="queued")
+        db.add(ld1)
+        db.flush()
+        ct1 = Contact(lead_id=ld1.id, email="hello@velvet.co.uk", local_part="hello", domain="velvet.co.uk", source="website", verification_status="valid", email_status="VERIFIED_PUBLIC_BUSINESS_EMAIL", mx_valid=True, is_primary=True)
+        db.add(ct1)
+        db.flush()
+        sq1 = Sequence(campaign_id=camp.id, lead_id=ld1.id, contact_id=ct1.id, state="approved", current_step=1, next_send_at=now)
+        db.add(sq1)
+        db.flush()
+        db.add(Message(sequence_id=sq1.id, lead_id=ld1.id, contact_id=ct1.id, direction="out", channel="email", step=1, subject="Velvet Studio booking idea", body="Hi Velvet Studio team,\n\nI noticed a simple improvement for booking on mobile.\n\nI'm Mhide, an independent web developer. Would you be open to two ideas?\n\nBest,\nMhide\n\nIf this isn't relevant, just reply 'no' and I won't reach out again.", status="approved"))
+        db.commit()
+
+        router = MailboxRouter(db, cfg, now=now)
+        assert router.remaining_capacity() == 5
+
+        sent_via: list[str] = []
+
+        class _FakeOk:
+            def send(self, payload: OutgoingEmail, *, dry_run: bool = True, **kw):
+                sent_via.append(payload.from_email)
+                return SendResult(success=True, rfc_message_id="<bkp@x>", dry_run=dry_run)
+
+        for slot in router.slots:
+            slot.adapter = _FakeOk()  # type: ignore[assignment]
+
+        tick = run_scheduler_tick(db, mailer=router, now_utc=now, dry_run_override=False, ignore_time_window=True, settings=cfg)
+        assert tick.sent == 1
+        assert sent_via == ["backup@gmail.com"]
+
+
 def test_stream_campaigns_presets_and_creation(tmp_path) -> None:
     engine = create_db_engine(f"sqlite:///{tmp_path / 'streams.db'}")
     init_db(engine)

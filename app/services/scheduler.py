@@ -302,7 +302,10 @@ def run_scheduler_tick(
     else:
         active_mailer = mailer or build_mailer(db, cfg)
 
-    remaining = daily_cap - sent_today
+    if hasattr(active_mailer, "remaining_capacity"):
+        remaining = int(active_mailer.remaining_capacity())
+    else:
+        remaining = daily_cap - sent_today
     if remaining <= 0:
         summary.paused = True
         summary.pause_reason = f"daily_cap_reached ({sent_today}/{daily_cap})"
