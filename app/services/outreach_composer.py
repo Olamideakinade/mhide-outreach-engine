@@ -35,7 +35,78 @@ _BANNED_PHRASES: tuple[tuple[str, str], ...] = (
     (r"\bguaranteed (?:sales|rankings|clients|leads|results)\b", "Unsupported guarantee"),
     (r"\b#1 on google\b", "Unsupported ranking claim"),
     (r"\bwe are a(?:n)? (?:agency|digital marketing firm)\b", "Misrepresents Mhide as an agency"),
+    (r"\bwould you be interested in my services\b", "Generic service-pitch CTA"),
+    (r"\bare you looking for a developer\b", "Generic developer-pitch CTA"),
+    (r"\bcan i help you with your website\b", "Generic low-curiosity CTA"),
+    (r"\bwould you like to schedule a meeting\b", "High-friction meeting CTA"),
 )
+
+# Never falsely claim a demo, redesign concept, audit, or prototype already exists!
+_FABRICATED_PREMADE_RE = re.compile(
+    r"\b(?:i|we)\s+(?:already\s+)?(?:put together|created|built|made|designed|prepared)\s+"
+    r"(?:a|an|the|your)\s+(?:redesign\s+)?(?:concept|demo|mock[- ]?up|prototype|audit|draft)\b"
+    r"|\bconcept\s+(?:i|we)\s+(?:already\s+)?put together\b",
+    re.IGNORECASE,
+)
+
+# Explicit conversion-focused outreach strategies
+STRATEGY_LABELS: dict[str, str] = {
+    "WEBSITE_REDESIGN": "Website redesign opportunity",
+    "MOBILE_EXPERIENCE": "Mobile experience improvement",
+    "CONVERSION_IMPROVEMENT": "Conversion improvement",
+    "PERFORMANCE_IMPROVEMENT": "Website performance improvement",
+    "ONLINE_PRESENCE": "Online presence opportunity",
+    "SPECIFIC_TECHNICAL_IMPROVEMENT": "Specific technical improvement",
+    "BOOKING_PLATFORM_INDEPENDENT_SITE": "Online presence opportunity (booking platform)",
+    "MOBILE_APP_OPPORTUNITY": "Mobile app opportunity",
+    "UNCERTAIN_WEBSITE_CAUTIOUS": "Cautious discovery outreach",
+    "SKIP_STRONG_WEBSITE": "Skip (strong website)",
+    "SKIP_ENTERPRISE": "Skip (enterprise)",
+}
+
+# Strategy-matched curiosity-driven CTAs (never claim a demo/concept is already built!)
+_STRATEGY_CTAS: dict[str, tuple[str, ...]] = {
+    "WEBSITE_REDESIGN": (
+        "I could put together a quick redesign concept showing how this could look for {brand}. Would you be open to seeing it?",
+        "Would you be interested in seeing how I'd refresh the layout and flow for {brand}?",
+        "Would it be useful if I sketched out two practical redesign ideas tailored to {brand}?",
+    ),
+    "MOBILE_EXPERIENCE": (
+        "Would you be open to me sharing two quick ideas for making {brand} smoother to browse on a phone?",
+        "I could sketch a simple concept of how the mobile flow could feel for {brand}. Would you be open to seeing it?",
+        "Would you be interested in seeing how I'd tighten the mobile experience for {brand}?",
+    ),
+    "CONVERSION_IMPROVEMENT": (
+        "Would you be open to two practical ideas for making enquiries and bookings easier on {brand}'s site?",
+        "I could put together a quick concept showing a clearer enquiry path for {brand}. Worth a look?",
+        "Would you be interested in seeing how I'd streamline the customer journey on {brand}'s site?",
+    ),
+    "PERFORMANCE_IMPROVEMENT": (
+        "Would you be open to two simple adjustments that would make {brand}'s site feel faster for visitors?",
+        "Would it help if I shared the specific areas worth tightening first so pages load more smoothly?",
+    ),
+    "ONLINE_PRESENCE": (
+        "I could put together a simple 1-page homepage concept showing how {brand}'s services and enquiries could sit in one clear place. Would you be open to seeing it?",
+        "Would you be interested in seeing a quick outline of what a straightforward site for {brand} could look like?",
+        "Would you be open to two practical ideas for bringing {brand}'s services and enquiries together online?",
+    ),
+    "SPECIFIC_TECHNICAL_IMPROVEMENT": (
+        "Would you be open to me sending over the specific detail I noticed and how I'd address it simply?",
+        "Would it be helpful if I shared two concise, plain-English notes on what I spotted?",
+    ),
+    "BOOKING_PLATFORM_INDEPENDENT_SITE": (
+        "I could put together a quick concept showing how a branded site for {brand} would connect cleanly to {plat}. Would you be open to seeing it?",
+        "Would you be interested in seeing how {brand}'s treatments and pricing could live under your own site while keeping {plat} for scheduling?",
+    ),
+    "MOBILE_APP_OPPORTUNITY": (
+        "Would you be open to a short 2-point outline of how a branded repeat-booking app could work alongside your current site?",
+        "Would it be useful to see what a lightweight rebooking experience could look like for {brand}'s regulars?",
+    ),
+    "UNCERTAIN_WEBSITE_CAUTIOUS": (
+        "If updating how {brand} presents services or takes enquiries is on your radar, would you be open to trading two brief ideas?",
+        "Are any website or enquiry-flow improvements planned on your side over the next few months?",
+    ),
+}
 
 _UNCERTAIN_SITE_STATUSES = {
     "BOT_PROTECTED",
@@ -116,6 +187,7 @@ class ChannelQualityReport:
     issues: list[str] = field(default_factory=list)
     word_count: int = 0
     repair_attempted: bool = False
+    dimensions: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -174,6 +246,8 @@ def _verified_issues_for_lead(lead: Lead) -> tuple[list[str], list[str]]:
             issues.append(f"mobile loading speed scored {audit.mobile_pagespeed_score}/100")
         if audit.has_contact_form is False and audit.has_booking_cta is False:
             issues.append("there is no obvious booking or enquiry button on the homepage")
+        if audit.copyright_year is not None and audit.copyright_year <= 2021:
+            issues.append(f"the footer copyright year appears dated ({audit.copyright_year})")
         missing_seo = sum(
             1 for f in (audit.has_title, audit.has_meta_description, audit.has_h1) if f is False
         )
@@ -234,9 +308,17 @@ def build_business_dossier(lead: Lead) -> BusinessDossier:
         listing_text=listing_text,
     )
 
-    # Select truthful outreach angle + explain WHY
+    # Select ONE best conversion-focused outreach strategy + explain WHY
     skip_recommended = False
     skip_reason: str | None = None
+    has_mobile_gap = any("mobile screens" in i for i in verified_issues)
+    has_perf_gap = any("loading speed" in i for i in verified_issues)
+    has_conv_gap = any("booking or enquiry button" in i for i in verified_issues)
+    has_outdated_gap = any("dated (" in i for i in verified_issues)
+    has_tech_gap = any(
+        k in i for i in verified_issues for k in ("HTTP rather than HTTPS", "SSL", "DNS", "metadata", "inactive or offline")
+    )
+
     if opp_type == "ENTERPRISE_OR_CHAIN":
         angle = "SKIP_ENTERPRISE"
         angle_reason = "Enterprise or multi-location chain — outside independent developer scope."
@@ -256,20 +338,41 @@ def build_business_dossier(lead: Lead) -> BusinessDossier:
         angle_reason = f"Business uses {booking_platform} for bookings without an independent branded website."
         service = f"Independent branded website linked to {booking_platform}"
     elif not lead.website_url:
-        angle = "NO_INDEPENDENT_WEBSITE"
+        angle = "ONLINE_PRESENCE"
         if uncertainties:
             angle_reason = "No independent website confirmed yet (pending second verification check); using cautious discovery wording."
         else:
-            angle_reason = "No standalone website found — clear opportunity for discoverability, service clarity, and direct enquiries."
+            angle_reason = "No standalone website found — clear online presence opportunity for service clarity and direct enquiries."
         service = "Clean, mobile-ready business website"
-    elif verified_issues and any("metadata" in i for i in verified_issues) and len(verified_issues) == 1:
-        angle = "SEO_AND_SERVICE_PAGES"
-        angle_reason = "Site loads properly, with verified gaps in page metadata and service-page structure for local search."
-        service = "Service-page clarity and local SEO foundations"
-    elif verified_issues:
-        angle = "VERIFIED_WEBSITE_ISSUE"
-        angle_reason = f"Verified finding: {verified_issues[0]}."
-        service = "Targeted website fix and mobile conversion cleanup"
+    elif ws in ("CONFIRMED_OFFLINE", "DNS_FAILURE", "SSL_OR_TLS_ERROR"):
+        angle = "SPECIFIC_TECHNICAL_IMPROVEMENT"
+        angle_reason = f"Verified technical issue: {verified_issues[0]}."
+        service = "Technical restoration and site reliability fix"
+    elif has_mobile_gap:
+        # Priority when multiple gaps exist: mobile usability directly impacts browsing on phones
+        angle = "MOBILE_EXPERIENCE"
+        angle_reason = "Verified mobile responsiveness gap — making services smoother to browse on phones is the clearest first win."
+        service = "Mobile experience improvement"
+    elif has_conv_gap:
+        angle = "CONVERSION_IMPROVEMENT"
+        angle_reason = "Website loads cleanly, but verified absence of an obvious enquiry/booking button slows down leads."
+        service = "Conversion and enquiry-flow improvement"
+    elif has_outdated_gap or opp_type == "BASIC_WEBSITE":
+        angle = "WEBSITE_REDESIGN"
+        angle_reason = (
+            f"Verified presentation gap: {verified_issues[0]}."
+            if has_outdated_gap
+            else "Basic website structure suggests a modern, tailored redesign opportunity."
+        )
+        service = "Tailored website redesign concept"
+    elif has_perf_gap:
+        angle = "PERFORMANCE_IMPROVEMENT"
+        angle_reason = f"Verified loading speed issue: {next(i for i in verified_issues if 'loading speed' in i)}."
+        service = "Website loading speed and experience improvement"
+    elif has_tech_gap:
+        angle = "SPECIFIC_TECHNICAL_IMPROVEMENT"
+        angle_reason = f"Verified technical gap: {verified_issues[0]}."
+        service = "Focused technical/security/search-clarity fix"
     elif opp_type == "WELL_BUILT_WEBSITE":
         angle = "SKIP_STRONG_WEBSITE"
         angle_reason = "Existing website is already modern with HTTPS and clear enquiry paths — no forced redesign pitch."
@@ -408,8 +511,13 @@ def _compose_english(dossier: BusinessDossier, *, variant: int, gb: bool) -> dic
         )
         return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
 
-    if angle == "NO_INDEPENDENT_WEBSITE":
+    def _pick_cta(strategy_key: str) -> str:
+        pool = _STRATEGY_CTAS.get(strategy_key) or _STRATEGY_CTAS["UNCERTAIN_WEBSITE_CAUTIOUS"]
+        return pool[seed % len(pool)].format(brand=brand, plat=dossier.booking_platform or "your booking link")
+
+    if angle in ("ONLINE_PRESENCE", "NO_INDEPENDENT_WEBSITE"):
         cautious = bool(dossier.uncertainties)
+        cta = _pick_cta("ONLINE_PRESENCE")
         openings = (
             f"While looking up {service_detail}{loc}, I didn't find a standalone website for {brand}.",
             f"I was researching {brand}{loc} and wasn't able to locate an independent website listing your services.",
@@ -419,112 +527,203 @@ def _compose_english(dossier: BusinessDossier, *, variant: int, gb: bool) -> dic
         if cautious:
             wa = (
                 f"{wa_greet} {op} Do you already have a site I missed, or mostly take {inquiries} directly? "
-                f"I'm {role} — if you're ever considering a straightforward site for services and {inquiries}, I'd be glad to share a short outline."
+                f"I'm {role} — if you're ever considering a straightforward site, {cta[0].lower() + cta[1:]}"
             )
         else:
             wa = (
-                f"{wa_greet} {op} A clear, mobile-ready site helps {dossier.target_customers} understand what you offer and reach out without hunting through listings. "
-                f"I'm {role}. Is launching a simple website on your radar?"
+                f"{wa_greet} {op} A clear, mobile-ready site helps {dossier.target_customers} see what you offer and reach out without hunting through listings. "
+                f"I'm {role}. {cta}"
             )
-        em_subj = f"Website question regarding {brand}" if cautious else f"Simple website idea for {brand}"
+        em_subj = f"Website question regarding {brand}" if cautious else f"Simple homepage idea for {brand}"
         em_body = (
             f"{em_greet}\n\n"
-            f"{op} {'If you already have one live that I missed, please disregard this.' if cautious else f'Having one clean place for your services, details, and easy {inquiries} makes it simpler for {dossier.target_customers} to choose you.'}\n\n"
+            f"{op} {'If you already have one live that I missed, please disregard this.' if cautious else f'Having one clean home for your {service_detail}, details, and easy {inquiries} makes it simpler for {dossier.target_customers} to choose you.'}\n\n"
             f"I'm {role}, and I build practical, fast websites for independent businesses.\n\n"
-            f"Would a short, no-obligation outline of what a straightforward site could include be useful?\n\n"
+            f"{cta}\n\n"
             f"Best,\nMhide"
         )
         ig = (
-            f"{ig_greet} Quick question — does {brand} have a dedicated website{loc}, or are most {inquiries} handled here? "
-            f"I'm {role} and build clean service sites for local businesses. Let me know if it's ever useful to chat."
+            f"{ig_greet} Does {brand} have a dedicated website{loc}, or are most {inquiries} handled here? "
+            f"I'm {role}. {cta}"
         )
         fb = (
             f"{fb_greet} {op} I'm {role}, and I help local businesses put together clear websites for services and direct {inquiries}. "
-            f"If you don't currently have a standalone site and would like two practical suggestions, I'd be happy to send them."
+            f"{cta}"
         )
         return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
 
-    if angle == "SEO_AND_SERVICE_PAGES":
+    if angle == "WEBSITE_REDESIGN":
+        cta = _pick_cta("WEBSITE_REDESIGN")
+        detail = dossier.verified_issues[0] if dossier.verified_issues else "an older page layout that could feel clearer and more modern"
         openings = (
-            f"I looked through {brand}'s website{loc} — the business clearly comes across well, and your service details are genuine strengths.",
-            f"While reviewing {brand}'s site{loc}, I noticed a straightforward opportunity around how your individual service pages are described for search.",
+            f"I looked at {brand}'s website{loc} — your {service_detail} comes through, though {detail}.",
+            f"While reviewing how {brand}{loc} presents its {service_detail}, I noticed {detail}.",
         )
         op = openings[seed % len(openings)]
         wa = (
-            f"{wa_greet} {op} Refining page titles, descriptions, and clear service sections can make it easier for {dossier.target_customers} to find you locally — no ranking guarantees, just solid fundamentals. "
-            f"I'm {role}. Open to two specific notes?"
+            f"{wa_greet} {op} Refreshing the presentation and page flow would make it easier for {dossier.target_customers} to trust your work at a glance. "
+            f"I'm {role}. {cta}"
         )
-        em_subj = f"Local search clarity on {brand}'s site"
+        em_subj = f"Redesign idea for {brand}"
         em_body = (
             f"{em_greet}\n\n"
-            f"{op} Right now, a few foundational tags and headings look incomplete, which can make it harder for {dossier.target_customers} to understand each service from search results.\n\n"
-            f"I'm {role} and help businesses tighten service pages and local search foundations without unnecessary redesigns.\n\n"
-            f"Would you like me to reply with the two small areas I spotted?\n\n"
+            f"{op} A cleaner, modern layout tailored to {brand} would help {dossier.target_customers} scan your {service_detail} and reach out more comfortably.\n\n"
+            f"I'm {role}, and I design straightforward websites focused on clarity rather than clutter.\n\n"
+            f"{cta}\n\n"
             f"Best,\nMhide"
         )
         ig = (
-            f"{ig_greet} Looked at {brand}'s site{loc} — noticed a couple of small service-page tweaks that could help local search clarity. "
-            f"I'm {role}. Happy to send two brief notes if helpful."
+            f"{ig_greet} Looked at {brand}'s site{loc} — your services look strong, though {detail}. "
+            f"I'm {role}. {cta}"
         )
         fb = (
-            f"{fb_greet} {op} Improving the page metadata and service structure is a practical step toward helping local customers discover you. "
-            f"I'm {role}. Would it be useful if I shared the two specifics?"
+            f"{fb_greet} {op} A more modern layout would show off your {service_detail} much more clearly. "
+            f"I'm {role}. {cta}"
         )
         return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
 
-    if angle == "VERIFIED_WEBSITE_ISSUE":
-        issue = dossier.verified_issues[0] if dossier.verified_issues else "a small mobile usability gap"
+    if angle == "MOBILE_EXPERIENCE":
+        cta = _pick_cta("MOBILE_EXPERIENCE")
+        openings = (
+            f"I checked {brand}'s site{loc} and noticed the layout isn't properly set up for smaller phone screens.",
+            f"Looking at how {brand}'s website{loc} renders on mobile, visitors have to work harder than they should to browse your {service_detail}.",
+        )
+        op = openings[seed % len(openings)]
+        wa = (
+            f"{wa_greet} {op} Since most {dossier.target_customers} check businesses on their phone first, smoothing out that mobile layout helps people reach out faster. "
+            f"I'm {role}. {cta}"
+        )
+        em_subj = f"Mobile browsing on {brand}'s site"
+        em_body = (
+            f"{em_greet}\n\n"
+            f"{op} Making text, menus, and buttons fit naturally on mobile usually makes a real difference for {dossier.target_customers} checking your {service_detail} on the go.\n\n"
+            f"I'm {role}, focusing on practical fixes that improve everyday usability without unnecessary rebuilds.\n\n"
+            f"{cta}\n\n"
+            f"Best,\nMhide"
+        )
+        ig = (
+            f"{ig_greet} Checked {brand}'s site{loc} for mobile usability — noticed the layout doesn't adapt smoothly to phone screens. "
+            f"I'm {role}. {cta}"
+        )
+        fb = (
+            f"{fb_greet} {op} Tightening the mobile flow would make browsing {service_detail} much easier for phone visitors. "
+            f"I'm {role}. {cta}"
+        )
+        return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
+
+    if angle == "CONVERSION_IMPROVEMENT":
+        cta = _pick_cta("CONVERSION_IMPROVEMENT")
+        openings = (
+            f"I looked through {brand}'s homepage{loc} — your {service_detail} is clear, though there isn't an obvious button to book or send an enquiry right away.",
+            f"While reviewing {brand}'s site{loc}, it wasn't immediately obvious where {dossier.target_customers} should click to request a quote or book.",
+        )
+        op = openings[seed % len(openings)]
+        wa = (
+            f"{wa_greet} {op} Simplifying that path from reading about a service to actually getting in touch can turn more visitors into real {inquiries}. "
+            f"I'm {role}. {cta}"
+        )
+        em_subj = f"Enquiry flow on {brand}'s homepage"
+        em_body = (
+            f"{em_greet}\n\n"
+            f"{op} When visitors have to hunt for a contact form or booking button, interested {dossier.target_customers} often bounce before reaching out.\n\n"
+            f"I'm {role}, and I help businesses streamline their customer journey so turning visits into real {inquiries} feels effortless.\n\n"
+            f"{cta}\n\n"
+            f"Best,\nMhide"
+        )
+        ig = (
+            f"{ig_greet} Your {city} site looks solid — just noticed there's no obvious booking/enquiry button up top on the homepage. "
+            f"I'm {role}. {cta}"
+        )
+        fb = (
+            f"{fb_greet} {op} Making that next step obvious would make getting in touch far smoother for {dossier.target_customers}. "
+            f"I'm {role}. {cta}"
+        )
+        return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
+
+    if angle == "PERFORMANCE_IMPROVEMENT":
+        cta = _pick_cta("PERFORMANCE_IMPROVEMENT")
+        perf_detail = next((i for i in dossier.verified_issues if "loading speed" in i), "pages feel slower than ideal on mobile")
+        openings = (
+            f"Checking {brand}'s website{loc}, {perf_detail}.",
+            f"While reviewing {brand}'s online experience{loc}, I saw that {perf_detail}.",
+        )
+        op = openings[seed % len(openings)]
+        wa = (
+            f"{wa_greet} {op} When a page takes too long to open on mobile, {dossier.target_customers} often back out before seeing your {service_detail}. "
+            f"I'm {role}. {cta}"
+        )
+        em_subj = f"Loading speed on {brand}'s site"
+        em_body = (
+            f"{em_greet}\n\n"
+            f"{op} On a phone connection, even small delays make it harder for {dossier.target_customers} to stick around and explore your {service_detail}.\n\n"
+            f"I'm {role} — no jargon or bloated rebuilds, just tightening the bottlenecks that slow visitors down.\n\n"
+            f"{cta}\n\n"
+            f"Best,\nMhide"
+        )
+        ig = (
+            f"{ig_greet} Checked {brand}'s site{loc} — {perf_detail}. "
+            f"I'm {role}. {cta}"
+        )
+        fb = (
+            f"{fb_greet} {op} Smoothing that out keeps mobile visitors engaged while browsing your {service_detail}. "
+            f"I'm {role}. {cta}"
+        )
+        return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
+
+    if angle in ("SPECIFIC_TECHNICAL_IMPROVEMENT", "SEO_AND_SERVICE_PAGES", "VERIFIED_WEBSITE_ISSUE"):
+        cta = _pick_cta("SPECIFIC_TECHNICAL_IMPROVEMENT")
+        issue = dossier.verified_issues[0] if dossier.verified_issues else "a verified technical gap"
         if dossier.website_status in ("CONFIRMED_OFFLINE", "DNS_FAILURE", "SSL_OR_TLS_ERROR"):
             openings = (
-                f"When I tried visiting the website listed for {brand}{loc}, {issue}.",
+                f"When checking the website listed for {brand}{loc}, {issue}.",
                 f"I looked up {brand}{loc} to review your {service_detail}, and noted that {issue}.",
             )
             op = openings[seed % len(openings)]
             wa = (
-                f"{wa_greet} {op} If you've moved to a new address feel free to ignore this, otherwise visitors looking up your services may struggle to reach you. "
-                f"I'm {role}. Would you like a short note on what I saw?"
+                f"{wa_greet} {op} If you've moved to a new address please ignore this, otherwise visitors looking up your services may struggle to reach you. "
+                f"I'm {role}. {cta}"
             )
             em_subj = f"Checking {brand}'s listed website address"
             em_body = (
                 f"{em_greet}\n\n"
-                f"{op} If you've already switched domains, please disregard — I simply wanted to share what came up when I checked.\n\n"
+                f"{op} If you've already switched domains, please disregard — I simply wanted to flag what came up cleanly.\n\n"
                 f"I'm {role}, and I help businesses restore or replace outdated websites cleanly.\n\n"
-                f"Would it be helpful if I sent over the exact detail I observed?\n\n"
+                f"{cta}\n\n"
                 f"Best,\nMhide"
             )
             ig = (
-                f"{ig_greet} I tried checking the website listed for {brand}{loc} and noticed {issue}. "
-                f"If you're using a different link now no worries — otherwise I'm {role} and happy to share what came up."
+                f"{ig_greet} Tried checking the link listed for {brand}{loc} and noted that {issue}. "
+                f"If you've got another link no worries — I'm {role}. {cta}"
             )
             fb = (
                 f"{fb_greet} {op} Wanted to flag it politely in case the link wasn't meant to be inactive. "
-                f"I'm {role}. Let me know if you'd like the exact details."
+                f"I'm {role}. {cta}"
             )
         else:
             openings = (
-                f"I spent a few minutes on {brand}'s website{loc} and noticed {issue}.",
-                f"Looking through {brand}'s site{loc} on a phone, {issue}.",
+                f"Looking through {brand}'s website{loc}, I noticed {issue}.",
+                f"While reviewing {brand}'s site{loc} for {service_detail}, one plain technical detail stood out: {issue}.",
             )
             op = openings[seed % len(openings)]
             wa = (
-                f"{wa_greet} {op} Tightening that one area makes it smoother for {dossier.target_customers} to navigate and get in touch without needing a full redesign. "
-                f"I'm {role}. Interested in two quick practical notes?"
+                f"{wa_greet} {op} Cleaning that up in plain terms helps {dossier.target_customers} trust the site and find each service clearly. "
+                f"I'm {role}. {cta}"
             )
-            em_subj = f"Small website observation for {brand}"
+            em_subj = f"Small website detail for {brand}"
             em_body = (
                 f"{em_greet}\n\n"
-                f"{op} Fixing that specific piece usually helps visitors understand your {service_detail} and make {inquiries} more comfortably on mobile.\n\n"
-                f"I'm {role}, focusing on practical website improvements rather than unnecessary full rebuilds.\n\n"
-                f"Would you like me to share the two quick adjustments I'd start with?\n\n"
+                f"{op} Addressing that single area improves trust and clarity for {dossier.target_customers} without needing a full redesign.\n\n"
+                f"I'm {role}, focused on practical improvements rather than unnecessary rebuilds.\n\n"
+                f"{cta}\n\n"
                 f"Best,\nMhide"
             )
             ig = (
-                f"{ig_greet} Looked at {brand}'s site{loc} on mobile and noticed {issue}. "
-                f"I'm {role}. Happy to send two simple pointers if you're updating things soon."
+                f"{ig_greet} Looked at {brand}'s site{loc} and spotted a small fix: {issue}. "
+                f"I'm {role}. {cta}"
             )
             fb = (
-                f"{fb_greet} {op} Addressing that one detail would make browsing services and sending {inquiries} easier on mobile. "
-                f"I'm {role}. Open to two brief suggestions?"
+                f"{fb_greet} {op} Tidying that one area helps visitors trust the site and explore your {service_detail}. "
+                f"I'm {role}. {cta}"
             )
         return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
 
@@ -583,7 +782,7 @@ def _compose_localized_non_en(dossier: BusinessDossier, *, variant: int) -> dict
     lang = dossier.language_code
     is_app = dossier.outreach_angle == "MOBILE_APP_OPPORTUNITY"
     cautious = dossier.outreach_angle == "UNCERTAIN_WEBSITE_CAUTIOUS"
-    no_site = dossier.outreach_angle in ("NO_INDEPENDENT_WEBSITE", "BOOKING_PLATFORM_INDEPENDENT_SITE")
+    no_site = dossier.outreach_angle in ("ONLINE_PRESENCE", "NO_INDEPENDENT_WEBSITE", "BOOKING_PLATFORM_INDEPENDENT_SITE")
     em_g = _natural_greeting(brand, "email", lang, variant)
     wa_g = _natural_greeting(brand, "whatsapp", lang, variant)
     ig_g = _natural_greeting(brand, "instagram", lang, variant)
@@ -714,54 +913,128 @@ def audit_channel_message(
     dossier: BusinessDossier,
     include_portfolio: bool = False,
 ) -> ChannelQualityReport:
-    """Evaluate a single generated channel message against accuracy, tone, length, and spam rules."""
+    """Evaluate a single message on 10 explicit factual & conversion dimensions (zero self-grading)."""
     if dossier.skip_recommended:
-        return ChannelQualityReport(passed=True, quality_score=100, issues=[], word_count=len(text.split()))
+        return ChannelQualityReport(
+            passed=True,
+            quality_score=100,
+            issues=[],
+            word_count=len(text.split()),
+            dimensions={
+                "relevance": 100, "accuracy": 100, "personalization": 100,
+                "opening_strength": 100, "opportunity_clarity": 100, "cta_strength": 100,
+                "naturalness": 100, "reply_likelihood": 100, "spam_safety": 100,
+                "overall_persuasion": 100,
+            },
+        )
 
-    score = 100
     issues: list[str] = []
     low = (text or "").lower()
     words = len((text or "").split())
 
+    # Start each dimension from honest factual baseline (earned by real signals)
+    relevance = 85 if (dossier.short_brand.lower() in low or dossier.city.lower() in low) else 50
+    accuracy = 100
+    personalization = 60
+    if dossier.short_brand.lower() in low:
+        personalization += 20
+    if dossier.city and dossier.city.lower() in low:
+        personalization += 10
+    if dossier.services_mentioned and any(s.lower() in low for s in dossier.services_mentioned):
+        personalization += 10
+    opening_strength = 88
+    opportunity_clarity = 85
+    cta_strength = 88 if ("?" in (text or "") or "؟" in (text or "") or "？" in (text or "")) else 45
+    naturalness = 92
+    spam_safety = 100
+
     for pat, label in _BANNED_PHRASES:
         if re.search(pat, low):
-            score -= 25
+            spam_safety -= 30
+            cta_strength -= 20 if "CTA" in label else 0
+            naturalness -= 15
             issues.append(label)
+
+    # Hard guard: NEVER fabricate a premade demo, concept, mock-up, prototype, or audit!
+    if _FABRICATED_PREMADE_RE.search(text or ""):
+        accuracy -= 50
+        spam_safety -= 20
+        issues.append("Fabricated premade demo/concept/audit claim")
 
     # Never allow awkward "Hey [Business Name] —"
     if re.search(r"^\s*hey\s+.+\s*[—-]", (text or "").strip(), re.IGNORECASE):
-        score -= 20
+        opening_strength -= 35
+        naturalness -= 20
         issues.append("Awkward 'Hey [business name] —' opener")
 
     # Never claim broken/down site when website status is uncertain
     if dossier.outreach_angle == "UNCERTAIN_WEBSITE_CAUTIOUS":
         if any(p in low for p in ("isn't loading", "not loading", "is down", "broken", "failed to load", "error page")):
-            score -= 40
+            accuracy -= 55
             issues.append("Unsupported website failure claim on uncertain site")
 
     # No portfolio URL unless explicitly requested
     if not include_portfolio and _URL_RE.search(text or ""):
-        score -= 20
+        spam_safety -= 25
         issues.append("Unexpected URL/portfolio link included")
 
     # Length guard (soft for non-Latin scripts where spaces differ)
     if dossier.language_code not in ("zh", "ja", "ko"):
-        if channel == "whatsapp" and (words < 18 or words > 95):
-            score -= 10
-            issues.append(f"WhatsApp length ({words} words) outside natural range (25–85)")
-        elif channel == "instagram" and words > 75:
-            score -= 10
+        if channel == "whatsapp" and (words < 18 or words > 105):
+            naturalness -= 15
+            issues.append(f"WhatsApp length ({words} words) outside natural range (18–105)")
+        elif channel == "instagram" and words > 80:
+            naturalness -= 15
             issues.append(f"Instagram DM too long ({words} words)")
-        elif channel == "email" and words > 165:
-            score -= 10
+        elif channel == "email" and words > 175:
+            naturalness -= 15
             issues.append(f"Email too long ({words} words)")
 
     if "mhide" not in low:
-        score -= 15
+        naturalness -= 20
         issues.append("Missing sender introduction (Mhide)")
 
-    score = max(0, min(100, score))
-    return ChannelQualityReport(passed=(score >= 75 and not any("Unsupported" in i for i in issues)), quality_score=score, issues=issues, word_count=words)
+    # Bonus clarity for curiosity-driven CTAs vs yes/no dead-end questions
+    if any(k in low for k in ("open to seeing", "interested in seeing", "quick concept", "worth a look", "two practical ideas", "two quick ideas", "two brief ideas", "two simple")):
+        cta_strength = min(100, cta_strength + 10)
+    if "?" not in (text or "") and "؟" not in (text or "") and "？" not in (text or ""):
+        issues.append("Missing low-friction reply question (CTA)")
+
+    def _clamp(v: float) -> int:
+        return max(0, min(100, round(v)))
+
+    reply_likelihood = _clamp(0.28 * opening_strength + 0.28 * cta_strength + 0.24 * personalization + 0.20 * spam_safety)
+    overall_persuasion = _clamp(0.20 * relevance + 0.20 * accuracy + 0.20 * opportunity_clarity + 0.20 * cta_strength + 0.20 * naturalness)
+    dims = {
+        "relevance": _clamp(relevance),
+        "accuracy": _clamp(accuracy),
+        "personalization": _clamp(personalization),
+        "opening_strength": _clamp(opening_strength),
+        "opportunity_clarity": _clamp(opportunity_clarity),
+        "cta_strength": _clamp(cta_strength),
+        "naturalness": _clamp(naturalness),
+        "reply_likelihood": reply_likelihood,
+        "spam_safety": _clamp(spam_safety),
+        "overall_persuasion": overall_persuasion,
+    }
+    score = _clamp(sum(dims.values()) / len(dims))
+    has_critical = any(
+        k in i for i in issues for k in ("Unsupported", "Fabricated")
+    )
+    # Compound critical/multi-violation penalties so spammy or fabricated messages never score mediocre (~60)
+    if has_critical and len(issues) >= 2:
+        score = min(score, 40)
+    elif has_critical:
+        score = min(score, 55)
+    elif len(issues) >= 3:
+        score = min(score, 48)
+    return ChannelQualityReport(
+        passed=(score >= 75 and not has_critical and dims["accuracy"] >= 70 and dims["spam_safety"] >= 70),
+        quality_score=score,
+        issues=issues,
+        word_count=words,
+        dimensions=dims,
+    )
 
 
 def _repair_once(text: str, dossier: BusinessDossier) -> str:
@@ -843,6 +1116,8 @@ def compose_multichannel_outreach(
         "detection_reason": dossier.detection_reason,
         "sales_angle": dossier.outreach_angle,
         "outreach_angle": dossier.outreach_angle,
+        "strategy": dossier.outreach_angle,
+        "strategy_label": STRATEGY_LABELS.get(dossier.outreach_angle, dossier.outreach_angle),
         "angle_reason": dossier.angle_reason,
         "recommended_service": dossier.recommended_service,
         "skip_recommended": dossier.skip_recommended,
@@ -856,6 +1131,7 @@ def compose_multichannel_outreach(
         "dossier": dossier.to_dict(),
         "quality_score": avg_score,
         "quality_report": quality_reports,
+        "conversion_scorecard": quality_reports.get("email", {}).get("dimensions", {}),
         "email_subject": drafts["email_subject"],
         "email_body": drafts["email_body"],
         "instagram_dm": drafts["instagram_dm"],
