@@ -22,6 +22,12 @@ EXPECTED_DIMENSIONS = {
     "reply_likelihood",
     "spam_safety",
     "overall_persuasion",
+    "business_context_understanding",
+    "commercial_relevance",
+    "customer_journey_alignment",
+    "technical_to_business_translation",
+    "industry_relevance",
+    "opportunity_specificity",
 }
 
 
@@ -55,13 +61,13 @@ def _lead_with_audit(
 
 
 def test_seven_distinct_strategy_scenarios() -> None:
-    # 1. Real estate agency with outdated website -> WEBSITE_REDESIGN
+    # 1. Real estate agency with outdated/basic website -> WEBSITE_REDESIGN
     l_redesign = _lead_with_audit(
         1, "Harbour Realty", "real_estate",
         audit_kwargs={
             "reachable": True, "website_status": "WORKING", "has_https": True,
             "has_mobile_viewport": True, "has_contact_form": True, "has_booking_cta": True,
-            "copyright_year": 2019, "opportunity_type": "WEBSITE_WITH_OPPORTUNITIES",
+            "copyright_year": 2019, "opportunity_type": "BASIC_WEBSITE",
         },
     )
     # 2. Verified mobile responsiveness problem -> MOBILE_EXPERIENCE

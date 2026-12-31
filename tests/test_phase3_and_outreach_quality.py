@@ -188,7 +188,7 @@ def test_twenty_diverse_business_profiles_outreach_quality() -> None:
         assert out["angle_reason"]
         assert "recommended_service" in out
 
-        if p.id == 11:
+        if p.id in (11, 19):
             assert out["skip_recommended"] is True
             assert out["outreach_angle"] == "SKIP_STRONG_WEBSITE"
             continue
@@ -218,8 +218,8 @@ def test_twenty_diverse_business_profiles_outreach_quality() -> None:
         assert out["quality_score"] >= 75, f"Low quality score on profile {p.id}: {out['quality_report']}"
         wa_openings.add(out["whatsapp_message"][:65])
 
-    # Confirm genuine message variation across 19 contacted profiles
-    assert len(wa_openings) >= 15
+    # Confirm genuine message variation across 18 contacted profiles
+    assert len(wa_openings) >= 14
 
 
 def test_repair_pass_strips_spammy_output_and_diagnostics_endpoint(tmp_path) -> None:

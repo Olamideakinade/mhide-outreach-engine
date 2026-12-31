@@ -18,8 +18,24 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from app.models import Lead
+from app.services.opportunity_mapper import map_business_opportunities
 from app.services.portfolio_matcher import match_portfolio_project
 from app.services.research_intelligence import detect_communication_language
+
+# Generic SEO / weak-signal patterns that MUST NOT dominate cold outreach
+_GENERIC_SEO_RE = re.compile(
+    r"\b(?:structural basics|help search engines|missing metadata|missing schema|"
+    r"meta tags?|h1 headings?|seo basics|search engine crawlers?|schema markup)\b",
+    re.IGNORECASE,
+)
+_COPYRIGHT_ONLY_RE = re.compile(
+    r"\b(?:copyright\s+(?:year|date|footer)|footer\s+(?:still\s+)?(?:reads|shows|lists|says|copyright)|outdated\s+footer)\b",
+    re.IGNORECASE,
+)
+_GENERIC_SERVICE_PITCH_RE = re.compile(
+    r"\b(?:i\s+build\s+(?:custom\s+)?websites\s+for\s+(?:local\s+)?businesses|moderni[sz]e\s+your\s+online\s+presence|need\s+a\s+new\s+website)\b",
+    re.IGNORECASE,
+)
 
 # Phrases explicitly forbidden across every channel
 _BANNED_PHRASES: tuple[tuple[str, str], ...] = (
@@ -175,6 +191,10 @@ class BusinessDossier:
     language_code: str
     confidence_score: int
     detection_reason: str
+    business_context: dict[str, Any] = field(default_factory=dict)
+    mapped_opportunities: list[dict[str, Any]] = field(default_factory=list)
+    primary_opportunity: dict[str, Any] | None = None
+    commercial_relevance_score: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -308,16 +328,18 @@ def build_business_dossier(lead: Lead) -> BusinessDossier:
         listing_text=listing_text,
     )
 
-    # Select ONE best conversion-focused outreach strategy + explain WHY
+    # Business-Context-First Opportunity Mapping (intermediate reasoning stage)
+    context_profile, mapped_opps, primary_opp = map_business_opportunities(
+        lead,
+        what_they_do=what_default,
+        target_customers=audience_default,
+        services=services,
+        booking_platform=booking_platform,
+    )
+
+    # Select ONE best conversion-focused outreach strategy grounded in commercial relevance
     skip_recommended = False
     skip_reason: str | None = None
-    has_mobile_gap = any("mobile screens" in i for i in verified_issues)
-    has_perf_gap = any("loading speed" in i for i in verified_issues)
-    has_conv_gap = any("booking or enquiry button" in i for i in verified_issues)
-    has_outdated_gap = any("dated (" in i for i in verified_issues)
-    has_tech_gap = any(
-        k in i for i in verified_issues for k in ("HTTP rather than HTTPS", "SSL", "DNS", "metadata", "inactive or offline")
-    )
 
     if opp_type == "ENTERPRISE_OR_CHAIN":
         angle = "SKIP_ENTERPRISE"
@@ -333,56 +355,49 @@ def build_business_dossier(lead: Lead) -> BusinessDossier:
         angle = "UNCERTAIN_WEBSITE_CAUTIOUS"
         angle_reason = f"Website check was inconclusive ({ws.replace('_', ' ').lower()}); avoiding any claim that the site is broken."
         service = "Website check / practical improvement consultation"
-    elif booking_platform and (not lead.website_url or opp_type == "NO_WEBSITE"):
-        angle = "BOOKING_PLATFORM_INDEPENDENT_SITE"
-        angle_reason = f"Business uses {booking_platform} for bookings without an independent branded website."
-        service = f"Independent branded website linked to {booking_platform}"
-    elif not lead.website_url:
-        angle = "ONLINE_PRESENCE"
-        if uncertainties:
+    elif primary_opp is not None:
+        angle = primary_opp.mapped_strategy
+        angle_reason = f"{primary_opp.title} (commercial score {primary_opp.commercial_relevance_score}/100): {primary_opp.why_it_matters}"
+        service_map = {
+            "BOOKING_PLATFORM_INDEPENDENT_SITE": f"Independent branded website linked to {booking_platform}",
+            "ONLINE_PRESENCE": "Clean, mobile-ready business website",
+            "SPECIFIC_TECHNICAL_IMPROVEMENT": (
+                "Technical restoration and site reliability fix"
+                if ws in ("CONFIRMED_OFFLINE", "DNS_FAILURE", "SSL_OR_TLS_ERROR")
+                else "Focused security and trust fix"
+            ),
+            "MOBILE_EXPERIENCE": "Mobile experience improvement",
+            "CONVERSION_IMPROVEMENT": "Conversion and enquiry-flow improvement",
+            "WEBSITE_REDESIGN": (
+                primary_opp.title if primary_opp.category == "service_presentation" else "Tailored website redesign concept"
+            ),
+            "PERFORMANCE_IMPROVEMENT": "Website loading speed and experience improvement",
+        }
+        service = service_map.get(angle, primary_opp.title)
+        if angle == "ONLINE_PRESENCE" and uncertainties:
             angle_reason = "No independent website confirmed yet (pending second verification check); using cautious discovery wording."
-        else:
-            angle_reason = "No standalone website found — clear online presence opportunity for service clarity and direct enquiries."
-        service = "Clean, mobile-ready business website"
-    elif ws in ("CONFIRMED_OFFLINE", "DNS_FAILURE", "SSL_OR_TLS_ERROR"):
-        angle = "SPECIFIC_TECHNICAL_IMPROVEMENT"
-        angle_reason = f"Verified technical issue: {verified_issues[0]}."
-        service = "Technical restoration and site reliability fix"
-    elif has_mobile_gap:
-        # Priority when multiple gaps exist: mobile usability directly impacts browsing on phones
-        angle = "MOBILE_EXPERIENCE"
-        angle_reason = "Verified mobile responsiveness gap — making services smoother to browse on phones is the clearest first win."
-        service = "Mobile experience improvement"
-    elif has_conv_gap:
-        angle = "CONVERSION_IMPROVEMENT"
-        angle_reason = "Website loads cleanly, but verified absence of an obvious enquiry/booking button slows down leads."
-        service = "Conversion and enquiry-flow improvement"
-    elif has_outdated_gap or opp_type == "BASIC_WEBSITE":
-        angle = "WEBSITE_REDESIGN"
-        angle_reason = (
-            f"Verified presentation gap: {verified_issues[0]}."
-            if has_outdated_gap
-            else "Basic website structure suggests a modern, tailored redesign opportunity."
-        )
-        service = "Tailored website redesign concept"
-    elif has_perf_gap:
-        angle = "PERFORMANCE_IMPROVEMENT"
-        angle_reason = f"Verified loading speed issue: {next(i for i in verified_issues if 'loading speed' in i)}."
-        service = "Website loading speed and experience improvement"
-    elif has_tech_gap:
-        angle = "SPECIFIC_TECHNICAL_IMPROVEMENT"
-        angle_reason = f"Verified technical gap: {verified_issues[0]}."
-        service = "Focused technical/security/search-clarity fix"
-    elif opp_type == "WELL_BUILT_WEBSITE":
-        angle = "SKIP_STRONG_WEBSITE"
-        angle_reason = "Existing website is already modern with HTTPS and clear enquiry paths — no forced redesign pitch."
-        service = "None (skip recommended)"
-        skip_recommended = True
-        skip_reason = "No verified website gap found; better to focus effort on higher-opportunity leads."
     else:
-        angle = "UNCERTAIN_WEBSITE_CAUTIOUS"
-        angle_reason = "No definitive defect verified — keeping outreach cautious and focused on genuine value."
-        service = "Optional website and enquiry-flow improvements"
+        # No opportunity cleared commercial relevance threshold — check if only weak signals existed
+        deprioritized = [o for o in mapped_opps if not o.worth_cold_outreach]
+        if deprioritized:
+            angle = "SKIP_STRONG_WEBSITE"
+            angle_reason = (
+                f"Only weak technical observation(s) detected ({deprioritized[0].deprioritized_reason}) — "
+                "not strong enough to justify cold outreach."
+            )
+            service = "None (skip recommended)"
+            skip_recommended = True
+            skip_reason = angle_reason
+        elif opp_type == "WELL_BUILT_WEBSITE" or (audit and ws in ("WORKING", "WORKING_WITH_REDIRECT") and audit.has_https):
+            angle = "SKIP_STRONG_WEBSITE"
+            angle_reason = "Existing website is already solid with HTTPS and no meaningful commercial gap found — no forced pitch."
+            service = "None (skip recommended)"
+            skip_recommended = True
+            skip_reason = "No verified commercial opportunity found; better to focus effort on higher-opportunity leads."
+        else:
+            angle = "UNCERTAIN_WEBSITE_CAUTIOUS"
+            angle_reason = "No definitive commercial opportunity verified — keeping outreach cautious and focused on genuine value."
+            service = "Optional website and enquiry-flow improvements"
 
     if lead.website_url:
         presence = f"Website listed ({ws.replace('_', ' ').lower()})"
@@ -419,6 +434,10 @@ def build_business_dossier(lead: Lead) -> BusinessDossier:
         language_code=str(lang_info["code"]).split("-", 1)[0],
         confidence_score=int(lang_info.get("confidence_score") or 55),
         detection_reason=str(lang_info.get("detection_reason") or ""),
+        business_context=context_profile.to_dict(),
+        mapped_opportunities=[o.to_dict() for o in mapped_opps],
+        primary_opportunity=primary_opp.to_dict() if primary_opp else None,
+        commercial_relevance_score=primary_opp.commercial_relevance_score if primary_opp else 0,
     )
 
 
@@ -554,30 +573,64 @@ def _compose_english(dossier: BusinessDossier, *, variant: int, gb: bool) -> dic
 
     if angle == "WEBSITE_REDESIGN":
         cta = _pick_cta("WEBSITE_REDESIGN")
-        detail = dossier.verified_issues[0] if dossier.verified_issues else "an older page layout that could feel clearer and more modern"
-        openings = (
-            f"I looked at {brand}'s website{loc} — your {service_detail} comes through, though {detail}.",
-            f"While reviewing how {brand}{loc} presents its {service_detail}, I noticed {detail}.",
-        )
+        ctx_diff = str((dossier.business_context or {}).get("differentiator") or "").strip()
+        key_action = str((dossier.business_context or {}).get("key_site_action") or "getting in touch").strip()
+        prim_title = str((dossier.primary_opportunity or {}).get("title") or "").strip()
+        is_pkg_focus = "package" in prim_title.lower() or "package" in ctx_diff.lower()
+        if ctx_diff:
+            focus_subject = ctx_diff
+            openings = (
+                f"I looked through {brand}'s website{loc} — {ctx_diff} is genuinely distinctive, though the page structure doesn't make that specialty and next step stand out clearly right away.",
+                f"While reading about {brand}{loc}, your focus on {ctx_diff} stood out, though prospective clients could get a much clearer picture before {key_action}.",
+            )
+            value_line = (
+                f"Bringing {ctx_diff} front and center with a calmer, clearer path to {key_action} helps the right clients feel confident reaching out."
+            )
+            em_subj = f"Highlighting {brand}'s focus online"
+        elif is_pkg_focus:
+            focus_subject = "service packages"
+            openings = (
+                f"I reviewed {brand}'s website{loc} — your {service_detail} stood out, though it takes effort to compare what's included in each package before booking.",
+                f"While looking at {brand}{loc}, making the differences between your packages easier to scan could simplify how clients pick the right option.",
+            )
+            value_line = (
+                f"Organizing those packages clearly alongside a straightforward path to {key_action} helps visitors decide without back-and-forth."
+            )
+            em_subj = f"Clearer package layout for {brand}"
+        else:
+            # Never lead a redesign email with generic metadata or footer copyright year alone!
+            safe_issues = [
+                i for i in dossier.verified_issues
+                if "metadata" not in i.lower() and "copyright year" not in i.lower()
+            ]
+            detail = safe_issues[0] if safe_issues else "a basic page layout that could present your services much more clearly"
+            focus_subject = service_detail
+            openings = (
+                f"I looked at {brand}'s website{loc} — your {service_detail} comes through, though {detail}.",
+                f"While reviewing how {brand}{loc} presents its {service_detail}, I noticed {detail}.",
+            )
+            value_line = (
+                f"A cleaner, modern layout tailored to {brand} would help {dossier.target_customers} scan your {service_detail} and {key_action} more comfortably."
+            )
+            em_subj = f"Redesign idea for {brand}"
         op = openings[seed % len(openings)]
         wa = (
-            f"{wa_greet} {op} Refreshing the presentation and page flow would make it easier for {dossier.target_customers} to trust your work at a glance. "
+            f"{wa_greet} {op} {value_line} "
             f"I'm {role}. {cta}"
         )
-        em_subj = f"Redesign idea for {brand}"
         em_body = (
             f"{em_greet}\n\n"
-            f"{op} A cleaner, modern layout tailored to {brand} would help {dossier.target_customers} scan your {service_detail} and reach out more comfortably.\n\n"
+            f"{op} {value_line}\n\n"
             f"I'm {role}, and I design straightforward websites focused on clarity rather than clutter.\n\n"
             f"{cta}\n\n"
             f"Best,\nMhide"
         )
         ig = (
-            f"{ig_greet} Looked at {brand}'s site{loc} — your services look strong, though {detail}. "
+            f"{ig_greet} Looked at {brand}'s site{loc} — your {focus_subject} stands out, though the page could frame it and {key_action} more clearly. "
             f"I'm {role}. {cta}"
         )
         fb = (
-            f"{fb_greet} {op} A more modern layout would show off your {service_detail} much more clearly. "
+            f"{fb_greet} {op} {value_line} "
             f"I'm {role}. {cta}"
         )
         return {"email_subject": em_subj, "email_body": em_body, "whatsapp_message": wa, "instagram_dm": ig, "facebook_message": fb}
@@ -913,7 +966,7 @@ def audit_channel_message(
     dossier: BusinessDossier,
     include_portfolio: bool = False,
 ) -> ChannelQualityReport:
-    """Evaluate a single message on 10 explicit factual & conversion dimensions (zero self-grading)."""
+    """Evaluate a single message on 16 explicit factual, business-context & conversion dimensions."""
     if dossier.skip_recommended:
         return ChannelQualityReport(
             passed=True,
@@ -925,6 +978,9 @@ def audit_channel_message(
                 "opening_strength": 100, "opportunity_clarity": 100, "cta_strength": 100,
                 "naturalness": 100, "reply_likelihood": 100, "spam_safety": 100,
                 "overall_persuasion": 100,
+                "business_context_understanding": 100, "commercial_relevance": 100,
+                "customer_journey_alignment": 100, "technical_to_business_translation": 100,
+                "industry_relevance": 100, "opportunity_specificity": 100,
             },
         )
 
@@ -948,12 +1004,72 @@ def audit_channel_message(
     naturalness = 92
     spam_safety = 100
 
+    # 6 new business-context-first dimensions
+    ctx = dossier.business_context or {}
+    ctx_diff = str(ctx.get("differentiator") or "").lower()
+    industry_key = str(ctx.get("industry_key") or "").lower()
+    key_action = str(ctx.get("key_site_action") or "").lower()
+
+    business_context_understanding = 76
+    if ctx_diff and any(tok in low for tok in ctx_diff.split() if len(tok) >= 5):
+        business_context_understanding += 18
+    elif dossier.services_mentioned and any(s.lower() in low for s in dossier.services_mentioned):
+        business_context_understanding += 14
+    elif dossier.what_they_do and any(tok in low for tok in dossier.what_they_do.lower().split() if len(tok) >= 5):
+        business_context_understanding += 10
+
+    commercial_relevance = max(65, min(95, dossier.commercial_relevance_score or 82))
+    customer_journey_alignment = 80
+    if any(k in low for k in ("enquir", "inquir", "book", "quote", "viewing", "browse", "client", "visitor", "patient", "decide", "reach out", "next step", "appointments", "consultation", "assessment")):
+        customer_journey_alignment += 12
+    if key_action and any(tok in low for tok in key_action.split() if len(tok) >= 5):
+        customer_journey_alignment += 6
+
+    technical_to_business_translation = 90
+    industry_relevance = 86 if (industry_key and industry_key != "default") else 78
+    if dossier.services_mentioned and any(s.lower() in low for s in dossier.services_mentioned):
+        industry_relevance += 10
+    opportunity_specificity = 86 if (dossier.primary_opportunity is not None or dossier.verified_issues) else 72
+
     for pat, label in _BANNED_PHRASES:
         if re.search(pat, low):
             spam_safety -= 30
             cta_strength -= 20 if "CTA" in label else 0
             naturalness -= 15
             issues.append(label)
+
+    # Penalize generic SEO / structural-basics pitches that ignore business value
+    if _GENERIC_SEO_RE.search(text or ""):
+        commercial_relevance -= 42
+        technical_to_business_translation -= 45
+        business_context_understanding -= 28
+        opportunity_specificity -= 25
+        issues.append("Generic SEO/metadata pitch without commercial framing")
+
+    # Penalize copyright-year-only redesign pitches
+    if _COPYRIGHT_ONLY_RE.search(text or "") and not any(
+        k in low for k in ("mobile", "phone", "book", "enquir", "inquir", "package", "slow", "loading", "ssl", "http")
+    ):
+        commercial_relevance -= 40
+        opportunity_specificity -= 35
+        issues.append("Outdated footer copyright year used as primary outreach reason")
+
+    # Penalize generic agency/service pitches
+    if _GENERIC_SERVICE_PITCH_RE.search(text or ""):
+        business_context_understanding -= 25
+        opportunity_specificity -= 25
+        naturalness -= 10
+        issues.append("Generic service pitch instead of tailored business opportunity")
+
+    # Penalize disconnected multi-issue lists (3+ unrelated technical symptoms stuffed together)
+    symptom_hits = sum(
+        1 for kw in ("copyright", "metadata", "viewport", "pagespeed", "ssl", "dns", "schema")
+        if kw in low
+    )
+    if symptom_hits >= 3:
+        opportunity_specificity -= 30
+        opportunity_clarity -= 20
+        issues.append("Disconnected list of unrelated technical observations")
 
     # Hard guard: NEVER fabricate a premade demo, concept, mock-up, prototype, or audit!
     if _FABRICATED_PREMADE_RE.search(text or ""):
@@ -1003,8 +1119,21 @@ def audit_channel_message(
     def _clamp(v: float) -> int:
         return max(0, min(100, round(v)))
 
-    reply_likelihood = _clamp(0.28 * opening_strength + 0.28 * cta_strength + 0.24 * personalization + 0.20 * spam_safety)
-    overall_persuasion = _clamp(0.20 * relevance + 0.20 * accuracy + 0.20 * opportunity_clarity + 0.20 * cta_strength + 0.20 * naturalness)
+    reply_likelihood = _clamp(
+        0.24 * opening_strength
+        + 0.24 * cta_strength
+        + 0.20 * personalization
+        + 0.16 * spam_safety
+        + 0.16 * commercial_relevance
+    )
+    overall_persuasion = _clamp(
+        0.16 * relevance
+        + 0.16 * accuracy
+        + 0.16 * opportunity_clarity
+        + 0.16 * cta_strength
+        + 0.16 * naturalness
+        + 0.20 * business_context_understanding
+    )
     dims = {
         "relevance": _clamp(relevance),
         "accuracy": _clamp(accuracy),
@@ -1016,6 +1145,12 @@ def audit_channel_message(
         "reply_likelihood": reply_likelihood,
         "spam_safety": _clamp(spam_safety),
         "overall_persuasion": overall_persuasion,
+        "business_context_understanding": _clamp(business_context_understanding),
+        "commercial_relevance": _clamp(commercial_relevance),
+        "customer_journey_alignment": _clamp(customer_journey_alignment),
+        "technical_to_business_translation": _clamp(technical_to_business_translation),
+        "industry_relevance": _clamp(industry_relevance),
+        "opportunity_specificity": _clamp(opportunity_specificity),
     }
     score = _clamp(sum(dims.values()) / len(dims))
     has_critical = any(
@@ -1028,8 +1163,16 @@ def audit_channel_message(
         score = min(score, 55)
     elif len(issues) >= 3:
         score = min(score, 48)
+    elif any(k in i for i in issues for k in ("Generic SEO/metadata", "copyright year used as primary")):
+        score = min(score, 68)
     return ChannelQualityReport(
-        passed=(score >= 75 and not has_critical and dims["accuracy"] >= 70 and dims["spam_safety"] >= 70),
+        passed=(
+            score >= 75
+            and not has_critical
+            and dims["accuracy"] >= 70
+            and dims["spam_safety"] >= 70
+            and dims["commercial_relevance"] >= 55
+        ),
         quality_score=score,
         issues=issues,
         word_count=words,
@@ -1129,6 +1272,10 @@ def compose_multichannel_outreach(
             f"Matched example available: {proj.name} ({proj.url})" if (proj and not dossier.skip_recommended) else None
         ),
         "dossier": dossier.to_dict(),
+        "business_context": dossier.business_context,
+        "mapped_opportunities": dossier.mapped_opportunities,
+        "primary_opportunity": dossier.primary_opportunity,
+        "commercial_relevance_score": dossier.commercial_relevance_score,
         "quality_score": avg_score,
         "quality_report": quality_reports,
         "conversion_scorecard": quality_reports.get("email", {}).get("dimensions", {}),
