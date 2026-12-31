@@ -83,6 +83,8 @@ class OutgoingEmail:
     in_reply_to: str | None = None
     references: str | None = None
     html_body: str | None = None
+    # Prefer the mailbox that sent earlier steps so follow-ups stay in the same thread/sender
+    preferred_mailbox: str | None = None
 
 
 @dataclass
@@ -94,6 +96,8 @@ class SendResult:
     thread_ref: str | None = None
     error: str | None = None
     dry_run: bool = False
+    # Which mailbox actually sent it (set by the multi-mailbox router)
+    sender_mailbox: str | None = None
 
 
 @dataclass

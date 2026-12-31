@@ -519,7 +519,12 @@ def poll_inbox_once(
 ) -> InboxPollSummary:
     """Poll the configured mailbox once and process new replies/bounces."""
     cfg = settings or get_settings()
-    active_mailer = mailer or GmailSMTPAdapter(settings=cfg)
+    if mailer is not None:
+        active_mailer = mailer
+    else:
+        from app.services.mailboxes import build_mailer
+
+        active_mailer = build_mailer(db, cfg)
     since = datetime.now(timezone.utc) - timedelta(hours=since_hours)
     inbound = active_mailer.fetch_recent_inbound(since=since)
     return process_inbound_messages(db, inbound, settings=cfg)

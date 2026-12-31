@@ -324,6 +324,68 @@ async def run_discovery(
     if campaign is None:
         raise ValueError(f"Campaign {campaign_id} not found.")
 
+    # Dedicated global radar-stream campaigns bypass Overpass/Nominatim and pull directly from their stream
+    _stream_sources = {"new_company_registry", "web3_builder", "linktree_brand", "indie_mvp"}
+    camp_sources = [str(s).strip().lower() for s in (campaign.sources_json or [])]
+    matched_streams = [s for s in camp_sources if s in _stream_sources]
+    if matched_streams and adapters is None:
+        summary = DiscoverySummary(campaign_id=campaign.id, sources_used=matched_streams)
+        now_utc = datetime.now(timezone.utc)
+        for stream_key in matched_streams:
+            try:
+                if stream_key == "new_company_registry":
+                    from app.services.buyer_radar import RADAR_SETTING_KEY
+                    from app.services.new_company_radar import scan_worldwide_new_companies
+                    from app.services.scheduler import get_runtime_setting, set_runtime_setting
+
+                    nc_res = await scan_worldwide_new_companies(
+                        db,
+                        verify_websites=True,
+                        import_to_leads=True,
+                        target_campaign_id=campaign.id,
+                        max_candidates=min(20, max(6, limit)),
+                    )
+                    summary.fetched += int(nc_res.get("candidates_checked") or 0)
+                    summary.inserted += int(nc_res.get("imported_leads") or 0)
+                    summary.no_website += int(nc_res.get("verified_no_website") or 0)
+                    new_entries = nc_res.get("radar_entries") or []
+                    if new_entries:
+                        ex = get_runtime_setting(db, RADAR_SETTING_KEY, [])
+                        ex_list = [x for x in ex if isinstance(x, dict)] if isinstance(ex, list) else []
+                        seen_u = {str(x.get("url") or "").strip().lower() for x in ex_list}
+                        added = [e for e in new_entries if str(e.get("url") or "").strip().lower() not in seen_u]
+                        if added:
+                            set_runtime_setting(db, RADAR_SETTING_KEY, (added + ex_list)[:80])
+                else:
+                    from app.services.buyer_radar import scan_stream_to_campaign
+
+                    st_res = await scan_stream_to_campaign(
+                        db,
+                        signal_type=stream_key,
+                        campaign_id=campaign.id,
+                        max_items=min(25, max(8, limit)),
+                    )
+                    summary.fetched += int(st_res.get("fetched") or 0)
+                    summary.inserted += int(st_res.get("inserted") or 0)
+                    summary.duplicates_skipped += int(st_res.get("duplicates_skipped") or 0)
+                    summary.social_only += int(st_res.get("inserted") or 0)
+            except Exception as exc:
+                logger.exception("Stream discovery '%s' failed for campaign %s", stream_key, campaign.id)
+                summary.errors.append(f"{stream_key}: {exc}")
+        campaign = db.get(Campaign, campaign_id)
+        if campaign is not None:
+            campaign.last_scan_at = now_utc
+        db.add(
+            SendLog(
+                log_date=now_utc.strftime("%Y-%m-%d"),
+                event_type="scan",
+                campaign_id=campaign_id,
+                detail=f"Stream scan ({', '.join(matched_streams)}): +{summary.inserted} new leads ({summary.fetched} checked)",
+            )
+        )
+        db.commit()
+        return summary
+
     active_adapters = _build_adapters(campaign.sources_json or ["overpass"], adapters)
     summary = DiscoverySummary(
         campaign_id=campaign.id,

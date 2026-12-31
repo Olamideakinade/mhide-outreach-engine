@@ -322,6 +322,25 @@ class MailCredentialsRequest(BaseModel):
     test_connection: bool = True
 
 
+class MailboxUpsertRequest(BaseModel):
+    """Connect or update a backup/secondary mailbox for automatic quota failover."""
+
+    email: str = Field(min_length=5, max_length=320)
+    app_password: str = Field(min_length=8, max_length=200)
+    label: str | None = Field(default=None, max_length=40)
+    daily_cap: int | None = Field(default=15, ge=1, le=50)
+    enabled: bool = True
+    test_connection: bool = True
+    smtp_host: str | None = Field(default=None, max_length=120)
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
+    imap_host: str | None = Field(default=None, max_length=120)
+    imap_port: int | None = Field(default=None, ge=1, le=65535)
+
+
+class MailboxToggleRequest(BaseModel):
+    enabled: bool
+
+
 class SearchAPIConfigRequest(BaseModel):
     """Configure optional Brave Search or Google CSE key for automatic email enrichment."""
 
@@ -1265,6 +1284,11 @@ def create_app() -> FastAPI:
 
         from app.adapters.search_api import SearchAPIAdapter
 
+        from app.services.mailboxes import extras_capacity, mailbox_status
+
+        extra_cap = extras_capacity(db, cfg)
+        combined_cap = daily_cap + extra_cap
+        mb_list = mailbox_status(db, cfg)
         return {
             "status": {
                 "dry_run": bool(rt.get("dry_run", cfg.dry_run)),
@@ -1274,8 +1298,11 @@ def create_app() -> FastAPI:
                 "circuit_breaker_tripped": bool(rt.get("circuit_breaker_tripped", tripped)),
                 "circuit_breaker_reason": str(rt.get("circuit_breaker_reason", "")),
                 "sent_today": count_sent_today(db),
-                "daily_cap": daily_cap,
-                "hard_daily_ceiling": cfg.hard_daily_ceiling,
+                "daily_cap": combined_cap,
+                "primary_daily_cap": daily_cap,
+                "extra_mailboxes_cap": extra_cap,
+                "active_mailbox_count": sum(1 for m in mb_list if m["enabled"]),
+                "hard_daily_ceiling": cfg.hard_daily_ceiling + extra_cap,
                 "bounce_rate": round(bounce_rate, 4),
                 "sender_email": cfg.sender_email,
                 "is_gmail_address": cfg.is_gmail_address,
@@ -2008,13 +2035,76 @@ def create_app() -> FastAPI:
 
     @app.get("/presets", tags=["config"])
     def presets() -> dict[str, Any]:
-        return list_presets()
+        data = list_presets()
+        data["stream_presets"] = [
+            {
+                "key": "new_company_registry",
+                "niche_key": "new_companies",
+                "label": "Worldwide New Companies",
+                "subtitle": "Newly incorporated service businesses with no website yet (FR, NO, UK, DE, US, AU, UAE, SG).",
+                "best_channel": "Founder Email / Instagram / WhatsApp",
+            },
+            {
+                "key": "web3_builder",
+                "niche_key": "web3_builders",
+                "label": "Web3 & Hackathon Builders",
+                "subtitle": "ETHGlobal, Devfolio, DoraHacks finalists & protocols running on Linktree/Notion only.",
+                "best_channel": "X / Telegram / Discord",
+            },
+            {
+                "key": "linktree_brand",
+                "niche_key": "linktree_brands",
+                "label": "Bio / Ads-to-Linktree Brands",
+                "subtitle": "High-ticket salons, med-spas, detailing & event brands sending traffic to bio links.",
+                "best_channel": "Instagram / WhatsApp DM",
+            },
+            {
+                "key": "indie_mvp",
+                "niche_key": "indie_mvps",
+                "label": "Startup & Indie MVPs",
+                "subtitle": "Show HN & Indie Hackers launches needing landing-page polish or iOS companion apps.",
+                "best_channel": "Founder DM / Email",
+            },
+        ]
+        return data
 
     @app.post("/campaigns", tags=["campaigns"], status_code=201)
     def create_campaign(
         payload: CampaignCreateRequest, db: Session = Depends(get_db)
     ) -> dict[str, Any]:
         cfg = get_settings()
+        stream_meta: dict[str, tuple[str, str]] = {
+            "new_company_registry": ("new_companies", "Worldwide New Companies"),
+            "web3_builder": ("web3_builders", "Web3 & Hackathon Builders"),
+            "linktree_brand": ("linktree_brands", "Bio / Ads-to-Linktree Brands"),
+            "indie_mvp": ("indie_mvps", "Startup & Indie MVPs"),
+        }
+        niche_to_stream = {v[0]: k for k, v in stream_meta.items()}
+        req_sources = [str(s).strip().lower() for s in (payload.sources or [])]
+        matched_stream = next((s for s in req_sources if s in stream_meta), None) or niche_to_stream.get(
+            (payload.niche_key or "").strip().lower()
+        )
+        if matched_stream:
+            st_niche, st_label = stream_meta[matched_stream]
+            campaign_name = payload.name or f"Global — {st_label}"
+            daily_cap = cfg.effective_daily_cap(payload.daily_cap)
+            review_mode = cfg.review_mode if payload.review_mode is None else payload.review_mode
+            campaign = Campaign(
+                name=campaign_name,
+                country_code=(payload.country_code or "GL").upper(),
+                city=(payload.city or "Global").strip(),
+                city_preset_key=None,
+                timezone=(payload.timezone or "UTC").strip(),
+                niche_key=st_niche,
+                sources_json=[matched_stream],
+                daily_cap=daily_cap,
+                review_mode=review_mode,
+            )
+            db.add(campaign)
+            db.commit()
+            db.refresh(campaign)
+            return _serialize_campaign(campaign, lead_count=0)
+
         niche = get_niche_preset(payload.niche_key)
         if niche is None:
             raise HTTPException(
@@ -3156,6 +3246,10 @@ def create_app() -> FastAPI:
         tripped, bounce_rate = evaluate_bounce_circuit_breaker(db, settings=cfg)
         raw_cap = rt.get("daily_cap", cfg.default_daily_cap)
         daily_cap = cfg.effective_daily_cap(int(raw_cap))
+        from app.services.mailboxes import extras_capacity, mailbox_status
+
+        extra_cap = extras_capacity(db, cfg)
+        mb_list = mailbox_status(db, cfg)
         return {
             "dry_run": bool(rt.get("dry_run", cfg.dry_run)),
             "review_mode": bool(rt.get("review_mode", cfg.review_mode)),
@@ -3163,8 +3257,11 @@ def create_app() -> FastAPI:
             "circuit_breaker_tripped": bool(rt.get("circuit_breaker_tripped", tripped)),
             "circuit_breaker_reason": str(rt.get("circuit_breaker_reason", "")),
             "sent_today": count_sent_today(db),
-            "daily_cap": daily_cap,
-            "hard_daily_ceiling": cfg.hard_daily_ceiling,
+            "daily_cap": daily_cap + extra_cap,
+            "primary_daily_cap": daily_cap,
+            "extra_mailboxes_cap": extra_cap,
+            "mailboxes": mb_list,
+            "hard_daily_ceiling": cfg.hard_daily_ceiling + extra_cap,
             "bounce_rate": round(bounce_rate, 4),
             "sender_email": cfg.sender_email,
             "sender_portfolio_url": cfg.sender_portfolio_url,
@@ -4383,6 +4480,100 @@ def create_app() -> FastAPI:
     def test_mail_connection() -> dict[str, Any]:
         adapter = GmailSMTPAdapter(settings=get_settings())
         return adapter.test_connection()
+
+    @app.get("/settings/mailboxes", tags=["safety"])
+    def list_connected_mailboxes(db: Session = Depends(get_db)) -> dict[str, Any]:
+        from app.services.mailboxes import extras_capacity, mailbox_status, primary_daily_cap
+
+        cfg = get_settings()
+        items = mailbox_status(db, cfg)
+        return {
+            "mailboxes": items,
+            "total_daily_cap": primary_daily_cap(db, cfg) + extras_capacity(db, cfg),
+            "sent_today": count_sent_today(db),
+            "max_extra": 4,
+        }
+
+    @app.post("/settings/mailboxes", tags=["safety"])
+    def upsert_extra_mailbox(
+        payload: MailboxUpsertRequest, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        from app.services.mailboxes import (
+            adapter_for_record,
+            add_or_update_mailbox,
+            extras_capacity,
+            mailbox_status,
+            primary_daily_cap,
+        )
+
+        cfg = get_settings()
+        try:
+            rec = add_or_update_mailbox(
+                db,
+                cfg,
+                email=payload.email,
+                app_password=payload.app_password,
+                label=payload.label,
+                daily_cap=payload.daily_cap,
+                enabled=payload.enabled,
+                smtp_host=payload.smtp_host,
+                smtp_port=payload.smtp_port,
+                imap_host=payload.imap_host,
+                imap_port=payload.imap_port,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        conn = (
+            adapter_for_record(cfg, rec).test_connection()
+            if payload.test_connection
+            else {"ok": None, "smtp_ok": None, "imap_ok": None, "error": None}
+        )
+        return {
+            "saved": True,
+            "email": rec["email"],
+            "connection": conn,
+            "mailboxes": mailbox_status(db, cfg),
+            "total_daily_cap": primary_daily_cap(db, cfg) + extras_capacity(db, cfg),
+        }
+
+    @app.patch("/settings/mailboxes/{mailbox_email}/toggle", tags=["safety"])
+    def toggle_extra_mailbox(
+        mailbox_email: str,
+        payload: MailboxToggleRequest,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        from app.services.mailboxes import mailbox_status, set_mailbox_enabled
+
+        if not set_mailbox_enabled(db, mailbox_email, payload.enabled):
+            raise HTTPException(status_code=404, detail="Extra mailbox not found.")
+        return {"ok": True, "mailboxes": mailbox_status(db, get_settings())}
+
+    @app.post("/settings/mailboxes/{mailbox_email}/test", tags=["safety"])
+    def test_extra_mailbox(mailbox_email: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+        from app.services.mailboxes import adapter_for_record, load_extra_mailboxes
+
+        cfg = get_settings()
+        target = mailbox_email.strip().lower()
+        if target == cfg.sender_email.strip().lower():
+            return GmailSMTPAdapter(settings=cfg).test_connection()
+        rec = next((r for r in load_extra_mailboxes(db) if str(r.get("email") or "").lower() == target), None)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Mailbox not found.")
+        return adapter_for_record(cfg, rec).test_connection()
+
+    @app.delete("/settings/mailboxes/{mailbox_email}", tags=["safety"])
+    def delete_extra_mailbox(mailbox_email: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+        from app.services.mailboxes import extras_capacity, mailbox_status, primary_daily_cap, remove_mailbox
+
+        cfg = get_settings()
+        if not remove_mailbox(db, mailbox_email):
+            raise HTTPException(status_code=404, detail="Extra mailbox not found.")
+        return {
+            "deleted": True,
+            "mailboxes": mailbox_status(db, cfg),
+            "total_daily_cap": primary_daily_cap(db, cfg) + extras_capacity(db, cfg),
+        }
 
     @app.post("/settings/mail-credentials", tags=["safety"])
     def save_mail_credentials(

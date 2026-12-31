@@ -25,6 +25,7 @@ def main() -> int:
     from app.db import SessionLocal, init_db
     from app.services.autopilot import _recover_transient_failed_sends
     from app.services.inbox_monitor import poll_inbox_once
+    from app.services.mailboxes import build_mailer
     from app.services.scheduler import get_runtime_setting, run_scheduler_tick
 
     cfg = get_settings()
@@ -32,8 +33,8 @@ def main() -> int:
         logger.error("DATABASE_URL is SQLite — refusing to run cloud send tick without shared Postgres.")
         return 1
 
-    mailer = GmailSMTPAdapter(settings=cfg)
-    if not mailer.is_configured:
+    primary_mailer = GmailSMTPAdapter(settings=cfg)
+    if not primary_mailer.is_configured:
         logger.warning("Gmail SMTP credentials not configured; skipping cloud send tick.")
         return 0
 
@@ -52,7 +53,8 @@ def main() -> int:
     }
 
     with SessionLocal() as db:
-        # 1. Poll Gmail IMAP for replies / bounces / unsubscribes
+        mailer = build_mailer(db, cfg)
+        # 1. Poll Gmail IMAP across all enabled mailboxes for replies / bounces / unsubscribes
         try:
             in_sum = poll_inbox_once(db, mailer=mailer, settings=cfg)
             result["inbox_polled"] = True
@@ -114,6 +116,10 @@ def main() -> int:
                     qmsg.rfc_message_id = res.rfc_message_id
                     qmsg.error_message = None
                     qmsg.sent_at = now
+                    used_mb = (res.sender_mailbox or cfg.sender_email or "").strip().lower()
+                    qr = dict(qmsg.quality_report_json or {})
+                    qr["sender_mailbox"] = used_mb
+                    qmsg.quality_report_json = qr
                     lead = db.get(Lead, qmsg.lead_id) if qmsg.lead_id else None
                     if lead is not None and lead.status not in ("replied", "won"):
                         lead.status = "sent"

@@ -606,3 +606,162 @@ async def run_buyer_radar_scan(
         "new_found": len(new_items),
         "total_stored": len(list_radar_opportunities(db)),
     }
+
+
+async def scan_stream_to_campaign(
+    db: Session,
+    *,
+    signal_type: str,
+    campaign_id: int,
+    settings: Settings | None = None,
+    max_items: int = 16,
+    search_fn: Any | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Run one radar stream (web3_builder | linktree_brand | indie_mvp) directly into a Campaign's Leads."""
+    import asyncio
+    from sqlalchemy import select
+    from app.models import DeletedLead, Lead
+    from app.services.normalization import normalize_business_name
+    from app.services.qualification import apply_unified_qualification
+
+    cfg = settings or get_settings()
+    sig = signal_type.strip().lower()
+    matching_queries = [q for q in _EXPANSION_RADAR_STREAMS if q[0] == sig]
+    if not matching_queries:
+        return {"fetched": 0, "inserted": 0, "duplicates_skipped": 0, "radar_added": 0}
+
+    brave_key = str(get_runtime_setting(db, "brave_api_key", "") or cfg.search_api_key or "").strip()
+    headers = {"Accept": "application/json", "X-Subscription-Token": brave_key}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    existing_raw = get_runtime_setting(db, RADAR_SETTING_KEY, [])
+    existing = [x for x in existing_raw if isinstance(x, dict)] if isinstance(existing_raw, list) else []
+    seen_radar_urls = {str(x.get("url") or "").strip().lower() for x in existing}
+
+    fetched = 0
+    inserted = 0
+    dupes = 0
+    new_radar: list[dict[str, Any]] = []
+    brave_blocked = False
+
+    async with httpx.AsyncClient(timeout=12.0, transport=transport) as client:
+        for _sig, source_label, query in matching_queries:
+            rows: list[dict[str, Any]] = []
+            if search_fn is not None:
+                rows = await search_fn(query)
+            else:
+                if brave_key and not brave_blocked:
+                    try:
+                        resp = await client.get(
+                            "https://api.search.brave.com/res/v1/web/search",
+                            headers=headers,
+                            params={"q": query, "count": 10},
+                        )
+                        if resp.status_code == 200:
+                            rows.extend(((resp.json().get("web") or {}).get("results")) or [])
+                        elif resp.status_code in (401, 402, 403, 429):
+                            brave_blocked = True
+                    except Exception:
+                        pass
+                if not rows and transport is None and cfg.app_env != "test":
+                    rows = await asyncio.to_thread(_search_via_ddgs_sync, query, 10)
+
+            for item in rows:
+                if inserted >= max_items:
+                    break
+                fetched += 1
+                url = str(item.get("url") or "").strip()
+                title = str(item.get("title") or "").strip()
+                snippet = str(item.get("description") or "").strip()
+                if not is_valid_expansion_radar_item(sig, url, title, snippet):
+                    continue
+
+                opp_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
+                src_ref = f"{sig}:{opp_id}"
+                clean_title = re.split(r"\s+[-|–—]\s+", title, maxsplit=1)[0].strip()[:110] or title[:110]
+                norm = normalize_business_name(clean_title) or clean_title.lower()
+                cat, pref_ch, p_name, p_url, pitch = build_expansion_radar_pitch(sig, title, snippet)
+                em_hits = _RADAR_EMAIL_RE.findall(f"{title} {snippet}")
+                contact_email = em_hits[0].strip().lower() if em_hits else None
+
+                if url.lower() not in seen_radar_urls:
+                    new_radar.append(
+                        RadarOpportunity(
+                            id=opp_id,
+                            title=title[:140],
+                            url=url,
+                            source=source_label,
+                            snippet=snippet[:280],
+                            budget_hint=None,
+                            matched_project_name=p_name,
+                            matched_project_url=p_url,
+                            suggested_pitch=pitch,
+                            discovered_at=now_iso,
+                            category=cat,
+                            signal_type=sig,
+                            country_code="GLOBAL",
+                            preferred_channel=pref_ch,
+                            contact_email=contact_email,
+                        ).to_dict()
+                    )
+                    seen_radar_urls.add(url.lower())
+
+                del_hit = db.execute(
+                    select(DeletedLead.id).where(
+                        DeletedLead.source == sig, DeletedLead.source_ref == src_ref
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if del_hit is not None:
+                    dupes += 1
+                    continue
+                exist_lead = db.execute(
+                    select(Lead.id).where(
+                        Lead.source == sig, Lead.source_ref == src_ref
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if exist_lead is not None:
+                    dupes += 1
+                    continue
+
+                lead = Lead(
+                    campaign_id=campaign_id,
+                    business_name=clean_title,
+                    normalized_name=norm,
+                    niche_key=sig,
+                    city="Global",
+                    country_code="GL",
+                    timezone="UTC",
+                    website_url=None,
+                    social_url=url,
+                    brand_summary=f"{source_label}: {snippet[:220]}",
+                    opportunity_type="NO_WEBSITE",
+                    identity_status="LIKELY_MATCH",
+                    identity_confidence=72,
+                    source=sig,
+                    source_ref=src_ref,
+                    status="new",
+                    metadata_json={
+                        "signal_type": sig,
+                        "preferred_channel": pref_ch,
+                        "radar_source": source_label,
+                        "radar_url": url,
+                        "suggested_pitch": pitch,
+                        "website_status": "NO_WEBSITE_FOUND",
+                        "website_double_checked": False,
+                    },
+                )
+                db.add(lead)
+                db.flush()
+                apply_unified_qualification(db, lead)
+                inserted += 1
+
+    if new_radar:
+        set_runtime_setting(db, RADAR_SETTING_KEY, (new_radar + existing)[:80])
+    if inserted:
+        db.commit()
+    return {
+        "fetched": fetched,
+        "inserted": inserted,
+        "duplicates_skipped": dupes,
+        "radar_added": len(new_radar),
+    }

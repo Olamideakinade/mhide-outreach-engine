@@ -888,9 +888,103 @@ struct CampaignItem: Codable, Identifiable, Equatable {
     }
 }
 
+struct StreamPresetItem: Codable, Identifiable, Hashable {
+    let key: String
+    let nicheKey: String
+    let label: String
+    let subtitle: String
+    let bestChannel: String
+
+    var id: String { key }
+
+    enum CodingKeys: String, CodingKey {
+        case key, label, subtitle
+        case nicheKey = "niche_key"
+        case bestChannel = "best_channel"
+    }
+}
+
 struct PresetsResponse: Codable {
     let cities: [CityPresetItem]
     let niches: [NichePresetItem]
+    let streamPresets: [StreamPresetItem]?
+
+    enum CodingKeys: String, CodingKey {
+        case cities, niches
+        case streamPresets = "stream_presets"
+    }
+}
+
+struct MailboxItem: Codable, Identifiable {
+    let email: String
+    let label: String
+    let isPrimary: Bool
+    let enabled: Bool
+    let dailyCap: Int
+    let effectiveCap: Int
+    let warmingUp: Bool
+    let sentToday: Int
+    let remaining: Int
+    let sent7d: Int
+    let bounced7d: Int
+    let bounceRate7d: Double
+    let status: String
+    let statusNote: String?
+
+    var id: String { email }
+
+    enum CodingKeys: String, CodingKey {
+        case email, label, enabled, remaining, status
+        case isPrimary = "is_primary"
+        case dailyCap = "daily_cap"
+        case effectiveCap = "effective_cap"
+        case warmingUp = "warming_up"
+        case sentToday = "sent_today"
+        case sent7d = "sent_7d"
+        case bounced7d = "bounced_7d"
+        case bounceRate7d = "bounce_rate_7d"
+        case statusNote = "status_note"
+    }
+}
+
+struct MailboxesResponse: Codable {
+    let mailboxes: [MailboxItem]
+    let totalDailyCap: Int
+    let sentToday: Int
+    let maxExtra: Int
+
+    enum CodingKeys: String, CodingKey {
+        case mailboxes
+        case totalDailyCap = "total_daily_cap"
+        case sentToday = "sent_today"
+        case maxExtra = "max_extra"
+    }
+}
+
+struct MailboxConnectionResult: Codable {
+    let ok: Bool?
+    let smtpOk: Bool?
+    let imapOk: Bool?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, error
+        case smtpOk = "smtp_ok"
+        case imapOk = "imap_ok"
+    }
+}
+
+struct MailboxSaveResponse: Codable {
+    let saved: Bool
+    let email: String
+    let connection: MailboxConnectionResult?
+    let mailboxes: [MailboxItem]
+    let totalDailyCap: Int
+
+    enum CodingKeys: String, CodingKey {
+        case saved, email, connection, mailboxes
+        case totalDailyCap = "total_daily_cap"
+    }
 }
 
 struct CityPresetItem: Codable, Identifiable, Hashable {

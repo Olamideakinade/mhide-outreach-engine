@@ -91,6 +91,9 @@ def classify_smtp_error(exc: BaseException) -> tuple[str, bool, str]:
     """Classify an SMTP/network exception into (category, retryable, concise_message)."""
     raw = f"{type(exc).__name__}: {exc}"
     low = raw.lower()
+    # Gmail's own sending ceiling is NOT a bad recipient: the mailbox is exhausted for the day.
+    if "5.4.5" in low or "sending limit" in low or "daily user sending" in low:
+        return "mailbox_limit", False, f"Mailbox daily sending limit reached ({raw[:140]})"
     if isinstance(exc, smtplib.SMTPAuthenticationError) or "535" in low or "username and password not accepted" in low:
         return "auth_error", False, f"Authentication rejected ({raw[:160]})"
     if isinstance(exc, smtplib.SMTPRecipientsRefused) or any(code in low for code in ("550", "551", "553")):
@@ -183,15 +186,26 @@ class GmailSMTPAdapter(MailerAdapter):
 
     name = "gmail_smtp"
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        username: str | None = None,
+        password: str | None = None,
+        smtp_host: str | None = None,
+        smtp_port: int | None = None,
+        imap_host: str | None = None,
+        imap_port: int | None = None,
+        sender_name: str | None = None,
+    ) -> None:
         cfg = settings or get_settings()
-        self.smtp_host = cfg.smtp_host
-        self.smtp_port = cfg.smtp_port
-        self.imap_host = cfg.imap_host
-        self.imap_port = cfg.imap_port
-        self.username = cfg.sender_email
-        self.password = cfg.smtp_password
-        self.sender_name = cfg.sender_name
+        self.smtp_host = smtp_host or cfg.smtp_host
+        self.smtp_port = smtp_port or cfg.smtp_port
+        self.imap_host = imap_host or cfg.imap_host
+        self.imap_port = imap_port or cfg.imap_port
+        self.username = username if username is not None else cfg.sender_email
+        self.password = password if password is not None else cfg.smtp_password
+        self.sender_name = sender_name or cfg.sender_name
 
     @property
     def is_configured(self) -> bool:

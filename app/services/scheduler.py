@@ -141,12 +141,9 @@ def count_sent_today(db: Session, *, now_utc: datetime | None = None) -> int:
 
 
 def _get_effective_global_cap(db: Session, cfg: Settings) -> int:
-    raw = get_runtime_setting(db, "daily_cap", cfg.default_daily_cap)
-    try:
-        parsed = int(raw)
-    except (TypeError, ValueError):
-        parsed = cfg.default_daily_cap
-    return cfg.effective_daily_cap(parsed)
+    from app.services.mailboxes import extras_capacity, primary_daily_cap
+
+    return primary_daily_cap(db, cfg) + extras_capacity(db, cfg)
 
 
 def _get_thread_headers(db: Session, sequence_id: int) -> tuple[str | None, str | None]:
@@ -169,6 +166,30 @@ def _get_thread_headers(db: Session, sequence_id: int) -> tuple[str | None, str 
         return None, None
     ids = [m.rfc_message_id for m in prev_msgs if m.rfc_message_id]
     return ids[-1], " ".join(ids)
+
+
+def _get_preferred_mailbox(db: Session, sequence_id: int, default_email: str) -> str | None:
+    """Keep follow-ups on the same mailbox that sent Step 1."""
+    first = (
+        db.execute(
+            select(Message)
+            .where(
+                Message.sequence_id == sequence_id,
+                Message.direction == "out",
+                Message.status == "sent",
+            )
+            .order_by(Message.step.asc(), Message.id.asc())
+            .limit(1)
+        )
+        .scalars()
+        .first()
+    )
+    if first is None:
+        return None
+    qr = first.quality_report_json
+    if isinstance(qr, dict) and qr.get("sender_mailbox"):
+        return str(qr["sender_mailbox"]).strip().lower()
+    return default_email.strip().lower() or None
 
 
 def _atomic_claim_message(db: Session, message_id: int, now_utc: datetime) -> bool:
@@ -253,25 +274,39 @@ def run_scheduler_tick(
         daily_cap=daily_cap,
     )
 
+    from app.services.mailboxes import MailboxRouter, build_mailer, has_enabled_extras
+
     if bool(get_runtime_setting(db, "global_pause", False)):
         summary.paused = True
         summary.pause_reason = "global_pause_enabled"
         return summary
 
-    if bool(get_runtime_setting(db, "circuit_breaker_tripped", False)):
-        summary.paused = True
-        summary.pause_reason = str(
-            get_runtime_setting(db, "circuit_breaker_reason", "bounce_circuit_breaker")
-        )
-        return summary
+    cb_tripped = bool(get_runtime_setting(db, "circuit_breaker_tripped", False))
+    if cb_tripped:
+        if has_enabled_extras(db):
+            # Allow a clean backup mailbox to keep working while the burned mailbox rests.
+            probe_router = mailer if mailer is not None else MailboxRouter(db, cfg, now=now)
+            if not getattr(probe_router, "has_capacity", lambda: False)():
+                summary.paused = True
+                summary.pause_reason = str(
+                    get_runtime_setting(db, "circuit_breaker_reason", "bounce_circuit_breaker")
+                )
+                return summary
+            active_mailer = probe_router
+        else:
+            summary.paused = True
+            summary.pause_reason = str(
+                get_runtime_setting(db, "circuit_breaker_reason", "bounce_circuit_breaker")
+            )
+            return summary
+    else:
+        active_mailer = mailer or build_mailer(db, cfg)
 
     remaining = daily_cap - sent_today
     if remaining <= 0:
         summary.paused = True
         summary.pause_reason = f"daily_cap_reached ({sent_today}/{daily_cap})"
         return summary
-
-    active_mailer = mailer or GmailSMTPAdapter(settings=cfg)
 
     # Candidate sequences: active follow-ups (including hot-open escalated follow-ups) FIRST,
     # then highest reply-likelihood leads (direct owner/personal inboxes, owner-operated niches,
@@ -561,6 +596,7 @@ def run_scheduler_tick(
 
         summary.attempted += 1
         in_reply_to, references = _get_thread_headers(db, seq.id)
+        preferred_mb = _get_preferred_mailbox(db, seq.id, cfg.sender_email)
         html_body: str | None = None
         if bool(get_runtime_setting(db, "open_tracking_enabled", False)):
             from app.services.open_tracker import (
@@ -578,14 +614,23 @@ def run_scheduler_tick(
             to_email=contact.email,
             subject=msg.subject,
             body=msg.body,
-            from_email=cfg.sender_email,
+            from_email=preferred_mb or cfg.sender_email,
             from_name=cfg.sender_name,
             in_reply_to=in_reply_to,
             references=references,
             html_body=html_body,
+            preferred_mailbox=preferred_mb,
         )
 
         result = active_mailer.send(payload, dry_run=dry_run)
+        if not result.success and (result.error or "").startswith("no_mailbox_available"):
+            # Release claim cleanly — every mailbox is full/resting today, not a bad recipient.
+            msg.status = "approved"
+            msg.sent_at = None
+            summary.paused = True
+            summary.pause_reason = result.error
+            db.commit()
+            break
         if result.success:
             msg.status = "sent"
             msg.dry_run = result.dry_run
@@ -594,6 +639,10 @@ def run_scheduler_tick(
             msg.thread_ref = result.thread_ref
             msg.sent_at = now
             msg.error_message = None
+            used_mailbox = (result.sender_mailbox or payload.from_email or cfg.sender_email).strip().lower()
+            qr = dict(msg.quality_report_json or {})
+            qr["sender_mailbox"] = used_mailbox
+            msg.quality_report_json = qr
 
             lead.status = "sent"
             if seq.current_step == 1:
@@ -630,7 +679,7 @@ def run_scheduler_tick(
                     campaign_id=campaign.id,
                     lead_id=lead.id,
                     message_id=msg.id,
-                    detail=f"step={msg.step} to={contact.email} delivery_state={delivery_state}",
+                    detail=f"step={msg.step} to={contact.email} from={used_mailbox} delivery_state={delivery_state}",
                 )
             )
             summary.sent += 1

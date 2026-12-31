@@ -707,7 +707,8 @@ private struct NewCampaignBuilderSheet: View {
     let presets: PresetsResponse?
     let onCreated: ([CampaignItem], Bool) async -> Void
 
-    @State private var serviceFocus = 0 // 0 = Web + Apps, 1 = Websites, 2 = Mobile Apps
+    @State private var serviceFocus = 0 // 0 = Web + Apps, 1 = Websites, 2 = Mobile Apps, 3 = Radars
+    @State private var selectedStreams: Set<String> = ["new_company_registry"]
     @State private var cityQuery = ""
     @State private var selectedCities: Set<String> = ["us_austin"]
     @State private var selectedNiches: Set<String> = ["dentist"]
@@ -720,8 +721,19 @@ private struct NewCampaignBuilderSheet: View {
     private let focuses: [(Int, String, String)] = [
         (0, "Web + Apps", "sparkles"),
         (1, "Websites", "globe"),
-        (2, "Mobile Apps", "iphone"),
+        (2, "Apps", "iphone"),
+        (3, "Radars", "antenna.radiowaves.left.and.right"),
     ]
+
+    private var streamOptions: [StreamPresetItem] {
+        if let sp = (presets ?? localPresets)?.streamPresets, !sp.isEmpty { return sp }
+        return [
+            StreamPresetItem(key: "new_company_registry", nicheKey: "new_companies", label: "Worldwide New Companies", subtitle: "Newly registered service businesses with no website yet.", bestChannel: "Email / IG / WhatsApp"),
+            StreamPresetItem(key: "web3_builder", nicheKey: "web3_builders", label: "Web3 & Hackathon Builders", subtitle: "ETHGlobal / Devfolio / Linktree-only Web3 projects.", bestChannel: "X / Telegram / Discord"),
+            StreamPresetItem(key: "linktree_brand", nicheKey: "linktree_brands", label: "Bio / Ads-to-Linktree Brands", subtitle: "High-ticket salons, med-spas & events on bio links.", bestChannel: "Instagram / WhatsApp DM"),
+            StreamPresetItem(key: "indie_mvp", nicheKey: "indie_mvps", label: "Startup & Indie MVPs", subtitle: "Show HN & Indie Hackers launches needing polish/iOS apps.", bestChannel: "Founder DM / Email"),
+        ]
+    }
 
     private let appRecommendedKeys: Set<String> = [
         "dentist", "med_spa", "salon_spa", "clinic", "gym_fitness", "boutique_hotel", "restaurant", "real_estate", "auto_detailing", "wedding_events", "photography_studio"
@@ -751,7 +763,7 @@ private struct NewCampaignBuilderSheet: View {
     }
 
     private var totalCombinations: Int {
-        selectedCities.count * selectedNiches.count
+        serviceFocus == 3 ? selectedStreams.count : (selectedCities.count * selectedNiches.count)
     }
 
     var body: some View {
@@ -801,6 +813,54 @@ private struct NewCampaignBuilderSheet: View {
                                 .foregroundStyle(ProspectraPalette.textSecondary)
                         }
 
+                        if serviceFocus == 3 {
+                            VStack(alignment: .leading, spacing: 10) {
+                                sectionTitle("GLOBAL RADAR STREAMS (\(selectedStreams.count))")
+                                ForEach(streamOptions) { st in
+                                    let sel = selectedStreams.contains(st.key)
+                                    Button {
+                                        Haptics.tick()
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+                                            if sel {
+                                                if selectedStreams.count > 1 { selectedStreams.remove(st.key) }
+                                            } else {
+                                                selectedStreams.insert(st.key)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(alignment: .top, spacing: 10) {
+                                            Image(systemName: sel ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 18))
+                                                .foregroundStyle(sel ? ProspectraPalette.emerald : ProspectraPalette.textMuted)
+                                                .padding(.top, 2)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(st.label)
+                                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(.white)
+                                                Text(st.subtitle)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(ProspectraPalette.textSecondary)
+                                                    .multilineTextAlignment(.leading)
+                                                Text("Best channel: \(st.bestChannel)")
+                                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                                    .foregroundStyle(ProspectraPalette.emerald)
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(12)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                .fill(sel ? ProspectraPalette.surfaceHigh : ProspectraPalette.surface)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                        .strokeBorder(sel ? ProspectraPalette.emerald.opacity(0.6) : Color.white.opacity(0.08), lineWidth: 1)
+                                                )
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        } else {
                         // Target Global Cities
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
@@ -917,6 +977,7 @@ private struct NewCampaignBuilderSheet: View {
                                 }
                             }
                         }
+                        }
 
                         // Daily Cap & Review Gate
                         VStack(spacing: 14) {
@@ -1011,6 +1072,7 @@ private struct NewCampaignBuilderSheet: View {
         switch serviceFocus {
         case 1: return "Targets businesses with no site, broken/SSL-dead links, or weak mobile websites."
         case 2: return "Prioritizes 4.0★+ repeat-client businesses ideal for branded iOS & Android booking apps."
+        case 3: return "Launch dedicated global campaigns for New Companies, Web3 Builders, Linktree/Bio Brands & Startup MVPs."
         default: return "Smart dual-lane: pitches websites where broken/missing, and branded mobile apps to established 4.0★+ businesses."
         }
     }
@@ -1027,15 +1089,31 @@ private struct NewCampaignBuilderSheet: View {
         isCreating = true
         Task {
             var created: [CampaignItem] = []
-            for cityKey in selectedCities.sorted() {
-                for nicheKey in selectedNiches.sorted() {
+            if serviceFocus == 3 {
+                for stKey in selectedStreams.sorted() {
+                    let meta = streamOptions.first { $0.key == stKey }
                     if let item = try? await api.createCampaign(
-                        cityPresetKey: cityKey,
-                        nicheKey: nicheKey,
+                        cityPresetKey: nil,
+                        nicheKey: meta?.nicheKey ?? stKey,
+                        sources: [stKey],
                         dailyCap: Int(dailyCap),
-                        reviewMode: reviewMode
+                        reviewMode: reviewMode,
+                        customName: meta.map { "Global — \($0.label)" }
                     ) {
                         created.append(item)
+                    }
+                }
+            } else {
+                for cityKey in selectedCities.sorted() {
+                    for nicheKey in selectedNiches.sorted() {
+                        if let item = try? await api.createCampaign(
+                            cityPresetKey: cityKey,
+                            nicheKey: nicheKey,
+                            dailyCap: Int(dailyCap),
+                            reviewMode: reviewMode
+                        ) {
+                            created.append(item)
+                        }
                     }
                 }
             }

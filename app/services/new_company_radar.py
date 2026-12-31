@@ -513,6 +513,7 @@ async def scan_worldwide_new_companies(
     search_fn: Any | None = None,
     verify_websites: bool = True,
     import_to_leads: bool = True,
+    target_campaign_id: int | None = None,
     max_candidates: int = 12,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
@@ -580,7 +581,9 @@ async def scan_worldwide_new_companies(
 
     imported_lead_ids: list[int] = []
     if import_to_leads and verified_no_site:
-        imported_lead_ids = _persist_new_company_leads(db, verified_no_site)
+        imported_lead_ids = _persist_new_company_leads(
+            db, verified_no_site, target_campaign_id=target_campaign_id
+        )
 
     radar_entries: list[dict[str, Any]] = []
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -620,15 +623,22 @@ async def scan_worldwide_new_companies(
     }
 
 
-def _persist_new_company_leads(db: Session, items: list[NewCompanyCandidate]) -> list[int]:
+def _persist_new_company_leads(
+    db: Session,
+    items: list[NewCompanyCandidate],
+    *,
+    target_campaign_id: int | None = None,
+) -> list[int]:
     """Upsert verified no-website newly registered companies into Leads so enrichment & outreach work seamlessly."""
-    camp = (
-        db.execute(
-            select(Campaign).where(Campaign.name == "Worldwide New Companies Radar").limit(1)
+    camp = db.get(Campaign, target_campaign_id) if target_campaign_id is not None else None
+    if camp is None:
+        camp = (
+            db.execute(
+                select(Campaign).where(Campaign.name == "Worldwide New Companies Radar").limit(1)
+            )
+            .scalars()
+            .first()
         )
-        .scalars()
-        .first()
-    )
     if camp is None:
         camp = Campaign(
             name="Worldwide New Companies Radar",

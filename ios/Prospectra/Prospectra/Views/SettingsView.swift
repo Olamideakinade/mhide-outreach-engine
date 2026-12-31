@@ -13,6 +13,14 @@ struct SettingsView: View {
     @State private var searchQuotaExhausted: Bool = false
     @State private var isTestingSearch: Bool = false
     @State private var searchTestResult: SearchProviderTestResponse? = nil
+    @State private var mailboxes: [MailboxItem] = []
+    @State private var totalMailboxCap: Int = 0
+    @State private var showAddMailbox = false
+    @State private var newMailboxEmail = ""
+    @State private var newMailboxPassword = ""
+    @State private var newMailboxLabel = ""
+    @State private var newMailboxCap: Double = 15
+    @State private var testingMailboxEmail: String? = nil
     @State private var isUpdating = false
     @State private var toast: String?
 
@@ -162,6 +170,172 @@ struct SettingsView: View {
                         } else {
                             ShimmerCard(height: 220)
                         }
+
+                        // Multi-Mailbox Auto-Failover Card
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Mailboxes & Auto-Failover")
+                                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(ProspectraPalette.textPrimary)
+                                    Text("Auto-switches to backup Gmail when primary hits its cap")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(ProspectraPalette.textSecondary)
+                                }
+                                Spacer()
+                                if totalMailboxCap > 0 {
+                                    PillTag(text: "\(totalMailboxCap)/DAY", color: ProspectraPalette.emerald)
+                                }
+                            }
+
+                            ForEach(mailboxes) { mb in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(mb.label)
+                                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                            if mb.warmingUp {
+                                                PillTag(text: "WARM-UP", color: ProspectraPalette.amber)
+                                            }
+                                            PillTag(
+                                                text: mb.status.uppercased(),
+                                                color: mb.status == "active" ? ProspectraPalette.emerald : (mb.status == "full" ? ProspectraPalette.ice : ProspectraPalette.amber)
+                                            )
+                                        }
+                                        Text(mb.email)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundStyle(ProspectraPalette.textSecondary)
+                                            .lineLimit(1)
+                                        Text("Today: \(mb.sentToday)/\(mb.effectiveCap) · 7d bounce: \(Int((mb.bounceRate7d * 100).rounded()))%\(mb.statusNote.map { " · \($0)" } ?? "")")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(ProspectraPalette.textMuted)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer()
+                                    HStack(spacing: 6) {
+                                        Button {
+                                            testMailboxNow(mb.email)
+                                        } label: {
+                                            if testingMailboxEmail == mb.email {
+                                                ProgressView().scaleEffect(0.75).tint(.white)
+                                            } else {
+                                                Image(systemName: "bolt.shield.fill")
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundStyle(ProspectraPalette.ice)
+                                            }
+                                        }
+                                        .frame(width: 30, height: 30)
+                                        .background(Circle().fill(Color.white.opacity(0.08)))
+                                        .buttonStyle(.plain)
+
+                                        if !mb.isPrimary {
+                                            Button {
+                                                removeMailboxNow(mb.email)
+                                            } label: {
+                                                Image(systemName: "trash.fill")
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(ProspectraPalette.coral)
+                                            }
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(ProspectraPalette.coral.opacity(0.14)))
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                                .padding(11)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(ProspectraPalette.surfaceHigh.opacity(0.75))
+                                )
+                            }
+
+                            if showAddMailbox {
+                                VStack(spacing: 9) {
+                                    TextField("Backup Gmail (e.g. name@gmail.com)", text: $newMailboxEmail)
+                                        .textInputAutocapitalization(.never)
+                                        .keyboardType(.emailAddress)
+                                        .autocorrectionDisabled()
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .background(RoundedRectangle(cornerRadius: 12).fill(ProspectraPalette.surfaceHigh))
+
+                                    SecureField("16-char Google App Password", text: $newMailboxPassword)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .font(.system(size: 13, design: .monospaced))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .background(RoundedRectangle(cornerRadius: 12).fill(ProspectraPalette.surfaceHigh))
+
+                                    HStack(spacing: 8) {
+                                        TextField("Label (e.g. Backup)", text: $newMailboxLabel)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 9)
+                                            .background(RoundedRectangle(cornerRadius: 12).fill(ProspectraPalette.surfaceHigh))
+                                        Text("Cap: \(Int(newMailboxCap))")
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(ProspectraPalette.emerald)
+                                        Stepper("", value: $newMailboxCap, in: 5...30, step: 5)
+                                            .labelsHidden()
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            withAnimation { showAddMailbox = false }
+                                        } label: {
+                                            Text("Cancel")
+                                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 10)
+                                                .background(Capsule().fill(Color.white.opacity(0.10)))
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
+
+                                        Button {
+                                            addBackupMailbox()
+                                        } label: {
+                                            Text(isUpdating ? "Verifying…" : "Verify & Add")
+                                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                                .foregroundStyle(Color.black)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 10)
+                                                .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                                        }
+                                        .buttonStyle(TactileButtonStyle())
+                                        .disabled(isUpdating || newMailboxEmail.trimmingCharacters(in: .whitespaces).isEmpty || newMailboxPassword.count < 8)
+                                    }
+                                    Text("New Gmail accounts automatically warm up at 5/day (+2/day) so they stay out of spam.")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(ProspectraPalette.textMuted)
+                                }
+                            } else {
+                                Button {
+                                    Haptics.tap()
+                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                        showAddMailbox = true
+                                    }
+                                } label: {
+                                    Label("Add Backup Gmail", systemImage: "plus.circle.fill")
+                                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                                        .foregroundStyle(Color.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10.5)
+                                        .background(Capsule().fill(Color.white))
+                                        .metallicShimmer()
+                                }
+                                .buttonStyle(TactileButtonStyle())
+                            }
+                        }
+                        .designerCard(radius: 22, padding: 16)
+                        .staggerEntrance(index: 2)
+                        .creativeScrollMotion()
 
                         // Search Engine Switcher & Live API Key Manager
                         VStack(alignment: .leading, spacing: 12) {
@@ -405,12 +579,84 @@ struct SettingsView: View {
     private func loadAll() async {
         overview = try? await api.fetchOverview()
         suppressions = (try? await api.fetchSuppression()) ?? []
+        if let mb = try? await api.fetchMailboxes() {
+            mailboxes = mb.mailboxes
+            totalMailboxCap = mb.totalDailyCap
+        }
         if let sp = try? await api.fetchSearchProvider() {
             searchProvider = sp.provider
             savedBraveKey = sp.braveApiKey ?? ""
             savedYepKey = sp.yepApiKey ?? ""
             newSearchApiKey = sp.provider == "yep" ? savedYepKey : savedBraveKey
             searchQuotaExhausted = sp.quotaExhausted
+        }
+    }
+
+    private func addBackupMailbox() {
+        Haptics.impact()
+        isUpdating = true
+        Task {
+            do {
+                let res = try await api.saveExtraMailbox(
+                    email: newMailboxEmail,
+                    appPassword: newMailboxPassword,
+                    label: newMailboxLabel.isEmpty ? "Backup" : newMailboxLabel,
+                    dailyCap: Int(newMailboxCap),
+                    testConnection: true
+                )
+                mailboxes = res.mailboxes
+                totalMailboxCap = res.totalDailyCap
+                newMailboxEmail = ""
+                newMailboxPassword = ""
+                newMailboxLabel = ""
+                withAnimation { showAddMailbox = false }
+                if res.connection?.ok == true {
+                    Haptics.success()
+                    showToast("Backup Gmail connected & verified!")
+                } else {
+                    Haptics.warning()
+                    showToast("Saved (check App Password: \(res.connection?.error ?? "test failed"))")
+                }
+            } catch {
+                Haptics.error()
+                showToast("Failed: \(error.localizedDescription)")
+            }
+            isUpdating = false
+        }
+    }
+
+    private func testMailboxNow(_ email: String) {
+        Haptics.tap()
+        testingMailboxEmail = email
+        Task {
+            do {
+                let res = try await api.testMailbox(email: email)
+                if res.ok == true {
+                    Haptics.success()
+                    showToast("\(email) SMTP/IMAP OK")
+                } else {
+                    Haptics.warning()
+                    showToast(res.error ?? "Login failed")
+                }
+            } catch {
+                Haptics.error()
+                showToast("Test failed: \(error.localizedDescription)")
+            }
+            testingMailboxEmail = nil
+        }
+    }
+
+    private func removeMailboxNow(_ email: String) {
+        Haptics.tap()
+        Task {
+            do {
+                try await api.deleteExtraMailbox(email: email)
+                await loadAll()
+                showToast("Removed \(email)")
+            } catch {
+                Haptics.error()
+                showToast("Remove failed: \(error.localizedDescription)")
+            }
         }
     }
 

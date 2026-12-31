@@ -530,20 +530,60 @@ final class APIClient: ObservableObject {
         return res
     }
 
+    func fetchMailboxes() async throws -> MailboxesResponse {
+        try await request("GET", path: "/settings/mailboxes")
+    }
+
+    func saveExtraMailbox(
+        email: String,
+        appPassword: String,
+        label: String,
+        dailyCap: Int,
+        testConnection: Bool = true
+    ) async throws -> MailboxSaveResponse {
+        let body: [String: Any] = [
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "app_password": appPassword.replacingOccurrences(of: " ", with: "").trimmingCharacters(in: .whitespacesAndNewlines),
+            "label": label.trimmingCharacters(in: .whitespacesAndNewlines),
+            "daily_cap": dailyCap,
+            "enabled": true,
+            "test_connection": testConnection,
+        ]
+        return try await request("POST", path: "/settings/mailboxes", body: body, retries: 0)
+    }
+
+    func toggleExtraMailbox(email: String, enabled: Bool) async throws {
+        let enc = email.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? email
+        try await requestNoContent("PATCH", path: "/settings/mailboxes/\(enc)/toggle", body: ["enabled": enabled])
+    }
+
+    func testMailbox(email: String) async throws -> MailboxConnectionResult {
+        let enc = email.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? email
+        return try await request("POST", path: "/settings/mailboxes/\(enc)/test", retries: 0)
+    }
+
+    func deleteExtraMailbox(email: String) async throws {
+        let enc = email.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? email
+        try await requestNoContent("DELETE", path: "/settings/mailboxes/\(enc)")
+    }
+
     func createCampaign(
-        cityPresetKey: String,
+        cityPresetKey: String? = nil,
         nicheKey: String,
+        sources: [String]? = nil,
         dailyCap: Int = 15,
         reviewMode: Bool = true,
         customName: String? = nil
     ) async throws -> CampaignItem {
         var body: [String: Any] = [
-            "city_preset_key": cityPresetKey,
             "niche_key": nicheKey,
-            "sources": ["overpass", "search_api"],
+            "sources": sources ?? ["overpass", "search_api"],
             "daily_cap": dailyCap,
             "review_mode": reviewMode,
         ]
+        if let cityPresetKey, !cityPresetKey.isEmpty {
+            body["city_preset_key"] = cityPresetKey
+        }
         if let customName, !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["name"] = customName.trimmingCharacters(in: .whitespacesAndNewlines)
         }
