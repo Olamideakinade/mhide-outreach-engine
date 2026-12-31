@@ -4768,17 +4768,49 @@ def create_app() -> FastAPI:
     @app.get("/radar/opportunities", tags=["growth"])
     def get_radar_opportunities(
         include_dismissed: bool = Query(default=False),
+        signal_type: str | None = Query(default=None),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
         from app.services.buyer_radar import list_radar_opportunities
 
-        return list_radar_opportunities(db, include_dismissed=include_dismissed)
+        return list_radar_opportunities(
+            db,
+            include_dismissed=include_dismissed,
+            signal_type=signal_type,
+        )
 
     @app.post("/radar/scan", tags=["growth"])
     async def trigger_radar_scan(db: Session = Depends(get_db)) -> dict[str, Any]:
         from app.services.buyer_radar import run_buyer_radar_scan
 
         return await run_buyer_radar_scan(db)
+
+    @app.post("/radar/scan-new-companies", tags=["growth"])
+    async def trigger_new_companies_radar_scan(
+        import_to_leads: bool = Query(default=True),
+        max_candidates: int = Query(default=12, ge=1, le=30),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        from app.services.buyer_radar import RADAR_SETTING_KEY
+        from app.services.new_company_radar import scan_worldwide_new_companies
+
+        res = await scan_worldwide_new_companies(
+            db,
+            verify_websites=True,
+            import_to_leads=import_to_leads,
+            max_candidates=max_candidates,
+        )
+        new_entries = res.get("radar_entries") or []
+        if new_entries:
+            existing = get_runtime_setting(db, RADAR_SETTING_KEY, [])
+            if not isinstance(existing, list):
+                existing = []
+            seen = {str(x.get("url") or "").strip().lower() for x in existing if isinstance(x, dict)}
+            added = [e for e in new_entries if str(e.get("url") or "").strip().lower() not in seen]
+            if added:
+                set_runtime_setting(db, RADAR_SETTING_KEY, (added + existing)[:80])
+                db.commit()
+        return res
 
     @app.post("/hunt/instant", tags=["growth"])
     async def run_instant_client_hunt(
@@ -5308,7 +5340,7 @@ def create_app() -> FastAPI:
         from app.services.whatsapp_verifier import build_whatsapp_send_url, evaluate_lead_free_channels
 
         cfg = get_settings()
-        radar_items = list_radar_opportunities(db)[:12]
+        radar_items = list_radar_opportunities(db)[:35]
 
         # 1. Verified 1-Tap WhatsApp Ready Leads (Zero Gmail Cap!)
         hot_warm_leads = (

@@ -576,7 +576,7 @@ private struct CampaignCardRow: View, Equatable {
     }
 
     private static let appFriendlyKeys: Set<String> = [
-        "dentist", "med_spa", "salon_spa", "clinic", "gym_fitness", "boutique_hotel", "restaurant", "real_estate"
+        "dentist", "med_spa", "salon_spa", "clinic", "gym_fitness", "boutique_hotel", "restaurant", "real_estate", "auto_detailing", "wedding_events", "photography_studio"
     ]
 
     private static let stepDefs: [(String, String, String)] = [
@@ -724,7 +724,7 @@ private struct NewCampaignBuilderSheet: View {
     ]
 
     private let appRecommendedKeys: Set<String> = [
-        "dentist", "med_spa", "salon_spa", "clinic", "gym_fitness", "boutique_hotel", "restaurant", "real_estate"
+        "dentist", "med_spa", "salon_spa", "clinic", "gym_fitness", "boutique_hotel", "restaurant", "real_estate", "auto_detailing", "wedding_events", "photography_studio"
     ]
 
     private var cities: [CityPresetItem] {

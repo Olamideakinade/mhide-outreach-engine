@@ -309,6 +309,8 @@ def run_scheduler_tick(
         "plumber",
         "hvac",
         "auto_detailing",
+        "wedding_events",
+        "photography_studio",
         "landscaping",
         "boutique_hotel",
     }

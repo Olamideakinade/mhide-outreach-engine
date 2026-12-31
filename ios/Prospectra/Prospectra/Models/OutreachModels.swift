@@ -661,6 +661,10 @@ struct RadarOpportunityItem: Codable, Identifiable {
     let suggestedPitch: String
     let discoveredAt: String
     let category: String?
+    let signalType: String?
+    let countryCode: String?
+    let preferredChannel: String?
+    let founderName: String?
     let contactEmail: String?
     let status: String
 
@@ -671,6 +675,10 @@ struct RadarOpportunityItem: Codable, Identifiable {
         case matchedProjectUrl = "matched_project_url"
         case suggestedPitch = "suggested_pitch"
         case discoveredAt = "discovered_at"
+        case signalType = "signal_type"
+        case countryCode = "country_code"
+        case preferredChannel = "preferred_channel"
+        case founderName = "founder_name"
         case contactEmail = "contact_email"
     }
 }

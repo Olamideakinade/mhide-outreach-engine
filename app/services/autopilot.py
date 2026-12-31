@@ -179,8 +179,11 @@ _PRIORITY_AUTO_CITY_KEYS: tuple[str, ...] = (
 _PRIORITY_AUTO_NICHE_KEYS: tuple[str, ...] = (
     # High-reply, owner-operated, direct-owner-inbox & repeat-booking niches FIRST
     "salon_spa",
+    "auto_detailing",
+    "wedding_events",
     "roofer_contractor",
     "med_spa",
+    "photography_studio",
     "plumber",
     "hvac",
     "gym_fitness",

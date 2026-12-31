@@ -227,6 +227,24 @@ NICHES: dict[str, NichePreset] = {
         osm_tags=(("leisure", "fitness_centre"), ("leisure", "sports_centre")),
         typical_value_hint="Trial-class signups and clear schedules convert local search traffic.",
     ),
+    "auto_detailing": NichePreset(
+        key="auto_detailing",
+        label="Auto Detailing, Ceramic Coating & PPF",
+        osm_tags=(("shop", "car_repair"), ("amenity", "car_wash")),
+        typical_value_hint="High-ticket ceramic/PPF packages convert fast when pricing & booking are clear.",
+    ),
+    "wedding_events": NichePreset(
+        key="wedding_events",
+        label="Wedding Planners, Catering & Event Decor",
+        osm_tags=(("craft", "caterer"), ("shop", "florist"), ("office", "event_management")),
+        typical_value_hint="$1k–$5k+ event bookings; owner-operated with fast WhatsApp & DM replies.",
+    ),
+    "photography_studio": NichePreset(
+        key="photography_studio",
+        label="Photography & Creative Production Studios",
+        osm_tags=(("craft", "photographer"), ("shop", "photo")),
+        typical_value_hint="Visual portfolio & direct session booking win high-margin clients.",
+    ),
 }
 
 

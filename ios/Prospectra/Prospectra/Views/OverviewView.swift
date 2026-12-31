@@ -1637,7 +1637,8 @@ private struct MissionRadarHubSheet: View {
     @Environment(\.openURL) var openURL
 
     @State private var mission: DailyMissionResponse?
-    @State private var tab = 0 // 0 = Hiring Radar, 1 = WhatsApp Blitz, 2 = Social & Follow-Up
+    @State private var tab = 0 // 0 = Global Radar, 1 = WhatsApp Blitz, 2 = Social & Follow-Up
+    @State private var radarSignalFilter: String = "all" // all | hiring_post | new_company | web3_builder | linktree_brand | indie_mvp
     @State private var isLoading = true
     @State private var isScanning = false
     @State private var quickEmailDraft: QuickEmailDraft?
@@ -1652,7 +1653,7 @@ private struct MissionRadarHubSheet: View {
                 VStack(spacing: 14) {
                     // Sliding 3-Tab Pill Bar
                     HStack(spacing: 4) {
-                        segPill("Hiring Radar", count: mission?.radarOpportunities.count ?? 0, idx: 0)
+                        segPill("Global Radar", count: mission?.radarOpportunities.count ?? 0, idx: 0)
                         segPill("WhatsApp", count: mission?.whatsappReady.count ?? 0, idx: 1)
                         segPill("DM / Form", count: (mission?.socialAndForm.count ?? 0) + (mission?.followupEscalations.count ?? 0), idx: 2)
                     }
@@ -1743,19 +1744,82 @@ private struct MissionRadarHubSheet: View {
         .buttonStyle(.plain)
     }
 
+    private let radarStreamPills: [(String, String)] = [
+        ("all", "All"),
+        ("hiring_post", "Hiring"),
+        ("new_company", "New Companies"),
+        ("web3_builder", "Web3"),
+        ("linktree_brand", "Bio / Ads"),
+        ("indie_mvp", "Startups"),
+    ]
+
+    private func radarBadge(for item: RadarOpportunityItem) -> (text: String, color: Color, filled: Bool) {
+        let sig = (item.signalType ?? "hiring_post").lowercased()
+        let cat = (item.category ?? "WEB").uppercased()
+        switch sig {
+        case "new_company":
+            return ("🏢 NEW CO", ProspectraPalette.emerald, false)
+        case "web3_builder":
+            return ("⛓️ WEB3", ProspectraPalette.ice, false)
+        case "linktree_brand":
+            return ("🔗 BIO-ONLY", ProspectraPalette.amber, false)
+        case "indie_mvp":
+            return ("🚀 STARTUP MVP", .white, false)
+        default:
+            return (cat == "MOBILE APP" ? "📱 MOBILE APP" : "🌐 WEB", .white, cat == "MOBILE APP")
+        }
+    }
+
     @ViewBuilder
     private func radarList(_ items: [RadarOpportunityItem]) -> some View {
-        if items.isEmpty {
+        let filtered = radarSignalFilter == "all"
+            ? items
+            : items.filter { ($0.signalType ?? "hiring_post").lowercased() == radarSignalFilter }
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(radarStreamPills, id: \.0) { key, label in
+                    let active = radarSignalFilter == key
+                    let cnt = key == "all"
+                        ? items.count
+                        : items.filter { ($0.signalType ?? "hiring_post").lowercased() == key }.count
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                            radarSignalFilter = key
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(label)
+                            if cnt > 0 {
+                                Text("\(cnt)")
+                                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                                    .foregroundStyle(active ? Color.black.opacity(0.7) : ProspectraPalette.textMuted)
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(active ? Color.black : ProspectraPalette.textSecondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(Capsule().fill(active ? Color.white : ProspectraPalette.surface))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 2)
+        }
+
+        if filtered.isEmpty {
             VStack(spacing: 12) {
                 OrbitalRadarRing(size: 48, color: ProspectraPalette.ice)
-                Text("No Hiring Posts Cached Yet")
+                Text(items.isEmpty ? "No Global Radar Leads Cached Yet" : "No Items in This Stream Yet")
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundStyle(ProspectraPalette.textPrimary)
-                Text("Tap Scan to hunt live Reddit & IndieHackers posts from buyers asking for a web developer right now.")
+                Text("Tap Scan to hunt live Hiring posts, Worldwide Newly-Registered Companies without websites, Web3 Hackathon Builders, Linktree/Bio-Only Brands, and Startup MVPs.")
                     .font(.system(size: 13))
                     .foregroundStyle(ProspectraPalette.textSecondary)
                     .multilineTextAlignment(.center)
-                Button("Scan Live Buyers Now") { scanRadarNow() }
+                Button("Scan Worldwide Radar Now") { scanRadarNow() }
                     .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(Color.black)
                     .padding(.horizontal, 20)
@@ -1765,16 +1829,21 @@ private struct MissionRadarHubSheet: View {
             .frame(maxWidth: .infinity)
             .designerCard(radius: 22, padding: 24)
         } else {
-            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+            ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, item in
+                let badge = radarBadge(for: item)
+                let sig = (item.signalType ?? "hiring_post").lowercased()
+                let showEmailBtn = (item.contactEmail?.isEmpty == false) || (sig != "web3_builder" && sig != "linktree_brand")
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
-                        let cat = (item.category ?? "WEB").uppercased()
                         PillTag(
-                            text: cat == "MOBILE APP" ? "📱 MOBILE APP" : "🌐 WEB",
-                            color: .white,
-                            filled: cat == "MOBILE APP"
+                            text: badge.text,
+                            color: badge.color,
+                            filled: badge.filled
                         )
                         PillTag(text: item.source, color: ProspectraPalette.ice)
+                        if let cc = item.countryCode, !cc.isEmpty, cc != "GLOBAL" {
+                            PillTag(text: cc, color: .white)
+                        }
                         if let b = item.budgetHint {
                             PillTag(text: b, color: ProspectraPalette.emerald)
                         }
@@ -1788,6 +1857,12 @@ private struct MissionRadarHubSheet: View {
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundStyle(ProspectraPalette.textPrimary)
 
+                    if let fn = item.founderName, !fn.isEmpty {
+                        Text("Founder / Director: \(fn)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(ProspectraPalette.emerald)
+                    }
+
                     if !item.snippet.isEmpty {
                         Text(item.snippet)
                             .font(.system(size: 12.5))
@@ -1795,40 +1870,58 @@ private struct MissionRadarHubSheet: View {
                             .lineLimit(3)
                     }
 
-                    HStack(spacing: 8) {
-                        Button {
-                            Haptics.tap()
-                            quickEmailDraft = QuickEmailDraft(
-                                leadId: nil,
-                                businessName: item.source,
-                                initialTo: item.contactEmail ?? "",
-                                initialSubject: "Re: \(item.title.prefix(60))",
-                                initialBody: item.suggestedPitch
-                            )
-                        } label: {
-                            Label("Send Email", systemImage: "paperplane.fill")
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(Color.black)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
-                                .metallicShimmer()
+                    if let ch = item.preferredChannel, !ch.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bolt.horizontal.circle.fill")
+                                .font(.system(size: 10.5))
+                            Text("Best channel: \(ch)")
+                                .font(.system(size: 11, weight: .medium, design: .rounded))
                         }
-                        .buttonStyle(TactileButtonStyle())
+                        .foregroundStyle(ProspectraPalette.textMuted)
+                    }
+
+                    HStack(spacing: 8) {
+                        if showEmailBtn {
+                            Button {
+                                Haptics.tap()
+                                quickEmailDraft = QuickEmailDraft(
+                                    leadId: nil,
+                                    businessName: item.source,
+                                    initialTo: item.contactEmail ?? "",
+                                    initialSubject: "Re: \(item.title.prefix(60))",
+                                    initialBody: item.suggestedPitch
+                                )
+                            } label: {
+                                Label("Send Email", systemImage: "paperplane.fill")
+                                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(Capsule().fill(ProspectraPalette.modernGreenGradient))
+                                    .metallicShimmer()
+                            }
+                            .buttonStyle(TactileButtonStyle())
+                        }
 
                         Button {
                             UIPasteboard.general.string = item.suggestedPitch
                             Haptics.success()
-                            showToast("Pitch copied! Opening post…")
+                            showToast("Pitch copied! Opening link…")
                             if let url = URL(string: item.url) { openURL(url) }
                             Task { try? await api.markRadarStatus(id: item.id, status: "replied") }
                         } label: {
-                            Label("Copy & Open", systemImage: "arrow.up.right.square")
+                            Label("Copy Pitch & Open", systemImage: "arrow.up.right.square")
                                 .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(showEmailBtn ? .white : Color.black)
+                                .frame(maxWidth: showEmailBtn ? nil : .infinity)
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 10)
-                                .liquidGlassCapsule(interactive: true)
+                                .background {
+                                    if !showEmailBtn {
+                                        Capsule().fill(ProspectraPalette.modernGreenGradient)
+                                    }
+                                }
+                                .modifier(_OptionalGlassCapsule(enabled: showEmailBtn))
                         }
                         .buttonStyle(TactileButtonStyle())
                     }
@@ -2017,7 +2110,7 @@ private struct MissionRadarHubSheet: View {
             try? await api.triggerRadarScan()
             await loadMission()
             Haptics.success()
-            showToast("Live hiring radar refreshed!")
+            showToast("Worldwide radar refreshed!")
             isScanning = false
         }
     }
@@ -2027,6 +2120,17 @@ private struct MissionRadarHubSheet: View {
         Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             withAnimation { toast = nil }
+        }
+    }
+}
+
+private struct _OptionalGlassCapsule: ViewModifier {
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled {
+            content.liquidGlassCapsule(interactive: true)
+        } else {
+            content
         }
     }
 }

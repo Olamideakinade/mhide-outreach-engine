@@ -161,6 +161,9 @@ _NICHE_CONTEXT: dict[str, tuple[str, str]] = {
     "real_estate": ("property services", "buyers and sellers"),
     "boutique_hotel": ("accommodation and stays", "guests"),
     "gym_fitness": ("fitness classes and training", "new members"),
+    "auto_detailing": ("auto detailing and paint protection", "car owners"),
+    "wedding_events": ("event planning and catering", "couples and event hosts"),
+    "photography_studio": ("photography and creative sessions", "prospective clients"),
     "law_firm": ("legal services", "potential clients"),
     "accountant": ("accounting and tax services", "local businesses"),
 }
@@ -537,11 +540,25 @@ def _compose_english(dossier: BusinessDossier, *, variant: int, gb: bool) -> dic
     if angle in ("ONLINE_PRESENCE", "NO_INDEPENDENT_WEBSITE"):
         cautious = bool(dossier.uncertainties)
         cta = _pick_cta("ONLINE_PRESENCE")
-        openings = (
-            f"While looking up {service_detail}{loc}, I didn't find a standalone website for {brand}.",
-            f"I was researching {brand}{loc} and wasn't able to locate an independent website listing your services.",
-            f"When searching for {brand}{loc}, I saw directory/social references rather than a dedicated business website.",
-        )
+        prim_title = str((dossier.primary_opportunity or {}).get("title") or "").lower()
+        is_new_reg = "newly registered" in prim_title
+        is_bio_hub = "bio-link hub" in prim_title
+        if is_new_reg:
+            openings = (
+                f"Congrats on launching {brand}{loc} — while looking up new {service_detail} businesses, I saw you don't have a standalone website up yet.",
+                f"I saw {brand} recently launched{loc} and noticed there isn't a dedicated website listing your {service_detail} yet.",
+            )
+        elif is_bio_hub:
+            openings = (
+                f"I checked out {brand}{loc} and saw your links currently run through a bio page rather than a standalone website.",
+                f"While looking at {brand}{loc}, I noticed visitors land on a link-in-bio page instead of a dedicated site for your {service_detail}.",
+            )
+        else:
+            openings = (
+                f"While looking up {service_detail}{loc}, I didn't find a standalone website for {brand}.",
+                f"I was researching {brand}{loc} and wasn't able to locate an independent website listing your services.",
+                f"When searching for {brand}{loc}, I saw directory/social references rather than a dedicated business website.",
+            )
         op = openings[seed % len(openings)]
         if cautious:
             wa = (

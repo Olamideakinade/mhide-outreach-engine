@@ -43,6 +43,43 @@ _RADAR_QUERIES: tuple[tuple[str, str], ...] = (
     ),
 )
 
+_EXPANSION_RADAR_STREAMS: tuple[tuple[str, str, str], ...] = (
+    (
+        "web3_builder",
+        "ETHGlobal & Devfolio Hackathon Winners",
+        '(site:ethglobal.com/showcase OR site:devfolio.co/projects OR site:dorahacks.io/buidl) ("winner" OR "finalist" OR "grant" OR "DeFi" OR "protocol" OR "wallet" OR "onchain")',
+    ),
+    (
+        "web3_builder",
+        "Web3 Protocols on Linktree / Notion Only",
+        '(site:linktr.ee OR site:notion.site) ("DeFi" OR "Web3" OR "DAO" OR "onchain" OR "dApp" OR "smart contract") ("Discord" OR "Telegram" OR "Docs")',
+    ),
+    (
+        "linktree_brand",
+        "High-Ticket Brands Running on Linktree / Beacons",
+        '(site:linktr.ee OR site:beacons.ai OR site:bio.site) ("Book Appointment" OR "Price List" OR "Bridal" OR "Med Spa" OR "Auto Detailing" OR "Pilates" OR "Catering" OR "Interior Design") ("WhatsApp" OR "Booking")',
+    ),
+    (
+        "linktree_brand",
+        "Instagram / Etsy Shops Outgrowing Bio Links",
+        '(site:linktr.ee OR site:beacons.ai) ("Custom Orders" OR "Shop on Etsy" OR "DM to order" OR "Book via WhatsApp") ("Studio" OR "Salon" OR "Boutique" OR "Bakery" OR "Decor")',
+    ),
+    (
+        "indie_mvp",
+        "Show HN & Indie Founders Shipping MVPs",
+        '(site:news.ycombinator.com "Show HN:" OR site:indiehackers.com/product) ("waitlist" OR "beta" OR "MVP" OR "feedback" OR "landing page" OR "iOS app coming soon")',
+    ),
+)
+
+_WEB3_SPAM_RE = re.compile(
+    r"\b(?:free\s+airdrop|claim\s+now|100x|1000x|pump\.fun|memecoin|presale\s+live|giveaway|seed\s+phrase)\b",
+    re.I,
+)
+_LINKTREE_CREATOR_SKIP_RE = re.compile(
+    r"\b(?:onlyfans|fansly|patreon|twitch\.tv|gamer|streamer|cosplay|nsfw|18\+|affiliate\s+links|my\s+amazon)\b",
+    re.I,
+)
+
 _RADAR_EMAIL_RE = re.compile(r"\b([a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,253}\.[a-zA-Z]{2,24})\b")
 
 _FOR_HIRE_RE = re.compile(
@@ -131,7 +168,11 @@ class RadarOpportunity:
     matched_project_url: str
     suggested_pitch: str
     discovered_at: str
-    category: str = "WEB"  # WEB | MOBILE APP
+    category: str = "WEB"  # WEB | MOBILE APP | NEW COMPANY | WEB3 | LINKTREE / BIO | STARTUP MVP
+    signal_type: str = "hiring_post"  # hiring_post | new_company | web3_builder | linktree_brand | indie_mvp
+    country_code: str = "GLOBAL"
+    preferred_channel: str = "Direct Reply"
+    founder_name: str | None = None
     contact_email: str | None = None
     status: str = "new"  # new | replied | dismissed
 
@@ -180,7 +221,95 @@ def build_radar_pitch(title: str, snippet: str) -> tuple[str, str, str]:
     return proj_name, proj_url, pitch
 
 
-def list_radar_opportunities(db: Session, *, include_dismissed: bool = False) -> list[dict[str, Any]]:
+def is_valid_expansion_radar_item(signal_type: str, url: str, title: str, snippet: str) -> bool:
+    """Validate non-spam Web3 builder, Linktree-only brand, Indie MVP, and New Company items."""
+    from urllib.parse import urlparse
+
+    u = (url or "").strip()
+    if not u or not (title or "").strip():
+        return False
+    combined = f"{title or ''} {snippet or ''}"
+    try:
+        host = (urlparse(u).hostname or "").lower().removeprefix("www.")
+    except Exception:
+        return False
+
+    if signal_type == "new_company":
+        return True
+    if signal_type == "web3_builder":
+        if _WEB3_SPAM_RE.search(combined):
+            return False
+        allowed = ("ethglobal.com", "devfolio.co", "dorahacks.io", "linktr.ee", "notion.site", "github.com", "x.com")
+        return any(host == d or host.endswith(f".{d}") for d in allowed)
+    if signal_type == "linktree_brand":
+        if _LINKTREE_CREATOR_SKIP_RE.search(combined):
+            return False
+        allowed = ("linktr.ee", "beacons.ai", "bio.site", "carrd.co")
+        if not any(host == d or host.endswith(f".{d}") for d in allowed):
+            return False
+        return bool(
+            re.search(
+                r"\b(?:book|appointment|price|salon|spa|clinic|detailing|pilates|bridal|wedding|catering|studio|design|order|whatsapp|shop|boutique)\b",
+                combined,
+                re.I,
+            )
+        )
+    if signal_type == "indie_mvp":
+        if _FOR_HIRE_RE.search(combined) and "show hn" not in combined.lower():
+            return False
+        allowed = ("news.ycombinator.com", "indiehackers.com", "producthunt.com", "betalist.com")
+        return any(host == d or host.endswith(f".{d}") for d in allowed)
+    return False
+
+
+def build_expansion_radar_pitch(signal_type: str, title: str, snippet: str) -> tuple[str, str, str, str, str]:
+    """Return (category, preferred_channel, matched_project_name, matched_project_url, pitch)."""
+    clean_title = re.split(r"\s+[-|–—:]\s+", (title or "").strip(), maxsplit=1)[0].strip()[:68] or "your project"
+    proj_name, proj_url = pick_best_portfolio_match(f"{title} {snippet}")
+
+    if signal_type == "web3_builder":
+        pitch = (
+            f"Hey — checked out {clean_title}. Strong concept on the protocol/product side.\n\n"
+            f"I'm Mhide, an independent web & native iOS (SwiftUI) developer — I help Web3/hackathon teams turn rough docs, Notion/Linktree hubs, or MVP UIs into a crisp launch site, dApp frontend, or mobile companion app fast.\n\n"
+            f"Open to me sketching 2 quick UI/landing-page ideas for {clean_title} before your next milestone?"
+        )
+        return "WEB3", "X / Telegram / Discord", proj_name, proj_url, pitch
+
+    if signal_type == "linktree_brand":
+        clean_brand = re.sub(r"^@", "", clean_title).replace("Linktree", "").strip(" -|·") or "your brand"
+        pitch = (
+            f"Hi {clean_brand} team — saw you're running bookings and links through a bio page right now.\n\n"
+            f"A dedicated branded site lets clients browse your services, pricing, and work in one clean place (and convert paid/social clicks way better) while keeping your existing WhatsApp or booking link.\n\n"
+            f"I'm Mhide, an independent web developer. I could put together a quick homepage concept tailored to {clean_brand} — open to taking a look?"
+        )
+        return "LINKTREE / BIO", "Instagram / WhatsApp DM", proj_name, proj_url, pitch
+
+    # indie_mvp
+    clean_prod = re.sub(r"^show\s+hn\s*:\s*", "", clean_title, flags=re.I).strip() or clean_title
+    pitch = (
+        f"Hey — saw your launch of {clean_prod}. Really practical problem to tackle.\n\n"
+        f"I'm Mhide, an independent web & native iOS (SwiftUI) developer. If you want an extra pair of hands polishing conversion flow on the landing page or shipping a clean native iOS companion app alongside your web MVP, I'd be glad to share 2 concrete ideas.\n\n"
+        f"Worth sending over a quick note?"
+    )
+    return "STARTUP MVP", "Founder DM / Email", proj_name, proj_url, pitch
+
+
+def _is_stored_radar_item_valid(item: dict[str, Any]) -> bool:
+    sig = str(item.get("signal_type") or "hiring_post").strip().lower()
+    u = str(item.get("url") or "")
+    t = str(item.get("title") or "")
+    s = str(item.get("snippet") or "")
+    if sig == "hiring_post":
+        return is_genuine_buyer_hiring_post(u, t, s)
+    return is_valid_expansion_radar_item(sig, u, t, s)
+
+
+def list_radar_opportunities(
+    db: Session,
+    *,
+    include_dismissed: bool = False,
+    signal_type: str | None = None,
+) -> list[dict[str, Any]]:
     raw = get_runtime_setting(db, RADAR_SETTING_KEY, [])
     if not isinstance(raw, list):
         return []
@@ -189,12 +318,11 @@ def list_radar_opportunities(db: Session, *, include_dismissed: bool = False) ->
         for item in raw
         if isinstance(item, dict)
         and item.get("url")
-        and is_genuine_buyer_hiring_post(
-            str(item.get("url") or ""),
-            str(item.get("title") or ""),
-            str(item.get("snippet") or ""),
-        )
+        and _is_stored_radar_item_valid(item)
     ]
+    if signal_type and signal_type.strip().lower() not in ("", "all"):
+        target = signal_type.strip().lower()
+        items = [item for item in items if str(item.get("signal_type") or "hiring_post").lower() == target]
     if not include_dismissed:
         items = [item for item in items if item.get("status") != "dismissed"]
     return items
@@ -260,12 +388,7 @@ async def run_buyer_radar_scan(
     existing = [
         x
         for x in existing_raw
-        if isinstance(x, dict)
-        and is_genuine_buyer_hiring_post(
-            str(x.get("url") or ""),
-            str(x.get("title") or ""),
-            str(x.get("snippet") or ""),
-        )
+        if isinstance(x, dict) and _is_stored_radar_item_valid(x)
     ]
     if len(existing) != len(existing_raw):
         set_runtime_setting(db, RADAR_SETTING_KEY, existing)
@@ -375,13 +498,90 @@ async def run_buyer_radar_scan(
                     suggested_pitch=pitch,
                     discovered_at=now_iso,
                     category=category,
+                    signal_type="hiring_post",
+                    country_code="GLOBAL",
+                    preferred_channel="Reddit / Forum Reply",
                     contact_email=contact_email,
                 ).to_dict()
                 new_items.append(opp)
                 seen_urls.add(url.lower())
 
+        # Global Outside-the-Box Streams: Web3 Builders, Linktree/Ad Brands, Indie MVPs & Worldwide New Companies
+        run_global_expansion = (transport is None and cfg.app_env != "test")
+        if run_global_expansion:
+            for sig_type, source_label, query in _EXPANSION_RADAR_STREAMS:
+                exp_results: list[dict[str, Any]] = []
+                if use_brave and not brave_blocked:
+                    try:
+                        resp = await client.get(
+                            "https://api.search.brave.com/res/v1/web/search",
+                            headers=headers,
+                            params={"q": query, "count": 6},
+                        )
+                        if resp.status_code == 200:
+                            exp_results.extend(((resp.json().get("web") or {}).get("results")) or [])
+                        elif resp.status_code in (401, 402, 403, 429):
+                            brave_blocked = True
+                    except Exception:
+                        pass
+                if not exp_results:
+                    exp_results = await asyncio.to_thread(_search_via_ddgs_sync, query, 6)
+
+                for item in exp_results:
+                    scanned += 1
+                    url = str(item.get("url") or "").strip()
+                    title = str(item.get("title") or "").strip()
+                    snippet = str(item.get("description") or "").strip()
+                    if not url or not title or url.lower() in seen_urls:
+                        continue
+                    if not is_valid_expansion_radar_item(sig_type, url, title, snippet):
+                        continue
+                    em_hits = _RADAR_EMAIL_RE.findall(f"{title} {snippet}")
+                    contact_email = em_hits[0].strip().lower() if em_hits else None
+                    cat, pref_ch, p_name, p_url, pitch = build_expansion_radar_pitch(sig_type, title, snippet)
+                    opp_id = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
+                    new_items.append(
+                        RadarOpportunity(
+                            id=opp_id,
+                            title=title[:140],
+                            url=url,
+                            source=source_label,
+                            snippet=snippet[:280],
+                            budget_hint=None,
+                            matched_project_name=p_name,
+                            matched_project_url=p_url,
+                            suggested_pitch=pitch,
+                            discovered_at=now_iso,
+                            category=cat,
+                            signal_type=sig_type,
+                            country_code="GLOBAL",
+                            preferred_channel=pref_ch,
+                            contact_email=contact_email,
+                        ).to_dict()
+                    )
+                    seen_urls.add(url.lower())
+
+            # Worldwide Newly-Registered Companies (UK, France, Norway, Germany, US, UAE, Australia, Singapore, etc.)
+            try:
+                from app.services.new_company_radar import scan_worldwide_new_companies
+
+                nc_res = await scan_worldwide_new_companies(
+                    db,
+                    settings=cfg,
+                    verify_websites=True,
+                    import_to_leads=True,
+                    max_candidates=8,
+                )
+                for nc_item in nc_res.get("radar_entries") or []:
+                    u_low = str(nc_item.get("url") or "").strip().lower()
+                    if u_low and u_low not in seen_urls:
+                        new_items.append(nc_item)
+                        seen_urls.add(u_low)
+            except Exception as exc:
+                logger.warning("Worldwide new-company radar scan warning: %s", exc)
+
     if new_items:
-        merged = (new_items + existing)[:50]
+        merged = (new_items + existing)[:80]
         set_runtime_setting(db, RADAR_SETTING_KEY, merged)
 
         if notify_telegram and cfg.app_env != "test" and cfg.telegram_bot_token.strip():

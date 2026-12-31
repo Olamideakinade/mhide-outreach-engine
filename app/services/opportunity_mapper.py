@@ -151,6 +151,20 @@ _INDUSTRY_JOURNEYS: dict[str, dict[str, Any]] = {
         "appointment_driven": True,
         "mobile_critical": True,
     },
+    "wedding_events": {
+        "customer_goal": "see past events/menus, understand packages, and check date availability",
+        "info_needed": ("past event photos", "package options", "date availability enquiry"),
+        "key_action": "checking date availability",
+        "appointment_driven": True,
+        "mobile_critical": True,
+    },
+    "photography_studio": {
+        "customer_goal": "browse portfolio style, understand session packages, and enquire about dates",
+        "info_needed": ("portfolio gallery", "session details", "booking enquiry"),
+        "key_action": "booking a session",
+        "appointment_driven": True,
+        "mobile_critical": True,
+    },
 }
 
 _DEFAULT_JOURNEY: dict[str, Any] = {
@@ -309,8 +323,44 @@ def map_business_opportunities(
     if lead.website_url and ws in _UNCERTAIN_SITE_STATUSES:
         return context, opportunities, None
 
-    # 1. Booking platform / no standalone website -> ONLINE_PRESENCE / customer_discovery
-    if booking_platform and (not lead.website_url or opp_type == "NO_WEBSITE"):
+    # 1. Newly registered business / Linktree-only / Booking platform / No standalone website
+    soc_low = f"{lead.social_url or ''} {lead.website_url or ''}".lower()
+    is_bio_link_only = (not lead.website_url) and any(
+        b in soc_low for b in ("linktr.ee", "beacons.ai", "bio.site", "carrd.co")
+    )
+    if meta.get("newly_registered") and not lead.website_url:
+        ev_str = 90 if meta.get("website_double_checked") else 74
+        sc = _compute_commercial_score(
+            business_relevance=94, customer_impact=88, conversion_relevance=88,
+            evidence_strength=ev_str, service_alignment=92, practical_potential=92,
+        )
+        inc_note = f" (incorporated {meta.get('incorporation_date')})" if meta.get("incorporation_date") else ""
+        opportunities.append(MappedOpportunity(
+            category="customer_discovery",
+            mapped_strategy="ONLINE_PRESENCE",
+            title=f"First dedicated website for newly registered business{inc_note}",
+            technical_evidence=f"Newly registered in {meta.get('registry_source') or lead.country_code}; verified no standalone website yet.",
+            why_it_matters=f"Gives first customers a credible home to understand {context.what_they_do} and complete {context.key_site_action} right from launch.",
+            evidence_strength=ev_str, business_relevance=94, customer_impact=88,
+            conversion_relevance=88, service_alignment=92, practical_potential=92,
+            commercial_relevance_score=sc, worth_cold_outreach=True,
+        ))
+    elif is_bio_link_only:
+        sc = _compute_commercial_score(
+            business_relevance=90, customer_impact=86, conversion_relevance=88,
+            evidence_strength=88, service_alignment=90, practical_potential=90,
+        )
+        opportunities.append(MappedOpportunity(
+            category="customer_discovery",
+            mapped_strategy="ONLINE_PRESENCE",
+            title="Dedicated branded website replacing bio-link hub",
+            technical_evidence="Business directs traffic to a Linktree/Beacons bio page without a standalone domain.",
+            why_it_matters=f"Converts social and paid-ad clicks better by showcasing {context.what_they_do}, pricing, and trust proof in one branded place.",
+            evidence_strength=88, business_relevance=90, customer_impact=86,
+            conversion_relevance=88, service_alignment=90, practical_potential=90,
+            commercial_relevance_score=sc, worth_cold_outreach=True,
+        ))
+    elif booking_platform and (not lead.website_url or opp_type == "NO_WEBSITE"):
         sc = _compute_commercial_score(
             business_relevance=90, customer_impact=85, conversion_relevance=88,
             evidence_strength=90, service_alignment=85, practical_potential=88,
