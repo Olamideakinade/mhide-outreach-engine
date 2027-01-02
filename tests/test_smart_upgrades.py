@@ -404,8 +404,32 @@ def test_inbox_one_click_reply(tmp_path: Path, monkeypatch) -> None:
             in_reply_to="<orig-001@gmail.com>",
         )
         db.add(inbound)
+        unknown_reply = Message(
+            sequence_id=seq.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            direction="in",
+            step=0,
+            subject="Re: Mayfair Dental Studio website",
+            body="Could you clarify the scope?",
+            status="received",
+        )
+        db.add(unknown_reply)
+        bounced = Message(
+            sequence_id=seq.id,
+            lead_id=lead.id,
+            contact_id=contact.id,
+            direction="in",
+            step=0,
+            subject="Delivery Status Notification",
+            body="Delivery failed.",
+            status="bounced",
+        )
+        db.add(bounced)
         db.commit()
         inbound_id = inbound.id
+        unknown_reply_id = unknown_reply.id
+        bounced_id = bounced.id
 
     app = create_app()
 
@@ -415,6 +439,20 @@ def test_inbox_one_click_reply(tmp_path: Path, monkeypatch) -> None:
 
     app.dependency_overrides[get_db] = _override_db
     client = TestClient(app)
+
+    unknown_inbox = client.get("/inbox?sentiment=unknown")
+    assert unknown_inbox.status_code == 200
+    assert [item["id"] for item in unknown_inbox.json()] == [unknown_reply_id]
+    all_inbox = client.get("/inbox").json()
+    bounced_item = next(item for item in all_inbox if item["id"] == bounced_id)
+    assert bounced_item["reply_suggestion"] is None
+    assert client.get(
+        f"/assistant/messages/{bounced_id}/reply-suggestion"
+    ).status_code == 409
+    assert client.post(
+        f"/inbox/{bounced_id}/reply",
+        json={"subject": "Re: Delivery Status Notification", "body": "Hello."},
+    ).status_code == 409
 
     # 1. Successful threaded reply in dry_run mode
     resp = client.post(

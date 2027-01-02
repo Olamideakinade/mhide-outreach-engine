@@ -2145,6 +2145,7 @@ async function loadInbox() {
       .map((m) => {
         const sug = m.reply_suggestion || {};
         const needsReview = m.status === "received" && (!m.sentiment || m.sentiment === "unknown");
+        const isBounce = m.status === "bounced";
         return `<div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
             <div><strong>${esc(m.business_name || "Unknown")}</strong> <span class="muted">· ${esc(m.from_email || "")}</span></div>
@@ -2156,6 +2157,7 @@ async function loadInbox() {
           </div>
           <div style="font-weight:600;margin-bottom:6px;">${esc(m.subject)}</div>
           <pre style="white-space:pre-wrap;font-family:var(--font);margin:0 0 10px;color:#d6e0f2;background:rgba(20,29,49,0.9);padding:12px;border-radius:9px;border:1px solid var(--border);">${esc(m.body)}</pre>
+          ${isBounce ? `<div class="muted" style="margin-bottom:10px;">Delivery failed. Replies are disabled for bounce notices.</div>` : ""}
           ${sug.body ? `<div class="suggest-box">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
               <span class="badge info">Smart Reply · ${esc(sug.label || "")}</span>
@@ -2169,7 +2171,7 @@ async function loadInbox() {
           </div>` : ""}
           <div style="display:flex;gap:8px;margin-top:12px;">
             ${needsReview ? `<button class="btn btn-sm" onclick="reclassifyInboxReply(${m.id}, this)" title="No response is sent; detected opt-outs are suppressed.">Recheck Reply Type</button>` : ""}
-            <button class="btn btn-ok btn-sm" onclick="setLeadStatus(${m.lead_id}, 'won')">Mark Won</button>
+            ${m.status === "received" ? `<button class="btn btn-ok btn-sm" onclick="setLeadStatus(${m.lead_id}, 'won')">Mark Won</button>` : ""}
             <button class="btn btn-danger btn-sm" onclick="suppressFromInbox('${esc(m.from_email || "")}')">Suppress Email</button>
           </div>
         </div>`;

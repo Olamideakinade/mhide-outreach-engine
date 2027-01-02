@@ -3369,7 +3369,16 @@ def create_app() -> FastAPI:
     ) -> list[dict[str, Any]]:
         stmt = select(Message).where(Message.direction == "in")
         if sentiment:
-            stmt = stmt.where(Message.sentiment == sentiment)
+            stmt = stmt.where(Message.status == "received")
+            if sentiment == "unknown":
+                stmt = stmt.where(
+                    or_(
+                        Message.sentiment == sentiment,
+                        Message.sentiment.is_(None),
+                    )
+                )
+            else:
+                stmt = stmt.where(Message.sentiment == sentiment)
         stmt = stmt.order_by(Message.received_at.desc().nulls_last(), Message.id.desc()).limit(limit)
         rows = db.execute(stmt).scalars().all()
         lead_ids = {msg.lead_id for msg in rows if msg.lead_id is not None}
@@ -3419,7 +3428,11 @@ def create_app() -> FastAPI:
                     "sent_at": orig_sent_iso,
                     "original_sent_at": orig_sent_iso,
                     "received_at": msg.received_at.isoformat() if msg.received_at else None,
-                    "reply_suggestion": build_reply_suggestion(lead, msg),
+                    "reply_suggestion": (
+                        build_reply_suggestion(lead, msg)
+                        if msg.status == "received"
+                        else None
+                    ),
                 }
             )
         return items
@@ -3512,6 +3525,11 @@ def create_app() -> FastAPI:
         if inbound is None or inbound.direction != "in":
             raise HTTPException(
                 status_code=404, detail=f"Inbound message {message_id} not found."
+            )
+        if inbound.status != "received":
+            raise HTTPException(
+                status_code=409,
+                detail="Only received messages can be replied to.",
             )
         cfg = get_settings()
         if bool(get_runtime_setting(db, "global_pause", False)):
@@ -4339,6 +4357,11 @@ def create_app() -> FastAPI:
         if message is None or message.direction != "in":
             raise HTTPException(
                 status_code=404, detail=f"Inbound message {message_id} not found."
+            )
+        if message.status != "received":
+            raise HTTPException(
+                status_code=409,
+                detail="Reply suggestions are only available for received messages.",
             )
         lead = db.get(Lead, message.lead_id)
         return build_reply_suggestion(lead, message)

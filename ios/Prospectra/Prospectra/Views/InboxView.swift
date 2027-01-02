@@ -468,10 +468,13 @@ struct InboxView: View {
                             .foregroundStyle(ProspectraPalette.textPrimary)
                             .lineLimit(1)
                         Spacer()
-                        if let s = msg.sentiment {
+                        let inboxLabel = msg.sentiment ?? (msg.status == "bounced" ? "bounced" : nil)
+                        if let s = inboxLabel {
                             PillTag(
                                 text: s.uppercased(),
-                                color: s.lowercased().contains("pos") ? ProspectraPalette.emerald : ProspectraPalette.amber
+                                color: s.lowercased() == "bounced"
+                                    ? ProspectraPalette.coral
+                                    : (s.lowercased().contains("pos") ? ProspectraPalette.emerald : ProspectraPalette.amber)
                             )
                         }
                     }
@@ -517,7 +520,7 @@ struct InboxView: View {
             .onTapGesture {
                 if selectMode {
                     toggleCheck(msg.id)
-                } else {
+                } else if msg.status == "received" {
                     Haptics.tap()
                     selectedMessage = msg
                 }
@@ -525,18 +528,20 @@ struct InboxView: View {
 
             if !selectMode {
                 HStack(spacing: 8) {
-                    Button {
-                        Haptics.tap()
-                        selectedMessage = msg
-                    } label: {
-                        Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.black)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color.white))
+                    if msg.status == "received" {
+                        Button {
+                            Haptics.tap()
+                            selectedMessage = msg
+                        } label: {
+                            Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(Color.white))
+                        }
+                        .buttonStyle(TactileButtonStyle())
                     }
-                    .buttonStyle(TactileButtonStyle())
 
                     Button {
                         suppressSingle(msg)

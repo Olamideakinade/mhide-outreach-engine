@@ -603,7 +603,7 @@ def build_conversion_analytics(db: Session) -> dict[str, Any]:
                 totals["failed"] += 1
                 for grp, key in ((by_industry, ind), (by_country, cc), (by_language, lang), (by_channel, ch), (by_condition, cond)):
                     _inc(grp, key, "failed")
-        elif m.direction == "in":
+        elif m.direction == "in" and m.status == "received":
             totals["replies"] += 1
             sent = (m.sentiment or "").lower()
             for grp, key in ((by_industry, ind), (by_country, cc), (by_language, lang), (by_channel, ch), (by_condition, cond)):
@@ -712,7 +712,7 @@ def _build_campaign_learning(
         add(lead, "whatsapp", "contacted")
 
     for message in messages:
-        if message.direction != "in":
+        if message.direction != "in" or message.status != "received":
             continue
         lead = lead_map.get(message.lead_id)
         if lead is None:

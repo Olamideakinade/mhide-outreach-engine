@@ -312,6 +312,18 @@ def test_conversion_analytics_uses_only_actual_recorded_outcomes(tmp_path: Path)
                     status="received",
                     sentiment="positive",
                 ),
+                Message(
+                    sequence_id=seq.id,
+                    lead_id=lead.id,
+                    contact_id=c.id,
+                    direction="in",
+                    channel="email",
+                    language_code="en",
+                    step=0,
+                    subject="Delivery Status Notification",
+                    body="Delivery failed.",
+                    status="bounced",
+                ),
                 SendLog(
                     log_date="2026-12-24",
                     campaign_id=camp.id,
@@ -326,6 +338,7 @@ def test_conversion_analytics_uses_only_actual_recorded_outcomes(tmp_path: Path)
         stats = build_conversion_analytics(db)
         assert stats["totals"]["sent"] == 1  # dry-run excluded!
         assert stats["totals"]["replies"] == 1
+        assert stats["by_channel"]["email"]["replies"] == 1
         assert stats["totals"]["positive_replies"] == 1
         assert stats["totals"]["won"] == 1
         assert stats["by_industry"]["dentist"]["won"] == 1
@@ -399,6 +412,21 @@ def test_campaign_learning_requires_distinct_real_contact_sample(tmp_path: Path)
                         body="Please send more details.",
                         status="received",
                         sentiment="positive" if index == 0 else "question",
+                    )
+                )
+            if index == 0:
+                db.add(
+                    Message(
+                        sequence_id=None,
+                        lead_id=lead.id,
+                        contact_id=None,
+                        direction="in",
+                        channel="email",
+                        language_code="en",
+                        step=0,
+                        subject="Delivery Status Notification",
+                        body="Delivery failed.",
+                        status="bounced",
                     )
                 )
         db.commit()
