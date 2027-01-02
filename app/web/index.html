@@ -188,8 +188,8 @@
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
               <div>
-                <h2 style="margin:0;">📊 Conversion Leaderboard (Auto-Steers Autopilot Toward Winning Markets)</h2>
-                <div class="muted" style="font-size:12px;margin-top:2px;">Tracks open &amp; reply rates per city and niche — Autopilot automatically prioritizes campaigns with stronger engagement.</div>
+                <h2 style="margin:0;">📊 Conversion Leaderboard</h2>
+                <div class="muted" style="font-size:12px;margin-top:2px;">Observed campaign activity from recorded sends, opens, and replies. These metrics do not automatically change campaign settings.</div>
               </div>
               <span class="badge info" id="ab-tracking-summary">Open Pixel: All</span>
             </div>
@@ -202,6 +202,14 @@
                   <tr><td colspan="5" class="empty">Loading campaign conversion stats…</td></tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 style="margin:0;">🧭 Campaign Learning</h2>
+            <div class="muted" id="campaign-learning-summary" style="font-size:12px;margin-top:4px;">Checking recorded outreach outcomes…</div>
+            <div id="campaign-learning-insights" style="display:grid;gap:8px;margin-top:12px;">
+              <div class="muted">Loading evidence-based segment insights…</div>
             </div>
           </div>
 
@@ -350,7 +358,7 @@
           <div class="topbar">
             <div>
               <h1>Leads Explorer</h1>
-              <div class="topbar-sub">Inspect audit scores, verified emails, edit contacts, or copy ready-to-send IG/WhatsApp DM scripts.</div>
+              <div class="topbar-sub">Prioritize verified, evidence-backed client-fit leads, inspect audits, and review contact sources.</div>
             </div>
             <div class="topbar-actions">
               <a class="btn" href="/export/leads.csv">Export CSV Backup</a>
@@ -360,6 +368,7 @@
 
           <div class="card">
             <div class="pill-tabs" id="lead-quick-pills">
+              <button data-preset="client_fit">Client Fit</button>
               <button data-preset="priority" class="active">Priority <span class="tab-cnt" id="opp-cnt-priority">—</span></button>
               <button data-preset="hot">Hot <span class="tab-cnt" id="opp-cnt-hot">—</span></button>
               <button data-preset="warm">Warm <span class="tab-cnt" id="opp-cnt-warm">—</span></button>

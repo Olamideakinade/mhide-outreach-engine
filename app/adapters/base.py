@@ -146,6 +146,7 @@ class CopyContext:
     sender_portfolio_url: str
     inferred_specialty: str | None = None
     website_excerpt: str | None = None
+    website_status: str | None = None
     social_url: str | None = None
     detected_tech: str | None = None
     copyright_year: int | None = None

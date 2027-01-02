@@ -15,6 +15,7 @@ from app.adapters.base import CopyContext, CopywriterAdapter, DraftEmail
 from app.adapters.llm import (
     OPT_OUT_LINE,
     TemplateCopywriter,
+    _draft_sequence_issues,
     build_factual_brief,
     get_copywriter,
     get_opt_out_line,
@@ -424,6 +425,7 @@ def build_copy_context(
         sender_portfolio_url=cfg.sender_portfolio_url,
         inferred_specialty=specialty,
         website_excerpt=excerpt,
+        website_status=(audit.website_status if audit else meta.get("website_status")),
         social_url=lead.social_url,
         detected_tech=audit.detected_tech if audit else None,
         copyright_year=audit.copyright_year if audit else None,
@@ -579,6 +581,23 @@ async def generate_drafts_for_lead(
         used_fallback = True
         if not brief:
             brief = build_factual_brief(ctx)
+
+    grounding_issues = _draft_sequence_issues(drafts, ctx)
+    if grounding_issues and writer.name != "template":
+        logger.warning(
+            "Copywriter '%s' drafts for lead %s failed grounding checks; using safe template fallback: %s",
+            writer.name,
+            lead.id,
+            "; ".join(grounding_issues[:3]),
+        )
+        drafts = await TemplateCopywriter().generate_sequence(ctx)
+        used_fallback = True
+        grounding_issues = _draft_sequence_issues(drafts, ctx)
+    if grounding_issues:
+        raise ValueError(
+            f"Generated outreach failed evidence checks for lead {lead.id}: "
+            + "; ".join(grounding_issues[:3])
+        )
 
     lead.metadata_json = {**(lead.metadata_json or {}), "outreach_brief": brief}
 

@@ -653,4 +653,127 @@ def build_conversion_analytics(db: Session) -> dict[str, Any]:
         "by_language": by_language,
         "by_channel": by_channel,
         "by_website_condition": by_condition,
+        "campaign_learning": _build_campaign_learning(leads, messages, logs),
+    }
+
+
+def _build_campaign_learning(
+    leads: list[Lead],
+    messages: list[Message],
+    logs: list[SendLog],
+    *,
+    minimum_sample_size: int = 10,
+) -> dict[str, Any]:
+    """Return descriptive segment signals from distinct leads with confirmed real outreach."""
+    lead_map = {lead.id: lead for lead in leads}
+    segments: dict[str, dict[str, dict[str, set[int]]]] = {}
+    sent_channels_by_lead: dict[int, set[str]] = {}
+
+    def values_for(lead: Lead, channel: str) -> tuple[tuple[str, str], ...]:
+        values = (
+            ("niche", lead.niche_key or ""),
+            ("country", lead.country_code or ""),
+            ("website_condition", lead.opportunity_type or lead.discovery_status or ""),
+            ("channel", channel),
+        )
+        return tuple(
+            (dimension, value.strip())
+            for dimension, value in values
+            if value and value.strip().lower() not in ("unknown", "none")
+        )
+
+    def add(lead: Lead, channel: str, metric: str) -> None:
+        for dimension, value in values_for(lead, channel):
+            bucket = (
+                segments.setdefault(dimension, {})
+                .setdefault(value, {})
+                .setdefault(metric, set())
+            )
+            bucket.add(lead.id)
+
+    for message in messages:
+        if (
+            message.direction == "out"
+            and message.status == "sent"
+            and not message.dry_run
+        ):
+            lead = lead_map.get(message.lead_id)
+            if lead is None:
+                continue
+            channel = (message.channel or "email").strip().lower()
+            sent_channels_by_lead.setdefault(lead.id, set()).add(channel)
+            add(lead, channel, "contacted")
+
+    for log in logs:
+        if log.event_type != "whatsapp_sent" or log.lead_id not in lead_map:
+            continue
+        lead = lead_map[log.lead_id]
+        sent_channels_by_lead.setdefault(lead.id, set()).add("whatsapp")
+        add(lead, "whatsapp", "contacted")
+
+    for message in messages:
+        if message.direction != "in":
+            continue
+        lead = lead_map.get(message.lead_id)
+        if lead is None:
+            continue
+        channel = (message.channel or "email").strip().lower()
+        if channel not in sent_channels_by_lead.get(lead.id, set()):
+            continue
+        add(lead, channel, "replies")
+        if (message.sentiment or "").lower() == "positive":
+            add(lead, channel, "positive_replies")
+
+    for lead in leads:
+        if lead.status != "won":
+            continue
+        for channel in sent_channels_by_lead.get(lead.id, set()):
+            add(lead, channel, "wins")
+
+    observations: list[dict[str, Any]] = []
+    for dimension, groups in segments.items():
+        for value, metrics in groups.items():
+            contacted = len(metrics.get("contacted", set()))
+            if contacted < minimum_sample_size:
+                continue
+            replies = len(metrics.get("replies", set()))
+            positive_replies = len(metrics.get("positive_replies", set()))
+            wins = len(metrics.get("wins", set()))
+            observations.append(
+                {
+                    "dimension": dimension,
+                    "segment": value,
+                    "contacted": contacted,
+                    "replies": replies,
+                    "positive_replies": positive_replies,
+                    "wins": wins,
+                    "reply_rate_pct": round(replies / contacted * 100, 1),
+                    "positive_reply_rate_pct": round(positive_replies / contacted * 100, 1),
+                    "win_rate_pct": round(wins / contacted * 100, 1),
+                }
+            )
+
+    observations.sort(
+        key=lambda item: (
+            item["reply_rate_pct"],
+            item["positive_reply_rate_pct"],
+            item["win_rate_pct"],
+            item["contacted"],
+        ),
+        reverse=True,
+    )
+    has_directional_sample = bool(observations)
+    summary = (
+        "These are descriptive observations from 10+ distinct contacted businesses per segment, not proof of causation. "
+        "Compare replies and wins before repeating a test; campaign settings are not changed automatically."
+        if has_directional_sample
+        else f"No segment has {minimum_sample_size} distinct real contacts yet. Keep collecting outcomes before changing targeting; campaign settings are not changed automatically."
+    )
+    return {
+        "status": "directional" if has_directional_sample else "insufficient_data",
+        "minimum_sample_size": minimum_sample_size,
+        "unique_contacted": len(sent_channels_by_lead),
+        "eligible_segment_count": len(observations),
+        "summary": summary,
+        "leaders": observations[:6],
     }

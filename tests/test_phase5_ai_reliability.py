@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app import db as app_db
 from app.adapters.base import CopyContext
-from app.adapters.llm import GeminiCopywriter
+from app.adapters.llm import GeminiCopywriter, OpenAICopywriter
 from app.db import create_db_engine, init_db
 from app.main import create_app
 from app.models import Campaign, Lead
@@ -101,6 +101,9 @@ def test_hallucination_validator_and_cost_math() -> None:
     assert check_unsupported_claims("We guarantee #1 on Google and 3x your revenue!") != []
     assert check_unsupported_claims("Your customers are complaining online.") != []
     assert check_unsupported_claims("Your website is down right now.", website_status="BOT_PROTECTED") != []
+    assert check_unsupported_claims("The platform takes steep new-client commissions.") != []
+    assert check_unsupported_claims("I build zero-commission booking sites.") != []
+    assert check_unsupported_claims("I can deliver your site in one week.") != []
     assert check_unsupported_claims("Are any website updates planned this quarter?", website_status="BOT_PROTECTED") == []
 
     # Cost check: 1,000,000 input ($0.15) + 1,000,000 output ($0.60) = $0.75 on gemini-2.5-flash
@@ -152,6 +155,51 @@ def test_gemini_schema_sent_repair_pass_and_telemetry_accuracy() -> None:
     assert t["repair_successes"] == 1
     assert t["estimated_cost_usd"] > 0
     assert "Velvet Brow Studio" not in json.dumps(snap)  # Privacy-safe: zero customer PII
+
+
+def test_gemini_falls_back_when_repair_still_has_unsupported_claims() -> None:
+    call_count = 0
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        bad = _valid_sequence_payload(
+            body1=(
+                "Hello,\n\nVelvet Brow Studio's site loads over HTTP, and I build zero-commission sites.\n\n"
+                "Would a short outline help?\n\n"
+                "Best,\nMhide\n\nIf this isn't relevant, just reply 'no' and I won't reach out again."
+            )
+        )
+        return httpx.Response(200, json={
+            "candidates": [{"content": {"parts": [{"text": json.dumps(bad)}]}}],
+        })
+
+    writer = GeminiCopywriter(api_key="test-key", transport=httpx.MockTransport(handler))
+    drafts = asyncio.run(writer.generate_sequence(_ctx()))
+
+    assert call_count == 2  # One original request and exactly one repair before safe fallback.
+    assert writer.last_fallback_reason is not None
+    assert all("commission" not in draft.body.lower() for draft in drafts)
+
+
+def test_openai_falls_back_when_generated_copy_is_unsupported() -> None:
+    def handler(_req: httpx.Request) -> httpx.Response:
+        bad = _valid_sequence_payload(
+            body1=(
+                "Hello,\n\nVelvet Brow Studio's site loads over HTTP, and I build zero-commission sites.\n\n"
+                "Would a short outline help?\n\n"
+                "Best,\nMhide\n\nIf this isn't relevant, just reply 'no' and I won't reach out again."
+            )
+        )
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps(bad)}}],
+        })
+
+    writer = OpenAICopywriter(api_key="test-key", transport=httpx.MockTransport(handler))
+    drafts = asyncio.run(writer.generate_sequence(_ctx()))
+
+    assert writer.last_fallback_reason is not None
+    assert all("commission" not in draft.body.lower() for draft in drafts)
 
 
 def test_malformed_json_timeout_429_retry_and_fallback_plus_endpoint(tmp_path) -> None:

@@ -14,15 +14,24 @@ struct SettingsView: View {
     @State private var isTestingSearch: Bool = false
     @State private var searchTestResult: SearchProviderTestResponse? = nil
     @State private var mailboxes: [MailboxItem] = []
-    @State private var totalMailboxCap: Int = 0
     @State private var showAddMailbox = false
     @State private var newMailboxEmail = ""
     @State private var newMailboxPassword = ""
     @State private var newMailboxLabel = ""
     @State private var newMailboxCap: Double = 15
     @State private var testingMailboxEmail: String? = nil
+    @State private var updatingMailboxEmail: String? = nil
     @State private var isUpdating = false
     @State private var toast: String?
+
+    private var healthyMailboxCap: Int {
+        mailboxes.reduce(0) { total, mailbox in
+            guard mailbox.enabled, ["active", "full"].contains(mailbox.status) else {
+                return total
+            }
+            return total + mailbox.effectiveCap
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -178,13 +187,13 @@ struct SettingsView: View {
                                     Text("Mailboxes & Auto-Failover")
                                         .font(.system(size: 15.5, weight: .bold, design: .rounded))
                                         .foregroundStyle(ProspectraPalette.textPrimary)
-                                    Text("Auto-switches to backup Gmail when primary hits its cap")
+                                    Text("Routes through enabled, healthy mailboxes. Warm-up and bounce safety caps still apply.")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(ProspectraPalette.textSecondary)
                                 }
                                 Spacer()
-                                if totalMailboxCap > 0 {
-                                    PillTag(text: "\(totalMailboxCap)/DAY", color: ProspectraPalette.emerald)
+                                if healthyMailboxCap > 0 {
+                                    PillTag(text: "\(healthyMailboxCap)/DAY CAP", color: ProspectraPalette.emerald)
                                 }
                             }
 
@@ -230,6 +239,23 @@ struct SettingsView: View {
                                         .buttonStyle(.plain)
 
                                         if !mb.isPrimary {
+                                            Button {
+                                                toggleMailbox(mb)
+                                            } label: {
+                                                if updatingMailboxEmail == mb.email {
+                                                    ProgressView().scaleEffect(0.75).tint(.white)
+                                                } else {
+                                                    Image(systemName: mb.enabled ? "pause.fill" : "play.fill")
+                                                        .font(.system(size: 12))
+                                                        .foregroundStyle(mb.enabled ? ProspectraPalette.amber : ProspectraPalette.emerald)
+                                                }
+                                            }
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(Color.white.opacity(0.08)))
+                                            .buttonStyle(.plain)
+                                            .disabled(updatingMailboxEmail == mb.email)
+                                            .accessibilityLabel(mb.enabled ? "Pause \(mb.label) mailbox" : "Enable \(mb.label) mailbox")
+
                                             Button {
                                                 removeMailboxNow(mb.email)
                                             } label: {
@@ -581,7 +607,6 @@ struct SettingsView: View {
         suppressions = (try? await api.fetchSuppression()) ?? []
         if let mb = try? await api.fetchMailboxes() {
             mailboxes = mb.mailboxes
-            totalMailboxCap = mb.totalDailyCap
         }
         if let sp = try? await api.fetchSearchProvider() {
             searchProvider = sp.provider
@@ -605,7 +630,6 @@ struct SettingsView: View {
                     testConnection: true
                 )
                 mailboxes = res.mailboxes
-                totalMailboxCap = res.totalDailyCap
                 newMailboxEmail = ""
                 newMailboxPassword = ""
                 newMailboxLabel = ""
@@ -643,6 +667,28 @@ struct SettingsView: View {
                 showToast("Test failed: \(error.localizedDescription)")
             }
             testingMailboxEmail = nil
+        }
+    }
+
+    private func toggleMailbox(_ mailbox: MailboxItem) {
+        guard !mailbox.isPrimary else { return }
+        let enabled = !mailbox.enabled
+        Haptics.tap()
+        updatingMailboxEmail = mailbox.email
+        Task {
+            do {
+                let response = try await api.toggleExtraMailbox(email: mailbox.email, enabled: enabled)
+                guard response.ok else {
+                    throw APIError.serverError(500, "The mailbox setting was not saved.")
+                }
+                mailboxes = response.mailboxes
+                Haptics.success()
+                showToast(enabled ? "Backup mailbox enabled" : "Backup mailbox paused")
+            } catch {
+                Haptics.error()
+                showToast("Mailbox update failed: \(error.localizedDescription)")
+            }
+            updatingMailboxEmail = nil
         }
     }
 

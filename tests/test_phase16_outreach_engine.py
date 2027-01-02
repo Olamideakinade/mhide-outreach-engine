@@ -333,6 +333,88 @@ def test_conversion_analytics_uses_only_actual_recorded_outcomes(tmp_path: Path)
         assert stats["by_language"]["en"]["positive_replies"] == 1
         assert stats["by_channel"]["whatsapp"]["sent"] == 1
         assert stats["by_website_condition"]["NO_WEBSITE"]["won"] == 1
+        assert stats["campaign_learning"]["unique_contacted"] == 1
+        assert stats["campaign_learning"]["status"] == "insufficient_data"
+        assert "not changed automatically" in stats["campaign_learning"]["summary"]
+
+
+def test_campaign_learning_requires_distinct_real_contact_sample(tmp_path: Path) -> None:
+    SessionCls = _make_session(tmp_path, "campaign_learning.db")
+    with SessionCls() as db:
+        camp = Campaign(
+            name="London Dentists",
+            country_code="GB",
+            city="London",
+            city_preset_key="gb_london",
+            timezone="Europe/London",
+            niche_key="dentist",
+            sources_json=["overpass"],
+            daily_cap=15,
+            review_mode=True,
+        )
+        db.add(camp)
+        db.flush()
+        for index in range(10):
+            lead = Lead(
+                campaign_id=camp.id,
+                business_name=f"Dental Practice {index}",
+                normalized_name=f"dental practice {index}",
+                niche_key="dentist",
+                city="London",
+                country_code="GB",
+                timezone="Europe/London",
+                source="overpass",
+                source_ref=f"node/learning-{index}",
+                status="won" if index == 0 else ("replied" if index == 1 else "sent"),
+                opportunity_type="NO_WEBSITE",
+            )
+            db.add(lead)
+            db.flush()
+            db.add(
+                Message(
+                    sequence_id=None,
+                    lead_id=lead.id,
+                    contact_id=None,
+                    direction="out",
+                    channel="email",
+                    language_code="en",
+                    step=1,
+                    subject=f"Website note {index}",
+                    body="A real sent message.",
+                    status="sent",
+                    dry_run=False,
+                )
+            )
+            if index < 2:
+                db.add(
+                    Message(
+                        sequence_id=None,
+                        lead_id=lead.id,
+                        contact_id=None,
+                        direction="in",
+                        channel="email",
+                        language_code="en",
+                        step=0,
+                        subject=f"Re: Website note {index}",
+                        body="Please send more details.",
+                        status="received",
+                        sentiment="positive" if index == 0 else "question",
+                    )
+                )
+        db.commit()
+
+        learning = build_conversion_analytics(db)["campaign_learning"]
+        dentist = next(
+            item
+            for item in learning["leaders"]
+            if item["dimension"] == "niche" and item["segment"] == "dentist"
+        )
+        assert learning["status"] == "directional"
+        assert dentist["contacted"] == 10
+        assert dentist["replies"] == 2
+        assert dentist["positive_replies"] == 1
+        assert dentist["wins"] == 1
+        assert dentist["reply_rate_pct"] == 20.0
 
 
 def test_second_pass_validator_catches_wall_of_text_stiff_opener_and_no_site_mismatch() -> None:
@@ -362,4 +444,49 @@ def test_second_pass_validator_catches_wall_of_text_stiff_opener_and_no_site_mis
     assert "greeting" in joined
     assert "stiff formal" in joined
     assert "no standalone website" in joined
+
+
+def test_first_email_must_reference_a_verified_audit_finding() -> None:
+    from app.adapters.base import DraftEmail
+    from app.adapters.llm import OPT_OUT_LINE, _check_drafts_consistency
+
+    ctx = _ctx(
+        "Harbour Dental",
+        "Dentists & Dental Clinics",
+        "London",
+        "GB",
+        ["Site loads over HTTP — shows 'Not Secure' in Chrome"],
+        site="http://harbour-dental.example",
+    )
+    generic = DraftEmail(
+        step=1,
+        subject="Harbour Dental",
+        body=(
+            "Hi Harbour Dental team,\n\n"
+            "I help dental practices make it easier for patients to book.\n\n"
+            "Would two practical ideas be useful?\n\n"
+            "Best,\nMhide\n\n"
+            f"{OPT_OUT_LINE}"
+        ),
+    )
+    grounded = DraftEmail(
+        step=1,
+        subject="Harbour Dental HTTPS",
+        body=(
+            "Hi Harbour Dental team,\n\n"
+            "I noticed the site loads over HTTP rather than HTTPS.\n\n"
+            "I can help outline the steps to enable a secure connection. Would a short note be useful?\n\n"
+            "Best,\nMhide\n\n"
+            f"{OPT_OUT_LINE}"
+        ),
+    )
+
+    assert any(
+        "specific finding from the verified audit" in issue
+        for issue in _check_drafts_consistency([generic], ctx)
+    )
+    assert not any(
+        "specific finding from the verified audit" in issue
+        for issue in _check_drafts_consistency([grounded], ctx)
+    )
 

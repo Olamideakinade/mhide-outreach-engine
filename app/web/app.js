@@ -588,13 +588,52 @@ async function copyHitListDm(leadId) {
   }
 }
 
+function renderCampaignLearning(analytics) {
+  const summaryEl = document.getElementById("campaign-learning-summary");
+  const insightsEl = document.getElementById("campaign-learning-insights");
+  if (!summaryEl || !insightsEl) return;
+
+  const learning = analytics && analytics.campaign_learning;
+  if (!learning) {
+    summaryEl.textContent = "Campaign-learning insights are temporarily unavailable.";
+    insightsEl.innerHTML = `<div class="muted">Refresh the dashboard to try again.</div>`;
+    return;
+  }
+
+  const uniqueContacted = Number(learning.unique_contacted || 0);
+  summaryEl.textContent = `${learning.summary || "Insights use recorded outreach outcomes only."} ${uniqueContacted} distinct businesses have confirmed live outreach.`;
+  const leaders = Array.isArray(learning.leaders) ? learning.leaders : [];
+  if (!leaders.length) {
+    insightsEl.innerHTML = `<div class="muted">No segment has reached the minimum of ${esc(learning.minimum_sample_size || 10)} distinct contacted businesses yet. Small samples are not ranked.</div>`;
+    return;
+  }
+
+  const labels = {
+    niche: "Niche",
+    country: "Country",
+    website_condition: "Website condition",
+    channel: "Channel",
+  };
+  insightsEl.innerHTML = leaders.map((item) => {
+    const dimension = labels[item.dimension] || item.dimension;
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:9px 11px;border:1px solid var(--border);border-radius:10px;">
+      <div>
+        <strong>${esc(dimension)}: ${esc(item.segment)}</strong>
+        <div class="muted" style="font-size:11px;">${esc(item.contacted)} distinct contacted · ${esc(item.replies)} replies (${esc(item.positive_replies)} positive) · ${esc(item.wins)} won</div>
+      </div>
+      <span class="badge ${item.reply_rate_pct > 0 ? "ok" : "info"}">${Number(item.reply_rate_pct).toFixed(1)}% reply rate</span>
+    </div>`;
+  }).join("");
+}
+
 async function loadOverview() {
   try {
-    const [data, jobs, hitList, perf] = await Promise.all([
+    const [data, jobs, hitList, perf, conversion] = await Promise.all([
       api("/overview"),
       api("/jobs?limit=8"),
       api("/assistant/hit-list?limit=10").catch(() => []),
       api("/analytics/performance").catch(() => ({ campaigns: [], ab_tracking: {} })),
+      api("/analytics/conversion").catch(() => null),
     ]);
     state.overview = data;
     const st = data.status;
@@ -795,6 +834,7 @@ async function loadOverview() {
           .join("");
       }
     }
+    renderCampaignLearning(conversion);
 
     const logsBody = document.getElementById("recent-logs-body");
     if (!data.recent_logs.length) {
@@ -1067,6 +1107,8 @@ function renderOpportunityRowHtml(l) {
   const isSel = state.selectedLeadIds.has(l.id);
   const label = String(l.qualification_label || l.need_bucket || "NEEDS_REVIEW").toUpperCase();
   const badgeClass = label === "HOT" ? "hot" : (label === "WARM" ? "warm" : (label === "SKIP" ? "skip" : "warn"));
+  const isClientFit = state.leadActivePreset === "client_fit";
+  const displayedScore = isClientFit ? l.client_fit_score : l.overall_score;
   const emailVerified = Boolean(l.primary_email_verified);
   const waVerified = Boolean(l.whatsapp_verified);
   let contactHtml = `<span class="badge warn">⌕ No verified contact</span>`;
@@ -1087,6 +1129,13 @@ function renderOpportunityRowHtml(l) {
   } else if (l.social_url) {
     contactHtml = `<span class="badge info">📸 IG / Social</span>`;
   }
+  const clientFitDetails = isClientFit
+    ? `<div class="muted" style="font-size:10.5px;margin-top:4px;">
+        <div><strong>Source:</strong> ${esc(l.source_label || l.source || "Unknown")}${l.source_reference ? ` · ${esc(l.source_reference)}` : ""}</div>
+        <div><strong>Why fit:</strong> ${esc((l.client_fit_reasons || []).join(" · "))}</div>
+        <div><strong>Factor scores:</strong> ${Object.entries(l.client_fit_score_factors || {}).map(([key, value]) => `${esc(key.replaceAll("_", " "))} ${esc(value)}`).join(" · ")}</div>
+      </div>`
+    : "";
   return `<tr id="lead-row-${l.id}" class="clickable ${isSel ? "row-selected" : ""}" onclick="openLeadDrawer(${l.id})">
     <td onclick="event.stopPropagation()">
       <input type="checkbox" class="checkbox" ${isSel ? "checked" : ""} onchange="toggleLeadSelect(${l.id}, this.checked)" />
@@ -1097,10 +1146,11 @@ function renderOpportunityRowHtml(l) {
     </td>
     <td>${esc(l.city)}, ${esc(l.country_code)}</td>
     <td>
-      <span class="badge ${esc(badgeClass)}">${esc(label)} ${l.overall_score ?? "—"}</span>
+      <span class="badge ${esc(badgeClass)}">${isClientFit ? "FIT" : esc(label)} ${displayedScore ?? "—"}</span>
       ${l.google_rating ? `<span class="badge rating-gold">★ ${esc(l.google_rating)} (${esc(l.google_review_count ?? 0)})</span>` : ""}
       ${l.recommended_service ? `<div style="font-size:11.5px;font-weight:600;margin-top:4px;">${esc(l.recommended_service)}</div>` : ""}
       ${l.evidence_summary ? `<div class="muted" style="font-size:11px;margin-top:2px;max-width:300px;">${esc(l.evidence_summary)}</div>` : ""}
+      ${clientFitDetails}
     </td>
     <td class="mono">${l.website_url ? esc(l.root_domain || l.website_url) : (l.social_url ? "Social only" : "None")}</td>
     <td class="mono">${contactHtml}</td>
@@ -1135,7 +1185,7 @@ async function loadLeads(opts = {}) {
     }
   }
 
-  const queuePresets = new Set(["priority", "hot", "warm", "needs_review", "unreachable", "whatsapp"]);
+  const queuePresets = new Set(["client_fit", "priority", "hot", "warm", "needs_review", "unreachable", "whatsapp"]);
   const useOpportunityQueue =
     !status &&
     !hasEmail &&
@@ -1152,6 +1202,7 @@ async function loadLeads(opts = {}) {
       bucket === "warm" ? "WARM" :
       bucket === "needs_review" ? "NEEDS_REVIEW" :
       bucket === "unreachable" ? "UNREACHABLE" :
+      state.leadActivePreset === "client_fit" ? "CLIENT_FIT" :
       state.leadActivePreset === "hot" ? "HOT" :
       state.leadActivePreset === "warm" ? "WARM" :
       state.leadActivePreset === "needs_review" ? "NEEDS_REVIEW" :
@@ -1415,10 +1466,6 @@ async function openLeadDrawer(leadId) {
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-sm btn-ok" onclick="applyLeadOutcome(${d.id}, 'won')">Mark Won</button>
-        <button class="btn btn-sm" onclick="applyLeadOutcome(${d.id}, 'replied')">Mark Replied</button>
-        <button class="btn btn-sm" onclick="applyLeadOutcome(${d.id}, 'lost')">Mark Lost</button>
-        <button class="btn btn-sm" onclick="applyLeadOutcome(${d.id}, 'not_interested')">Not Interested</button>
         <button class="btn btn-sm btn-danger" onclick="deleteLead(${d.id}, ${d.real_email_sent})">Delete Lead</button>
       </div>
     `;
@@ -1457,6 +1504,19 @@ async function loadLeadTimelineCard(leadId) {
           ${ev.error_message ? `<div style="color:#fca5a5;font-size:11px;margin-top:2px;">${esc(ev.error_message)}</div>` : ""}
         </div>`).join("")
       : `<div class="muted" style="font-size:11.5px;">No outreach activity logged yet.</div>`;
+    const outcomeLabels = {
+      replied: "Mark Replied",
+      interested: "Interested",
+      meeting: "Meeting Held",
+      proposal: "Proposal Sent",
+      won: "Mark Won",
+      lost: "Mark Lost",
+      not_interested: "Not Interested",
+    };
+    const outcomeHtml = (tl.allowed_next_outcomes || [])
+      .filter((outcome) => Object.prototype.hasOwnProperty.call(outcomeLabels, outcome))
+      .map((outcome) => `<button class="btn btn-sm ${outcome === "won" ? "btn-ok" : ""}" onclick="applyLeadOutcome(${leadId}, '${outcome}')">${outcomeLabels[outcome]}</button>`)
+      .join("");
     box.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
         <div class="muted" style="font-size:11px;font-weight:700;">UNIFIED OUTREACH TIMELINE &amp; FOLLOW-UPS</div>
@@ -1465,6 +1525,8 @@ async function loadLeadTimelineCard(leadId) {
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
         <button class="btn btn-sm" onclick="scheduleLeadFollowup(${leadId}, '${esc(sug.due_at || "")}', 'whatsapp')">+ Schedule Follow-Up (${esc(sug.due_local_label || "+3 biz days")})</button>
       </div>
+      ${tl.loss_reason ? `<div style="font-size:11.5px;margin-bottom:8px;"><strong>Lost reason:</strong> ${esc(tl.loss_reason)}</div>` : ""}
+      ${outcomeHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${outcomeHtml}</div>` : ""}
       <div style="margin-bottom:8px;">${fuHtml}</div>
       <div>${itemsHtml}</div>
     `;
@@ -1491,12 +1553,40 @@ async function confirmManualDMSent(leadId, channel) {
 }
 
 async function applyLeadOutcome(leadId, outcome) {
+  const stageActions = {
+    interested: "Follow up with interested lead",
+    meeting: "Prepare for or follow up after meeting",
+    proposal: "Follow up on proposal",
+  };
+  const payload = { outcome };
+  if (outcome === "lost") {
+    const reason = window.prompt("Why was this lead lost? A reason is required.");
+    if (reason === null) return;
+    if (!reason.trim()) {
+      toast("Enter a reason before marking this lead lost.", "err");
+      return;
+    }
+    payload.loss_reason = reason.trim();
+  }
+  if (Object.prototype.hasOwnProperty.call(stageActions, outcome)) {
+    const nextAction = window.prompt("What should happen next?", stageActions[outcome]);
+    if (nextAction === null) return;
+    if (!nextAction.trim()) {
+      toast("Enter a next action to move this lead forward.", "err");
+      return;
+    }
+    payload.next_action = nextAction.trim();
+  }
   try {
     const res = await api(`/leads/${leadId}/outreach/outcome`, {
       method: "POST",
-      body: JSON.stringify({ outcome }),
+      body: JSON.stringify(payload),
     });
-    toast(`Outcome updated: ${res.previous_stage} → ${res.canonical_stage}`, "ok");
+    const reminder = res.next_action_reminder;
+    toast(
+      `Outcome updated: ${res.previous_stage} → ${res.canonical_stage}${reminder ? ` · reminder ${reminder.due_local_label}` : ""}`,
+      "ok"
+    );
     await openLeadDrawer(leadId);
     loadLeads();
   } catch (e) {

@@ -31,6 +31,9 @@ CANONICAL_STAGES: tuple[str, ...] = (
     "delivered",
     "opened",
     "replied",
+    "interested",
+    "meeting",
+    "proposal",
     "bounced",
     "failed",
     "won",
@@ -56,7 +59,10 @@ ALLOWED_OUTCOME_TRANSITIONS: dict[str, tuple[str, ...]] = {
     "sent": ("delivered", "opened", "replied", "bounced", "failed", "won", "lost", "not_interested"),
     "delivered": ("opened", "replied", "bounced", "won", "lost", "not_interested"),
     "opened": ("replied", "won", "lost", "not_interested"),
-    "replied": ("won", "lost", "not_interested"),
+    "replied": ("interested", "won", "lost", "not_interested"),
+    "interested": ("meeting", "proposal", "won", "lost", "not_interested"),
+    "meeting": ("interested", "proposal", "won", "lost", "not_interested"),
+    "proposal": ("meeting", "won", "lost", "not_interested"),
     "bounced": ("lost", "not_interested"),
     "failed": ("sent", "lost", "not_interested"),
     "won": ("replied", "lost"),
@@ -137,6 +143,9 @@ def _canonical_stage_for_lead(lead: Lead, messages: list[Message]) -> str:
     explicit_outcome = str(meta.get("outreach_outcome") or "").lower()
     if explicit_outcome in TERMINAL_OUTCOMES:
         return explicit_outcome
+    explicit_stage = str(meta.get("outreach_stage") or "").lower()
+    if explicit_stage in ("interested", "meeting", "proposal"):
+        return explicit_stage
     ls = (lead.status or "").lower()
     if ls in TERMINAL_OUTCOMES:
         return ls
@@ -245,6 +254,20 @@ def _cancel_open_followups(meta: dict[str, Any], now_iso: str, reason: str) -> i
             changed += 1
     meta["follow_ups"] = existing
     return changed
+
+
+def _cancel_pipeline_followups(meta: dict[str, Any], now_iso: str) -> None:
+    followups = list(meta.get("follow_ups") or [])
+    for item in followups:
+        if (
+            isinstance(item, dict)
+            and str(item.get("status") or "scheduled") == "scheduled"
+            and str(item.get("note") or "").startswith("Pipeline next action:")
+        ):
+            item["status"] = "cancelled"
+            item["cancelled_at"] = now_iso
+            item["cancel_reason"] = "pipeline_stage_advanced"
+    meta["follow_ups"] = followups
 
 
 def confirm_manual_outreach_sent(
@@ -383,6 +406,10 @@ def validate_and_apply_outcome(
     channel: str | None = None,
     reply_text: str | None = None,
     note: str | None = None,
+    loss_reason: str | None = None,
+    next_action: str | None = None,
+    next_action_channel: str | None = None,
+    next_action_due_at: str | None = None,
     delivery_confirmed: bool = False,
 ) -> dict[str, Any]:
     """Validate and apply an outreach status/outcome transition with honest evidence tracking."""
@@ -404,6 +431,11 @@ def validate_and_apply_outcome(
 
     if target == "delivered" and not delivery_confirmed:
         raise ValueError("Cannot mark 'delivered' without delivery confirmation.")
+    clean_loss_reason = (loss_reason or "").strip()
+    if target == "lost" and not clean_loss_reason:
+        raise ValueError("A reason is required when marking a lead lost.")
+    if target != "lost" and clean_loss_reason:
+        raise ValueError("loss_reason can only be provided when outcome is 'lost'.")
 
     now = _utcnow()
     now_iso = now.isoformat()
@@ -453,6 +485,11 @@ def validate_and_apply_outcome(
     if target in ("won", "lost", "not_interested"):
         meta["outreach_outcome"] = target
         meta["outreach_outcome_at"] = now_iso
+        meta.pop("outreach_stage", None)
+        if target == "lost":
+            meta["loss_reason"] = clean_loss_reason[:500]
+        else:
+            meta.pop("loss_reason", None)
         if note:
             meta["outreach_outcome_note"] = note.strip()[:500]
         if target == "won":
@@ -477,11 +514,17 @@ def validate_and_apply_outcome(
                     db.add(SuppressionEntry(value=val, entry_type="email", reason="not_interested", notes=note or "Marked not interested in Phase 8"))
     elif target == "replied":
         meta.pop("outreach_outcome", None)
+        meta.pop("loss_reason", None)
+        meta["outreach_stage"] = "replied"
         lead.status = "replied"
         seq = db.execute(select(Sequence).where(Sequence.lead_id == lead.id)).scalar_one_or_none()
         if seq is not None and seq.state in ("draft", "approved", "active", "paused"):
             seq.state = "replied"
             seq.stop_reason = "manual_reply_logged"
+    elif target in ("interested", "meeting", "proposal"):
+        meta.pop("outreach_outcome", None)
+        meta.pop("loss_reason", None)
+        meta["outreach_stage"] = target
     elif target == "bounced":
         lead.status = "bounced"
         _cancel_open_followups(meta, now_iso, reason="bounced")
@@ -493,6 +536,8 @@ def validate_and_apply_outcome(
     detail = f"Outcome changed: {current} → {target} ({norm_channel})"
     if note and note.strip():
         detail += f" — {note.strip()[:200]}"
+    if target == "lost":
+        detail += f" — Lost reason: {clean_loss_reason[:200]}"
     db.add(
         SendLog(
             log_date=now.strftime("%Y-%m-%d"),
@@ -503,6 +548,31 @@ def validate_and_apply_outcome(
             detail=detail,
         )
     )
+
+    next_action_reminder: dict[str, Any] | None = None
+    if target in ("interested", "meeting", "proposal"):
+        _cancel_pipeline_followups(meta, now_iso)
+        lead.metadata_json = meta
+        default_actions = {
+            "interested": "Follow up with interested lead",
+            "meeting": "Prepare for or follow up after meeting",
+            "proposal": "Follow up on proposal",
+        }
+        action = (next_action or "").strip() or default_actions[target]
+        action = action[:250]
+        reminder_channel = (
+            (next_action_channel or norm_channel or "email").strip().lower()
+        )
+        reminder = schedule_followup(
+            db,
+            lead,
+            channel=reminder_channel,
+            due_at=next_action_due_at,
+            note=f"Pipeline next action: {action}",
+        )
+        next_action_reminder = reminder["followup"]
+        meta = dict(lead.metadata_json or {})
+
     db.commit()
 
     return {
@@ -512,6 +582,8 @@ def validate_and_apply_outcome(
         "lead_status": lead.status,
         "allowed_next_outcomes": list(ALLOWED_OUTCOME_TRANSITIONS.get(target, ())),
         "reply_message_id": created_msg_id,
+        "loss_reason": meta.get("loss_reason") if target == "lost" else None,
+        "next_action_reminder": next_action_reminder,
     }
 
 
@@ -843,6 +915,8 @@ def get_lead_timeline(
         "timezone": _safe_tz(lead.timezone).key,
         "canonical_stage": canonical_stage,
         "lead_status": lead.status,
+        "loss_reason": (lead.metadata_json or {}).get("loss_reason"),
+        "outreach_outcome_note": (lead.metadata_json or {}).get("outreach_outcome_note"),
         "allowed_next_outcomes": list(ALLOWED_OUTCOME_TRANSITIONS.get(canonical_stage, ())),
         "suggested_followup": suggest_next_followup_utc(now, lead.timezone),
         "open_followups_count": len(open_fus),

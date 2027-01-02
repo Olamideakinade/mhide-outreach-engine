@@ -243,3 +243,129 @@ def test_opportunity_queue_large_dataset_pagination_and_ranking(tmp_path) -> Non
     all_res = client.get("/opportunities/queue?bucket=ALL&limit=100&offset=0").json()
     assert all_res["total"] == 270
     assert all(it["qualification_label"] != "SKIP" for it in all_res["items"])
+
+
+def test_client_fit_queue_requires_verified_identity_contact_and_actionable_evidence(tmp_path) -> None:
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'client_fit.db'}")
+    init_db(engine)
+    SessionCls = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with SessionCls() as db:
+        campaign = Campaign(
+            name="London",
+            niche_key="salon_spa",
+            city="London",
+            country_code="GB",
+            timezone="Europe/London",
+        )
+        db.add(campaign)
+        db.flush()
+
+        def add_candidate(
+            name: str,
+            source_ref: str,
+            *,
+            identity_status: str = "VERIFIED",
+            verified_email: bool = True,
+            actionable_site: bool = True,
+            stored_label: str = "HOT",
+        ) -> Lead:
+            lead = Lead(
+                campaign_id=campaign.id,
+                business_name=name,
+                normalized_name=name.lower(),
+                niche_key="salon_spa",
+                city="London",
+                country_code="GB",
+                timezone="Europe/London",
+                website_url=f"https://{source_ref}.example",
+                root_domain=f"{source_ref}.example",
+                identity_status=identity_status,
+                need_score=80,
+                qualification_label=stored_label,
+                qualification_reason="Stored qualification",
+                status="qualified",
+                source="official_site",
+                source_ref=source_ref,
+            )
+            db.add(lead)
+            db.flush()
+            db.add(
+                WebsiteAudit(
+                    lead_id=lead.id,
+                    final_url=lead.website_url,
+                    reachable=True,
+                    has_https=not actionable_site,
+                    has_mobile_viewport=not actionable_site,
+                    mobile_pagespeed_score=90 if not actionable_site else 35,
+                    has_contact_form=not actionable_site,
+                    has_booking_cta=not actionable_site,
+                    has_title=True,
+                    has_meta_description=True,
+                    has_h1=True,
+                    website_status="WORKING",
+                    existence_status="WEBSITE_VERIFIED",
+                    availability_status="ONLINE",
+                    opportunity_type=(
+                        "WEBSITE_WITH_OPPORTUNITIES" if actionable_site else "WELL_BUILT_WEBSITE"
+                    ),
+                )
+            )
+            db.add(
+                Contact(
+                    lead_id=lead.id,
+                    email=f"hello@{source_ref}.example",
+                    local_part="hello",
+                    domain=f"{source_ref}.example",
+                    source="website",
+                    verification_status="valid",
+                    email_status=(
+                        "VERIFIED_PUBLIC_BUSINESS_EMAIL"
+                        if verified_email
+                        else "MX_AVAILABLE_UNCONFIRMED_MAILBOX"
+                    ),
+                    mx_valid=True,
+                    source_url=f"{lead.website_url}/contact",
+                    is_primary=True,
+                )
+            )
+            return lead
+
+        eligible = add_candidate("Evidence Salon", "evidence", stored_label="NEEDS_REVIEW")
+        add_candidate("Second Evidence Salon", "evidence-2")
+        add_candidate("Unverified Contact", "unverified", verified_email=False)
+        add_candidate("Likely Identity", "likely", identity_status="LIKELY_MATCH")
+        add_candidate("No Current Need", "no-need", actionable_site=False)
+        db.commit()
+
+    def _override():
+        with SessionCls() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[app_db.get_db] = _override
+    client = TestClient(app)
+    response = client.get("/opportunities/queue?bucket=CLIENT_FIT&limit=1&offset=0")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 2
+    assert data["has_more"] is True
+    assert data["bucket_counts"]["CLIENT_FIT"] == 2
+    assert data["source_counts"]["all"] == 2
+    next_page = client.get("/opportunities/queue?bucket=CLIENT_FIT&limit=1&offset=1").json()
+    all_items = data["items"] + next_page["items"]
+    item = next(candidate for candidate in all_items if candidate["id"] == eligible.id)
+    assert item["client_fit_score"] == item["overall_score"]
+    assert item["client_fit_score_factors"]["opportunity_evidence"] >= 60
+    assert item["source_reference"] == "evidence"
+    assert item["website_evidence_url"] == "https://evidence.example"
+    assert item["contact_evidence_url"] == "https://evidence.example/contact"
+    assert any("Business identity verified" in reason for reason in item["client_fit_reasons"])
+    assert any("Verified" in reason for reason in item["client_fit_reasons"])
+
+    assert next_page["total"] == 2
+    assert next_page["has_more"] is False
+    assert {candidate["id"] for candidate in data["items"]}.isdisjoint(
+        candidate["id"] for candidate in next_page["items"]
+    )

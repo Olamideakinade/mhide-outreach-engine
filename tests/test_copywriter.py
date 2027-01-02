@@ -90,6 +90,21 @@ def test_template_copywriter_is_grounded_and_passes_lint() -> None:
             )
 
 
+def test_marketplace_outreach_does_not_invent_commission_savings() -> None:
+    ctx = _sample_ctx(
+        website_url="https://fresha.com/a/oakwood",
+        audit_reasons=["Bookings are listed through Fresha"],
+    )
+    drafts = asyncio.run(TemplateCopywriter().generate_sequence(ctx))
+    body = drafts[0].body.lower()
+
+    assert "fresha" in body
+    assert "booking link" in body
+    assert "commission" not in body
+    assert "fees" not in body
+    assert "competitors" not in body
+
+
 def test_linter_blocks_placeholders_spam_links_and_length() -> None:
     assert normalize_offer_summary("a 45-second video walkthrough") == DEFAULT_OFFER_SUMMARY
     assert normalize_offer_summary("a short written homepage outline") == "a short written homepage outline"

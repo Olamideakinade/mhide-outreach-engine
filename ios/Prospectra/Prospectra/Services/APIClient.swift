@@ -556,9 +556,14 @@ final class APIClient: ObservableObject {
         return try await request("POST", path: "/settings/mailboxes", body: body, retries: 0)
     }
 
-    func toggleExtraMailbox(email: String, enabled: Bool) async throws {
+    func toggleExtraMailbox(email: String, enabled: Bool) async throws -> MailboxToggleResponse {
         let enc = email.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? email
-        try await requestNoContent("PATCH", path: "/settings/mailboxes/\(enc)/toggle", body: ["enabled": enabled])
+        return try await request(
+            "PATCH",
+            path: "/settings/mailboxes/\(enc)/toggle",
+            body: ["enabled": enabled],
+            retries: 0
+        )
     }
 
     func testMailbox(email: String) async throws -> MailboxConnectionResult {
@@ -663,12 +668,20 @@ final class APIClient: ObservableObject {
         outcome: String,
         channel: String? = nil,
         replyText: String? = nil,
-        note: String? = nil
+        note: String? = nil,
+        lossReason: String? = nil,
+        nextAction: String? = nil,
+        nextActionChannel: String? = nil,
+        nextActionDueAt: String? = nil
     ) async throws -> OutreachOutcomeResponse {
         var payload: [String: Any] = ["outcome": outcome]
         if let channel { payload["channel"] = channel }
         if let replyText, !replyText.isEmpty { payload["reply_text"] = replyText }
         if let note, !note.isEmpty { payload["note"] = note }
+        if let lossReason, !lossReason.isEmpty { payload["loss_reason"] = lossReason }
+        if let nextAction, !nextAction.isEmpty { payload["next_action"] = nextAction }
+        if let nextActionChannel { payload["next_action_channel"] = nextActionChannel }
+        if let nextActionDueAt { payload["next_action_due_at"] = nextActionDueAt }
         let res: OutreachOutcomeResponse = try await request(
             "POST",
             path: "/leads/\(leadId)/outreach/outcome",

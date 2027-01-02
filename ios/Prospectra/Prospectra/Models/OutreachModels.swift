@@ -975,6 +975,11 @@ struct MailboxesResponse: Codable {
     }
 }
 
+struct MailboxToggleResponse: Codable {
+    let ok: Bool
+    let mailboxes: [MailboxItem]
+}
+
 struct MailboxConnectionResult: Codable {
     let ok: Bool?
     let smtpOk: Bool?
@@ -1106,6 +1111,12 @@ struct OpportunityItem: Codable, Identifiable {
     let qualificationLabel: String
     let needBucket: String?
     let overallScore: Int
+    let clientFitScore: Int?
+    let clientFitReasons: [String]?
+    let clientFitScoreFactors: [String: Int]?
+    let sourceReference: String?
+    let websiteEvidenceUrl: String?
+    let contactEvidenceUrl: String?
     let identityStatus: String?
     let identityConfidence: Double?
     let opportunityType: String?
@@ -1148,6 +1159,12 @@ struct OpportunityItem: Codable, Identifiable {
         case qualificationLabel = "qualification_label"
         case needBucket = "need_bucket"
         case overallScore = "overall_score"
+        case clientFitScore = "client_fit_score"
+        case clientFitReasons = "client_fit_reasons"
+        case clientFitScoreFactors = "client_fit_score_factors"
+        case sourceReference = "source_reference"
+        case websiteEvidenceUrl = "website_evidence_url"
+        case contactEvidenceUrl = "contact_evidence_url"
         case identityStatus = "identity_status"
         case identityConfidence = "identity_confidence"
         case opportunityType = "opportunity_type"
@@ -1332,6 +1349,8 @@ struct OutreachOutcomeResponse: Codable {
     let leadStatus: String
     let allowedNextOutcomes: [String]
     let replyMessageId: Int?
+    let lossReason: String?
+    let nextActionReminder: FollowupItem?
 
     enum CodingKeys: String, CodingKey {
         case leadId = "lead_id"
@@ -1340,6 +1359,8 @@ struct OutreachOutcomeResponse: Codable {
         case leadStatus = "lead_status"
         case allowedNextOutcomes = "allowed_next_outcomes"
         case replyMessageId = "reply_message_id"
+        case lossReason = "loss_reason"
+        case nextActionReminder = "next_action_reminder"
     }
 }
 
@@ -1376,6 +1397,8 @@ struct LeadTimelineResponse: Codable {
     let timezone: String
     let canonicalStage: String
     let leadStatus: String
+    let lossReason: String?
+    let outreachOutcomeNote: String?
     let allowedNextOutcomes: [String]
     let suggestedFollowup: FollowupSuggestedDate
     let openFollowupsCount: Int
@@ -1391,6 +1414,8 @@ struct LeadTimelineResponse: Codable {
         case businessName = "business_name"
         case canonicalStage = "canonical_stage"
         case leadStatus = "lead_status"
+        case lossReason = "loss_reason"
+        case outreachOutcomeNote = "outreach_outcome_note"
         case allowedNextOutcomes = "allowed_next_outcomes"
         case suggestedFollowup = "suggested_followup"
         case openFollowupsCount = "open_followups_count"

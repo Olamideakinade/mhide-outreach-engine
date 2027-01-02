@@ -129,6 +129,10 @@ _UNSUPPORTED_CLAIM_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\byour\s+(?:customers|clients|patients)\s+are\s+complaining\b", "Fabricated customer complaint"),
     (r"\breviews?\s+dropped\b", "Fabricated review trend claim"),
     (r"\bwe\s+spoke\s+(?:earlier|last week|previously)\b", "Fabricated prior conversation"),
+    (r"\b(?:steep|high|large|expensive)\s+(?:new[- ]client\s+)?commissions?\b", "Unverified booking commission claim"),
+    (r"\b(?:zero|0)\s*%?\s*[- ]?commission\b", "Unverified zero-commission claim"),
+    (r"\b(?:one|1|two|2|three|3)[- ]week\s+(?:website|site|build|delivery)\b", "Unverified delivery timeline"),
+    (r"\b(?:in|within)\s+(?:one|1|two|2|three|3)\s+weeks?\b", "Unverified delivery timeline"),
 )
 
 _UNCERTAIN_STATUSES = {

@@ -385,14 +385,14 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
             subject_1 = f"{brand} — direct bookings vs {mp_name}?"
             body_1 = (
                 f"{greeting}\n\n"
-                f"Looked up {brand} in {city} and noticed bookings run straight through {mp_name} rather than your own standalone website or app — where marketplaces take steep new-client commissions and show nearby competitors underneath your listing.\n\n"
-                f"I'm Mhide, a web & mobile app developer, and I build fast 0%-commission direct booking sites and lightweight rebooking apps for independent salons & clinics. Worth sending a 3-bullet outline of how {brand} could capture direct bookings?\n\n"
+                f"Looked up {brand} in {city} and noticed your booking link uses {mp_name}. A separate branded page could explain your services and point visitors to that same booking link.\n\n"
+                f"I'm Mhide, an independent web developer. Would a short 3-bullet outline of how those pieces could fit together be useful?\n\n"
                 f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
             )
             body_2 = (
                 f"{greeting}\n\n"
-                f"Quick follow-up on giving {brand} its own direct booking page alongside {mp_name} so repeat clients book with 0% commission.{proof_note} "
-                f"Just reply 'send it' if you'd like the short 3-bullet concept.\n\n"
+                f"Quick follow-up on pairing a branded service page with {brand}'s existing {mp_name} booking link.{proof_note} "
+                f"Would a short outline be useful?\n\n"
                 f"Best,\n{sig}"
             )
         elif is_social:
@@ -409,7 +409,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 subject_1 = f"Quick idea for {brand}"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Quick thought: {brand}'s online link lands on social media, where people scrolling past often miss how to {customer_action}.\n\n"
+                    f"Quick thought: {brand}'s online link lands on social media rather than a standalone page for services and {customer_action}.\n\n"
                     f"I'm Mhide — I build custom business websites directly. Worth sending a short written layout idea for {brand}?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
@@ -449,7 +449,7 @@ def _compose_distinct_email(ctx: CopyContext) -> tuple[str, str, str, str]:
                 subject_1 = f"{brand} — simple site idea"
                 body_1 = (
                     f"{greeting}\n\n"
-                    f"Couldn't find a standalone website for {brand} in {city}. I'm Mhide, a web & mobile app developer, and I put together clean 1-week sites so a {noun} can let clients {customer_action} effortlessly.\n\n"
+                    f"Couldn't find a standalone website for {brand} in {city}. I'm Mhide, an independent web developer, and I build simple pages where a {noun} can explain services and help clients {customer_action}.\n\n"
                     f"Would a short written starting outline for {brand} be useful?\n\n"
                     f"Best,\n{sig}\n\n{OPT_OUT_LINE}"
                 )
@@ -791,6 +791,13 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
                 problems.append(
                     "This business has NO standalone website — never offer 'website improvements'; offer a simple first website/homepage outline instead."
                 )
+            usable_findings = _filter_usable_reasons(ctx.audit_reasons)
+            if ctx.language_code.lower().split("-", 1)[0] == "en" and usable_findings and not any(
+                _finding_is_referenced(finding, d.body) for finding in usable_findings
+            ):
+                problems.append(
+                    "Step 1 must name one specific finding from the verified audit, then connect it to one practical fix."
+                )
         low_body = f"{d.subject} {d.body}".lower()
         for bad_noun in forbidden_cross_nouns:
             if re.search(rf"\b{re.escape(bad_noun)}\b", low_body):
@@ -798,6 +805,71 @@ def _check_drafts_consistency(drafts: list[DraftEmail], ctx: CopyContext) -> lis
                     f"Step {d.step} wrongly refers to '{bad_noun}' even though this business is a '{ctx.inferred_specialty}'."
                 )
     return problems
+
+
+def _finding_is_referenced(finding: str, body: str) -> bool:
+    """Check that the opening email actually mentions a verified finding, not just the business."""
+    reason = finding.lower()
+    text = re.sub(r"\s+", " ", body.lower())
+
+    score = re.search(r"\b\d{1,3}\s*/\s*100\b", reason)
+    if score:
+        return re.sub(r"\s+", "", score.group(0)) in re.sub(r"\s+", "", text)
+    if any(term in reason for term in ("http", "ssl", "tls", "not secure", "certificate")):
+        return any(term in text for term in ("http", "https", "ssl", "tls", "not secure", "certificate"))
+    if any(term in reason for term in ("viewport", "mobile layout", "phone screen")):
+        return any(term in text for term in ("mobile", "phone", "responsive", "smartphone", "móvil", "téléphone", "handy", "携帯"))
+    if any(term in reason for term in ("pagespeed", "page speed", "loading speed", "slow mobile")):
+        return any(term in text for term in ("speed", "slow", "loading", "load time", "performance", "velocidad", "vitesse", "ladezeit"))
+    if any(term in reason for term in ("booking", "contact form", "enquiry", "inquiry", "cta", "quote")):
+        return any(term in text for term in ("booking", "book", "enquir", "inquir", "contact", "quote", "appointment", "consulta", "réserv", "anfrage", "kontakt"))
+    if any(term in reason for term in ("no website", "standalone website", "website listed", "social/link-in-bio", "social profile")):
+        has_web_reference = any(term in text for term in ("website", "web site", "site", "página web", "sitio", "website"))
+        has_absence_reference = any(
+            term in text
+            for term in (
+                "no ",
+                "not ",
+                "doesn't",
+                "does not",
+                "don't",
+                "do not",
+                "couldn't find",
+                "could not find",
+                "didn't find",
+                "without",
+                "rather than",
+                "sin ",
+                "pas de ",
+                "keine ",
+                "non ho trovato",
+            )
+        )
+        return has_web_reference and has_absence_reference
+
+    meaningful = [
+        token
+        for token in re.findall(r"[a-z0-9]{5,}", reason)
+        if token not in {"website", "business", "detected", "verified", "appears", "during", "check", "found"}
+    ]
+    return any(token in text for token in meaningful)
+
+
+def _draft_sequence_issues(drafts: list[DraftEmail], ctx: CopyContext) -> list[str]:
+    """Apply shared factual, grounding, and unsupported-claim checks to any provider output."""
+    from app.services.ai_reliability import check_unsupported_claims
+
+    issues = _check_drafts_consistency(drafts, ctx)
+    website_status = ctx.website_status or ("NO_WEBSITE_FOUND" if not ctx.website_url else "UNKNOWN")
+    for draft in drafts:
+        issues.extend(
+            f"Step {draft.step}: {issue}"
+            for issue in check_unsupported_claims(
+                f"{draft.subject}\n{draft.body}",
+                website_status=website_status,
+            )
+        )
+    return list(dict.fromkeys(issues))
 
 
 def _situation_offer_hint(situation: str, raw_offer: str | None) -> str:
@@ -865,6 +937,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "opening_hours": ctx.opening_hours,
         "has_phone_listed": ctx.has_phone,
         "website_url": ctx.website_url,
+        "website_status": ctx.website_status,
         "resolved_final_url": ctx.final_url,
         "social_url": ctx.social_url,
         "brand_title_and_meta": ctx.brand_summary,
@@ -905,6 +978,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "In mobile inbox previews, starting with 'I'm Mhide, a web developer' screams cold-sales spam and gets deleted instantly.\n"
         "2. START LINE 1 WITH THEIR REAL WORLD: Right after a natural greeting (`Hi Dr. Patel,` if `verified_decision_maker_name` is set, otherwise `Hi <Business> team,` or `Hi there,`), "
         "open directly with ONE specific, unmistakable observation from their dossier — e.g. a real service/project/treatment mentioned in `website_visible_text_excerpt`, their exact street/neighborhood, their strong review reputation, their Treatwell/Fresha booking setup, or what actually happened when opening their link on a phone.\n"
+        "   If `verified_audit_findings` contains a specific issue, Step 1 MUST state one of those findings accurately in plain language and offer one practical fix for it. Never substitute a generic observation or infer a defect. If there is no verified issue, use a cautious question instead of inventing one.\n"
         "3. INTRODUCE YOURSELF NATURALLY IN PARAGRAPH 2: Weave in casually in the second short paragraph who you are and what you could fix or build (`I'm Mhide — I build fast booking sites & mobile apps for...` or `I build custom sites & booking flows as an independent web/app developer...`).\n"
         "4. BUSINESS-CONTEXT-FIRST REASONING — SPEAK OWNER OUTCOMES, NEVER DEV JARGON:\n"
         "   First understand what makes this exact business distinctive, who its customers are, and what action visitors need to take (e.g. booking a specialist session, comparing detailing packages, requesting a viewing/quote). "
@@ -912,7 +986,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "Translate any verified technical issue into plain customer reality (and skip when only weak signals exist):\n"
         "   - No mobile viewport -> 'on an iPhone, visitors have to pinch-zoom to read services and tap your number'\n"
         "   - HTTP Not Secure / SSL error -> 'browsers flash a Not Secure warning right next to your address when people tap your link'\n"
-        "   - Treatwell / Fresha / Booksy -> 'bookings run through a marketplace taking steep new-client commission and showing rival salons right underneath you'\n"
+        "   - Treatwell / Fresha / Booksy -> mention the verified booking platform by name; you may suggest a separate branded information page that keeps the existing booking link, but do not claim fees, commissions, or competitor placement unless those facts are explicitly verified.\n"
         "   - No website / social-only -> 'searching your name in <City> lands on social/maps without one clean page showing services, pricing, and a 1-tap enquiry/booking button'\n"
         "   - `situation_classification` == 'APP' (strong existing site + 4★+ repeat-client business) -> compliment their existing site honestly (NEVER say 'redesign', 'rebuild', or 'outdated'!) and ask if they've considered a lightweight branded iOS & Android app for 2-tap repeat bookings & reminders.\n"
         "5. STRICT BUSINESS TYPE CONSISTENCY & SKIP GATE: Use `verified_business_type` accurately across all 3 steps. "
@@ -921,6 +995,7 @@ def _build_llm_prompt(ctx: CopyContext) -> str:
         "- SELL THE NEXT CONVERSATION, NOT WEBSITE DEVELOPMENT: Never use generic CTAs ('Would you be interested in my services?', 'Are you looking for a developer?', 'Can I help you with your website?', 'Would you like to schedule a meeting?').\n"
         "- Match the CTA to the chosen strategy — e.g., offering to put together a quick redesign concept, mobile flow concept, clearer enquiry path, or two practical written ideas (always conditional: 'I could put together...' or 'Would you be open to...').\n"
         "- Never imply that an outline, audit, demo, redesign concept, mock-up, or prototype has already been created unless verified, and never offer a video, Loom, or walkthrough (0 links in Step 1).\n"
+        "- Do not invent prices, delivery timelines, commission savings, conversion lifts, customer losses, or performance guarantees. Describe a possible improvement, not a promised result.\n"
         "- In Step 2 (Day 4), add ONE fresh, practical customer-facing idea for their specific niche (NOT 'H1 tags'!) — ONLY mention `relevant_past_project_proof_plain_text` if it is non-null (no `.com` or URLs).\n"
         "- STRICT BANS (automatic rejection if violated):\n"
         "  * NEVER use generic subjects like 'your website', 'your website error', 'quick question', or 'Digital presence for ...'. Keep Step 1 subject 2–5 natural lowercase/title words naming their business, street, or exact topic (e.g. 'Kind and Dental HTTP warning', 'Direct bookings for Glow Salon', 'Quick question re: Webber + Studio mobile gallery').\n"
@@ -995,6 +1070,10 @@ def _parse_llm_response(raw_text: str) -> tuple[list[DraftEmail], dict[str, str]
 def _parse_llm_sequence(raw_text: str) -> list[DraftEmail]:
     drafts, _brief = _parse_llm_response(raw_text)
     return drafts
+
+
+class _UnsafeDraftError(ValueError):
+    pass
 
 
 class GeminiCopywriter(CopywriterAdapter):
@@ -1108,13 +1187,11 @@ class GeminiCopywriter(CopywriterAdapter):
                         drafts, brief = _parse_llm_response(text)
 
                     # Second-pass Fact, Hallucination & Consistency Verifier (AT MOST 1 repair attempt!)
-                    problems = _check_drafts_consistency(drafts, ctx)
-                    ws_hint = "NO_WEBSITE_FOUND" if not ctx.website_url else "WORKING"
-                    for d in drafts:
-                        u_issues = check_unsupported_claims(f"{d.subject} {d.body}", website_status=ws_hint)
-                        if u_issues:
-                            halluc_flagged = True
-                            problems.extend(u_issues)
+                    problems = _draft_sequence_issues(drafts, ctx)
+                    halluc_flagged = any(
+                        "Unsupported" in issue or "Unverified" in issue or "Fabricated" in issue
+                        for issue in problems
+                    )
 
                     if problems and (not brief or brief.get("recommendation") != "SKIP"):
                         rep_attempted = True
@@ -1145,13 +1222,26 @@ class GeminiCopywriter(CopywriterAdapter):
                             rep_parts = rep_data["candidates"][0]["content"]["parts"]
                             rep_text = "".join(p.get("text", "") for p in rep_parts if isinstance(p, dict))
                             rep_drafts, brief_rep = _parse_llm_response(rep_text)
-                            rep_probs = _check_drafts_consistency(rep_drafts, ctx)
-                            if not rep_probs:
-                                rep_succeeded = True
+                            rep_probs = _draft_sequence_issues(rep_drafts, ctx)
+                            if rep_probs:
+                                raise _UnsafeDraftError(
+                                    "The repaired sequence still failed evidence checks: "
+                                    + "; ".join(rep_probs[:3])
+                                )
+                            rep_succeeded = True
                             drafts = rep_drafts
+                            problems = rep_probs
                             if brief_rep:
                                 brief = brief_rep
+                        else:
+                            raise _UnsafeDraftError(
+                                f"The repair request failed with HTTP {rep_resp.status_code}."
+                            )
 
+                    if problems:
+                        raise _UnsafeDraftError(
+                            "Generated sequence failed evidence checks: " + "; ".join(problems[:3])
+                        )
                     self.last_brief = brief or build_factual_brief(ctx)
                     self.last_model_used = model_name
                     ai_telemetry.record(
@@ -1188,6 +1278,8 @@ class GeminiCopywriter(CopywriterAdapter):
                     )
                     error = str(exc).replace(self.api_key, "[redacted]")[:240]
                     logger.info("Gemini model '%s' failed (%s); trying next.", model_name, error)
+                    if isinstance(exc, _UnsafeDraftError):
+                        break
                     continue
 
         self.last_fallback_reason = (
@@ -1222,9 +1314,11 @@ class OpenAICopywriter(CopywriterAdapter):
         self._transport = transport
         self._fallback = TemplateCopywriter()
         self.last_brief: dict[str, str] | None = None
+        self.last_fallback_reason: str | None = None
 
     async def generate_sequence(self, ctx: CopyContext) -> list[DraftEmail]:
         self.last_brief = None
+        self.last_fallback_reason = None
         if not self.api_key.strip():
             self.last_brief = build_factual_brief(ctx)
             return await self._fallback.generate_sequence(ctx)
@@ -1256,10 +1350,16 @@ class OpenAICopywriter(CopywriterAdapter):
                 data = resp.json()
             text = data["choices"][0]["message"]["content"]
             drafts, brief = _parse_llm_response(text)
+            issues = _draft_sequence_issues(drafts, ctx)
+            if issues:
+                raise _UnsafeDraftError(
+                    "Generated sequence failed evidence checks: " + "; ".join(issues[:3])
+                )
             self.last_brief = brief or build_factual_brief(ctx)
             return drafts
         except Exception as exc:
             logger.warning("OpenAI copywriter failed (%s); falling back to template.", exc)
+            self.last_fallback_reason = str(exc)[:240]
             self.last_brief = build_factual_brief(ctx)
             return await self._fallback.generate_sequence(ctx)
 

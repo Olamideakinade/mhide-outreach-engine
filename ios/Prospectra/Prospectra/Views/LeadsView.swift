@@ -28,6 +28,7 @@ struct LeadsView: View {
     private let pageSize = 25
 
     private let filters: [(String, String)] = [
+        ("client_fit", "Client Fit"),
         ("priority", "All"),
         ("whatsapp", "WhatsApp"),
         ("hot", "HOT"),
@@ -70,6 +71,7 @@ struct LeadsView: View {
     private func pillCount(for key: String) -> Int? {
         guard !bucketCounts.isEmpty else { return nil }
         switch key {
+        case "client_fit": return bucketCounts["CLIENT_FIT"]
         case "priority": return bucketCounts["PRIORITY"]
         case "hot": return bucketCounts["HOT"]
         case "warm": return bucketCounts["WARM"]
@@ -83,6 +85,7 @@ struct LeadsView: View {
 
     private func queueQueryParams(for filter: String) -> (bucket: String, whatsappOnly: Bool) {
         switch filter {
+        case "client_fit": return ("CLIENT_FIT", false)
         case "hot": return ("HOT", false)
         case "warm": return ("WARM", false)
         case "review": return ("NEEDS_REVIEW", false)
@@ -102,19 +105,21 @@ struct LeadsView: View {
                     // Header
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(telemetryRoute?.title ?? (activeFilter == "whatsapp" ? "WhatsApp Leads" : (activeFilter == "sent" ? "Sent Leads" : "Leads")))
+                            Text(telemetryRoute?.title ?? (activeFilter == "client_fit" ? "Client Fit" : (activeFilter == "whatsapp" ? "WhatsApp Leads" : (activeFilter == "sent" ? "Sent Leads" : "Leads"))))
                                 .font(.system(size: 24, weight: .bold, design: .rounded))
                                 .foregroundStyle(ProspectraPalette.textPrimary)
                             Text(
                                 selectMode
                                     ? "\(checkedIds.count) lead(s) checked"
-                                    : (telemetryRoute == nil && activeFilter == "whatsapp"
+                                    : (telemetryRoute == nil && activeFilter == "client_fit"
+                                        ? "\(leads.count) verified, evidence-backed client-fit lead(s)"
+                                        : (telemetryRoute == nil && activeFilter == "whatsapp"
                                         ? "\(leads.count) verified WhatsApp lead(s)"
                                         : (telemetryRoute == nil && activeFilter == "sent"
                                             ? "\(leads.count) contacted lead(s)"
                                             : (telemetryRoute == nil && totalCount > 0
                                                 ? "\(leads.count) of \(totalCount) ranked opportunities"
-                                                : "\(leads.count) businesses indexed")))
+                                                : "\(leads.count) businesses indexed"))))
                             )
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(selectMode ? ProspectraPalette.emerald : ProspectraPalette.textSecondary)
@@ -540,14 +545,45 @@ struct LeadsView: View {
                     .lineLimit(1)
 
                 if let opp {
-                    Text(opp.recommendedService)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(ProspectraPalette.modernGreenMint.opacity(0.9))
-                        .lineLimit(1)
-                    Text(opp.evidenceSummary)
-                        .font(.system(size: 10.5, weight: .regular))
-                        .foregroundStyle(ProspectraPalette.textMuted)
-                        .lineLimit(2)
+                    if activeFilter == "client_fit" {
+                        Text("Fit \(opp.clientFitScore ?? opp.overallScore) · Source: \(opp.sourceLabel ?? opp.source ?? "Unknown")")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.modernGreenMint.opacity(0.9))
+                            .lineLimit(1)
+                        if let sourceReference = opp.sourceReference {
+                            Text("Source reference: \(sourceReference)")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                                .lineLimit(1)
+                        }
+                        Text((opp.clientFitReasons ?? []).joined(separator: " · "))
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(ProspectraPalette.textMuted)
+                            .lineLimit(2)
+                        if let factors = opp.clientFitScoreFactors {
+                            Text([
+                                ("Opportunity", factors["opportunity_evidence"]),
+                                ("Contact", factors["reachability"]),
+                                ("Identity", factors["identity_confidence"]),
+                                ("Business value", factors["business_value"]),
+                                ("Service fit", factors["digital_maturity_fit"]),
+                            ]
+                            .compactMap { label, score in score.map { "\(label) \($0)" } }
+                            .joined(separator: " · "))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(ProspectraPalette.textMuted)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text(opp.recommendedService)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(ProspectraPalette.modernGreenMint.opacity(0.9))
+                            .lineLimit(1)
+                        Text(opp.evidenceSummary)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(ProspectraPalette.textMuted)
+                            .lineLimit(2)
+                    }
                 }
 
                 HStack(spacing: 8) {
@@ -861,6 +897,8 @@ private struct LeadDetailSheet: View {
     @State private var feedback: String?
     @State private var copiedField: String?
     @State private var sendFlight = 0
+    @State private var showLostReasonAlert = false
+    @State private var lossReasonDraft = ""
 
     var body: some View {
         NavigationStack {
@@ -1411,6 +1449,18 @@ private struct LeadDetailSheet: View {
             intelCard = await icTask
             timeline = await tlTask
         }
+        .alert("Why was this lead lost?", isPresented: $showLostReasonAlert) {
+            TextField("Reason", text: $lossReasonDraft)
+            Button("Cancel", role: .cancel) { lossReasonDraft = "" }
+            Button("Mark Lost", role: .destructive) {
+                let reason = lossReasonDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                lossReasonDraft = ""
+                submitOutcome("lost", lossReason: reason)
+            }
+            .disabled(lossReasonDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            Text("A reason is required so you can learn from lost opportunities.")
+        }
         .sheet(item: $quickEmailDraft) { qd in
             QuickSendEmailSheet(draft: qd) { sentTo in
                 sendFlight += 1
@@ -1719,7 +1769,7 @@ private struct LeadDetailSheet: View {
 
     private func outreachTimelineCard(_ tl: LeadTimelineResponse) -> some View {
         let openFollowups = tl.followups.filter { $0.status == "scheduled" }
-        let quickOutcomes = tl.allowedNextOutcomes.filter { ["replied", "won", "lost", "not_interested"].contains($0) }
+        let quickOutcomes = tl.allowedNextOutcomes.filter { ["replied", "interested", "meeting", "proposal", "won", "lost", "not_interested"].contains($0) }
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
                 Text("OUTREACH & FOLLOW-UPS")
@@ -1729,8 +1779,20 @@ private struct LeadDetailSheet: View {
                 Spacer()
                 PillTag(
                     text: tl.canonicalStage.replacingOccurrences(of: "_", with: " ").uppercased(),
-                    color: (tl.canonicalStage == "won" || tl.canonicalStage == "replied") ? ProspectraPalette.emerald : (tl.canonicalStage == "bounced" || tl.canonicalStage == "failed" ? ProspectraPalette.coral : .white)
+                    color: (["won", "replied", "interested", "meeting", "proposal"].contains(tl.canonicalStage)) ? ProspectraPalette.emerald : (tl.canonicalStage == "bounced" || tl.canonicalStage == "failed" ? ProspectraPalette.coral : .white)
                 )
+            }
+
+            if let reason = tl.lossReason, !reason.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("LOST REASON")
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .tracking(0.8)
+                        .foregroundStyle(ProspectraPalette.textMuted)
+                    Text(reason)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ProspectraPalette.textSecondary)
+                }
             }
 
             // Quick Follow-Up Scheduling (timezone-aware via server)
@@ -1920,10 +1982,30 @@ private struct LeadDetailSheet: View {
     }
 
     private func applyOutcome(_ outcome: String) {
+        guard outcome == "lost" else {
+            submitOutcome(outcome)
+            return
+        }
+        lossReasonDraft = ""
+        showLostReasonAlert = true
+    }
+
+    private func submitOutcome(_ outcome: String, lossReason: String? = nil) {
+        let nextActions = [
+            "interested": "Follow up with interested lead",
+            "meeting": "Prepare for or follow up after meeting",
+            "proposal": "Follow up on proposal",
+        ]
         busyAction = "outcome"
         Task {
             do {
-                let res = try await api.updateOutreachOutcome(leadId: lead.id, outcome: outcome)
+                let res = try await api.updateOutreachOutcome(
+                    leadId: lead.id,
+                    outcome: outcome,
+                    lossReason: lossReason,
+                    nextAction: nextActions[outcome],
+                    nextActionChannel: nextActions[outcome] == nil ? nil : (lead.whatsappCapable == true ? "whatsapp" : "email")
+                )
                 feedback = "Outcome updated: \(res.canonicalStage.replacingOccurrences(of: "_", with: " "))"
                 Haptics.success()
                 timeline = try? await api.fetchLeadTimeline(leadId: lead.id)

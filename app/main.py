@@ -271,6 +271,12 @@ class OutreachOutcomeRequest(BaseModel):
     channel: str | None = Field(default=None, max_length=24)
     reply_text: str | None = Field(default=None, max_length=4000)
     note: str | None = Field(default=None, max_length=500)
+    loss_reason: str | None = Field(default=None, max_length=500)
+    next_action: str | None = Field(default=None, max_length=300)
+    next_action_channel: str | None = Field(
+        default=None, pattern="^(email|whatsapp|instagram|facebook|manual)$"
+    )
+    next_action_due_at: str | None = None
     delivery_confirmed: bool = False
 
 
@@ -2849,6 +2855,10 @@ def create_app() -> FastAPI:
                 channel=payload.channel,
                 reply_text=payload.reply_text,
                 note=payload.note,
+                loss_reason=payload.loss_reason,
+                next_action=payload.next_action,
+                next_action_channel=payload.next_action_channel,
+                next_action_due_at=payload.next_action_due_at,
                 delivery_confirmed=payload.delivery_confirmed,
             )
         except ValueError as exc:

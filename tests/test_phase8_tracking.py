@@ -226,3 +226,65 @@ def test_validated_transitions_timeline_and_historical_preservation(tmp_path) ->
     btl = client.get(f"/leads/{bounce_id}/timeline").json()
     assert btl["canonical_stage"] == "bounced"
     assert any("550 5.1.1" in str(ev.get("error_message") or "") for ev in btl["items"])
+
+
+def test_reply_pipeline_reminders_and_required_loss_reason(tmp_path) -> None:
+    client, SessionCls = _make_client(tmp_path)
+    lead_id, _ = _seed_leads(SessionCls)
+
+    replied = client.post(
+        f"/leads/{lead_id}/outreach/outcome",
+        json={"outcome": "replied", "reply_text": "Please send the details."},
+    )
+    assert replied.status_code == 200
+
+    interested = client.post(
+        f"/leads/{lead_id}/outreach/outcome",
+        json={
+            "outcome": "interested",
+            "next_action": "Send the audit overview",
+            "next_action_channel": "email",
+        },
+    )
+    assert interested.status_code == 200
+    assert interested.json()["canonical_stage"] == "interested"
+    first_reminder = interested.json()["next_action_reminder"]
+    assert first_reminder["channel"] == "email"
+    assert first_reminder["note"] == "Pipeline next action: Send the audit overview"
+
+    meeting = client.post(
+        f"/leads/{lead_id}/outreach/outcome",
+        json={"outcome": "meeting", "next_action": "Prepare discovery questions"},
+    )
+    assert meeting.status_code == 200
+    assert meeting.json()["canonical_stage"] == "meeting"
+    with SessionCls() as db:
+        lead = db.get(Lead, lead_id)
+        followups = (lead.metadata_json or {}).get("follow_ups", [])
+        first = next(item for item in followups if item["id"] == first_reminder["id"])
+        current = next(item for item in followups if item["id"] == meeting.json()["next_action_reminder"]["id"])
+        assert first["status"] == "cancelled"
+        assert current["status"] == "scheduled"
+        assert current["note"] == "Pipeline next action: Prepare discovery questions"
+
+    proposal = client.post(
+        f"/leads/{lead_id}/outreach/outcome",
+        json={"outcome": "proposal", "next_action": "Check proposal decision"},
+    )
+    assert proposal.status_code == 200
+    missing_reason = client.post(
+        f"/leads/{lead_id}/outreach/outcome",
+        json={"outcome": "lost"},
+    )
+    assert missing_reason.status_code == 400
+
+    lost = client.post(
+        f"/leads/{lead_id}/outreach/outcome",
+        json={"outcome": "lost", "loss_reason": "Budget was paused"},
+    )
+    assert lost.status_code == 200
+    assert lost.json()["loss_reason"] == "Budget was paused"
+    timeline = client.get(f"/leads/{lead_id}/timeline?limit=30&offset=0").json()
+    assert timeline["canonical_stage"] == "lost"
+    assert timeline["loss_reason"] == "Budget was paused"
+    assert timeline["open_followups_count"] == 0
