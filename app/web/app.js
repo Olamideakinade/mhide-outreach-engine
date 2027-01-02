@@ -2144,6 +2144,7 @@ async function loadInbox() {
     box.innerHTML = items
       .map((m) => {
         const sug = m.reply_suggestion || {};
+        const needsReview = m.status === "received" && (!m.sentiment || m.sentiment === "unknown");
         return `<div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
             <div><strong>${esc(m.business_name || "Unknown")}</strong> <span class="muted">· ${esc(m.from_email || "")}</span></div>
@@ -2167,6 +2168,7 @@ async function loadInbox() {
             <textarea id="sug-${m.id}" style="min-height:115px;">${esc(sug.body)}</textarea>
           </div>` : ""}
           <div style="display:flex;gap:8px;margin-top:12px;">
+            ${needsReview ? `<button class="btn btn-sm" onclick="reclassifyInboxReply(${m.id}, this)" title="No response is sent; detected opt-outs are suppressed.">Recheck Reply Type</button>` : ""}
             <button class="btn btn-ok btn-sm" onclick="setLeadStatus(${m.lead_id}, 'won')">Mark Won</button>
             <button class="btn btn-danger btn-sm" onclick="suppressFromInbox('${esc(m.from_email || "")}')">Suppress Email</button>
           </div>
@@ -2175,6 +2177,24 @@ async function loadInbox() {
       .join("");
   } catch (e) {
     toast(`Inbox failed: ${e.message}`, "err");
+  }
+}
+
+async function reclassifyInboxReply(messageId, button) {
+  if (button) button.disabled = true;
+  try {
+    const result = await api(`/inbox/${messageId}/classify`, { method: "POST" });
+    if (result.changed) {
+    toast(`Reply classified as ${result.sentiment.replaceAll("_", " ")}. No reply was sent.`, "ok");
+    await loadInbox();
+    loadOverview();
+    } else {
+    toast("No clear reply type found. Left for manual review; no reply was sent.", "ok");
+    }
+  } catch (e) {
+    toast(`Reply classification failed: ${e.message}`, "err");
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 

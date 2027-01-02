@@ -134,9 +134,9 @@ def build_reply_suggestion(lead: Lead | None, inbound_msg: Message) -> dict[str,
         body = (
             f"Hi {brand} team,\n\n"
             f"Great question — happy to clarify!\n\n"
-            f"Typical custom website builds or redesigns run cleanly in 1–3 weeks depending on "
-            f"the number of pages and booking features. If you share what matters most right now "
-            f"(more bookings, faster mobile load, or a fresh look), I can send a clear fixed quote.\n"
+            f"Scope and timing depend on the pages and features involved. If you share what matters "
+            f"most right now (more bookings, faster mobile load, or a fresh look), I can review "
+            f"the requirements and send a clear proposal.\n"
             f"{work_block}\n"
             f"Best,\n{cfg.sender_name}\n{cfg.sender_title}"
         )

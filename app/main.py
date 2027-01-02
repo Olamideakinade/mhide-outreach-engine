@@ -3424,6 +3424,24 @@ def create_app() -> FastAPI:
             )
         return items
 
+    @app.post("/inbox/{message_id}/classify", tags=["outreach"])
+    def classify_inbox_reply(
+        message_id: int,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Recheck one unknown inbound reply without sending a response."""
+        from app.services.inbox_monitor import reclassify_unknown_reply
+
+        message = db.get(Message, message_id)
+        if message is None:
+            raise HTTPException(status_code=404, detail="Inbox message not found.")
+        try:
+            return reclassify_unknown_reply(db, message)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.delete("/inbox/{message_id}", tags=["outreach"])
     def delete_inbox_message(message_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
         msg = db.get(Message, message_id)

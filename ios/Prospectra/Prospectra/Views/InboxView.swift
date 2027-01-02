@@ -13,6 +13,7 @@ struct InboxView: View {
     @State private var isPolling = false
     @State private var selectMode = false
     @State private var checkedIds: Set<Int> = []
+    @State private var classifyingMessageIds: Set<Int> = []
     @State private var selectedMessage: InboxMessageItem?
     @State private var toast: String?
     @State private var floatTray = false
@@ -561,6 +562,27 @@ struct InboxView: View {
                     .buttonStyle(TactileButtonStyle())
                 }
             }
+
+            if !selectMode && msg.status == "received" && (msg.sentiment ?? "unknown").lowercased() == "unknown" {
+                Button {
+                    recheckReplyType(msg)
+                } label: {
+                    Label(
+                        classifyingMessageIds.contains(msg.id) ? "Checking Reply…" : "Review Reply Type",
+                        systemImage: classifyingMessageIds.contains(msg.id) ? "hourglass" : "sparkles.magnifyingglass"
+                    )
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ProspectraPalette.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(TactileButtonStyle())
+                .disabled(classifyingMessageIds.contains(msg.id))
+                Text("No reply is sent. A detected opt-out is suppressed automatically.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ProspectraPalette.textMuted)
+            }
         }
         .designerCard(radius: 20, padding: 15)
         .overlay(
@@ -591,6 +613,27 @@ struct InboxView: View {
                 Haptics.error()
                 showToast("Delete failed: \(error.localizedDescription)")
                 await loadInbox()
+            }
+        }
+    }
+
+    private func recheckReplyType(_ msg: InboxMessageItem) {
+        guard !classifyingMessageIds.contains(msg.id) else { return }
+        classifyingMessageIds.insert(msg.id)
+        Task {
+            defer { classifyingMessageIds.remove(msg.id) }
+            do {
+                let result = try await api.classifyInboxReply(messageId: msg.id)
+                await loadInbox()
+                if result.changed {
+                    Haptics.success()
+                    showToast("Reply classified: \(result.sentiment.replacingOccurrences(of: "_", with: " "))")
+                } else {
+                    showToast("No clear type found; left for manual review.")
+                }
+            } catch {
+                Haptics.error()
+                showToast("Classification failed: \(error.localizedDescription)")
             }
         }
     }

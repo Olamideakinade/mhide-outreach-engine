@@ -378,6 +378,10 @@ final class APIClient: ObservableObject {
         try await request("GET", path: "/inbox?limit=\(limit)")
     }
 
+    func classifyInboxReply(messageId: Int) async throws -> InboxClassificationResponse {
+        try await request("POST", path: "/inbox/\(messageId)/classify")
+    }
+
     func sendInboxReply(messageId: Int, subject: String, body: String) async throws {
         try await requestNoContent("POST", path: "/inbox/\(messageId)/reply", body: [
             "subject": subject,

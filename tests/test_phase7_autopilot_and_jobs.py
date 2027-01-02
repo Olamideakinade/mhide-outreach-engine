@@ -159,6 +159,30 @@ def test_assistant_dm_reply_and_warmup_helpers() -> None:
     assert sug["subject"].startswith("Re:")
     assert "written outline" in sug["body"]
 
+    question_msg = Message(
+        lead_id=1,
+        direction="in",
+        step=1,
+        subject="Re: quick idea",
+        body="How long would this take?",
+        sentiment="question",
+    )
+    question_suggestion = build_reply_suggestion(lead, question_msg)
+    assert "1–3 weeks" not in question_suggestion["body"]
+    assert "Scope and timing depend" in question_suggestion["body"]
+
+    question_msg = Message(
+        lead_id=1,
+        direction="in",
+        step=1,
+        subject="Re: quick idea",
+        body="How long would this take?",
+        sentiment="question",
+    )
+    question_suggestion = build_reply_suggestion(lead, question_msg)
+    assert "1–3 weeks" not in question_suggestion["body"]
+    assert "Scope and timing depend" in question_suggestion["body"]
+
     w1 = get_warmup_recommendation(20, is_gmail=True)
     assert w1["recommended_cap"] == 15
     w2 = get_warmup_recommendation(200, is_gmail=True)

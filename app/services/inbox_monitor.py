@@ -209,6 +209,80 @@ def _cancel_pending_outbound(db: Session, seq: Sequence | None, *, new_state: st
             m.status = "discarded"
 
 
+def reclassify_unknown_reply(db: Session, message: Message) -> dict[str, Any]:
+    """Recheck one ambiguous inbox reply without sending; preserve opt-out safety actions."""
+    if message.direction != "in" or message.status != "received":
+        raise ValueError("Only received inbound replies can be reclassified.")
+    if (message.sentiment or "unknown").lower() != "unknown":
+        raise ValueError("Only replies with unknown sentiment can be reclassified.")
+
+    sentiment = classify_reply_sentiment(message.body, message.subject)
+    if sentiment == "unknown":
+        return {
+            "message_id": message.id,
+            "sentiment": sentiment,
+            "changed": False,
+            "lead_status": None,
+        }
+
+    lead = db.get(Lead, message.lead_id)
+    if lead is None:
+        raise LookupError(f"Lead {message.lead_id} for inbox message {message.id} was not found.")
+    contact = db.get(Contact, message.contact_id) if message.contact_id else None
+    if contact is None:
+        contact = db.execute(
+            select(Contact)
+            .where(Contact.lead_id == lead.id, Contact.is_primary.is_(True))
+            .limit(1)
+        ).scalar_one_or_none()
+    seq = db.execute(
+        select(Sequence).where(Sequence.lead_id == lead.id).limit(1)
+    ).scalar_one_or_none()
+
+    message.sentiment = sentiment
+    now = datetime.now(timezone.utc)
+    if sentiment == "unsubscribe":
+        _cancel_pending_outbound(db, seq, new_state="stopped", reason="unsubscribe")
+        lead.status = "suppressed"
+        if contact:
+            _add_suppression(db, contact.email, reason="unsubscribe", notes=message.body[:200])
+    elif sentiment == "not_interested":
+        _cancel_pending_outbound(db, seq, new_state="stopped", reason="not_interested")
+        if lead.status not in ("won", "lost", "suppressed"):
+            lead.status = "replied"
+        if contact:
+            _add_suppression(db, contact.email, reason="not_interested", notes=message.body[:200])
+    elif sentiment == "ooo":
+        if seq is not None and seq.state in ("active", "replied"):
+            seq.state = "paused"
+            seq.stop_reason = "out_of_office"
+            seq.next_send_at = None
+    else:
+        _cancel_pending_outbound(
+            db, seq, new_state="replied", reason=f"replied:{sentiment}"
+        )
+        if lead.status not in ("won", "lost", "suppressed"):
+            lead.status = "replied"
+
+    db.add(
+        SendLog(
+            log_date=now.strftime("%Y-%m-%d"),
+            event_type="reply_reclassified",
+            campaign_id=lead.campaign_id,
+            lead_id=lead.id,
+            message_id=message.id,
+            detail=f"Reply sentiment rechecked: {sentiment}",
+        )
+    )
+    db.commit()
+    return {
+        "message_id": message.id,
+        "sentiment": sentiment,
+        "changed": True,
+        "lead_status": lead.status,
+    }
+
+
 def evaluate_bounce_circuit_breaker(
     db: Session,
     *,

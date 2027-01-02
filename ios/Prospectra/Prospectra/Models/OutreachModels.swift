@@ -580,6 +580,19 @@ struct InboxMessageItem: Codable, Identifiable {
     }
 }
 
+struct InboxClassificationResponse: Codable {
+    let messageId: Int
+    let sentiment: String
+    let changed: Bool
+    let leadStatus: String?
+
+    enum CodingKeys: String, CodingKey {
+        case sentiment, changed
+        case messageId = "message_id"
+        case leadStatus = "lead_status"
+    }
+}
+
 struct ReplySuggestion: Codable {
     let label: String
     let subject: String

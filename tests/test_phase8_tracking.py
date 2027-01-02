@@ -288,3 +288,119 @@ def test_reply_pipeline_reminders_and_required_loss_reason(tmp_path) -> None:
     assert timeline["canonical_stage"] == "lost"
     assert timeline["loss_reason"] == "Budget was paused"
     assert timeline["open_followups_count"] == 0
+
+
+def test_unknown_inbox_reply_reclassification_preserves_unsubscribe_safety(tmp_path) -> None:
+    client, SessionCls = _make_client(tmp_path)
+    lead_id, _ = _seed_leads(SessionCls)
+    with SessionCls() as db:
+        contact = db.execute(select(Contact).where(Contact.lead_id == lead_id)).scalar_one()
+        seq = db.execute(select(Sequence).where(Sequence.lead_id == lead_id)).scalar_one()
+        positive = Message(
+            sequence_id=seq.id,
+            lead_id=lead_id,
+            contact_id=contact.id,
+            direction="in",
+            channel="email",
+            step=0,
+            subject="Re: Website",
+            body="Yes, interested. Please send it over.",
+            status="received",
+            sentiment="unknown",
+            dry_run=False,
+        )
+        unsubscribe = Message(
+            sequence_id=seq.id,
+            lead_id=lead_id,
+            contact_id=contact.id,
+            direction="in",
+            channel="email",
+            step=0,
+            subject="Re: Website",
+            body="Please unsubscribe me.",
+            status="received",
+            sentiment="unknown",
+            dry_run=False,
+        )
+        db.add_all([positive, unsubscribe])
+        db.commit()
+        positive_id = positive.id
+        unsubscribe_id = unsubscribe.id
+
+    classified = client.post(f"/inbox/{positive_id}/classify")
+    assert classified.status_code == 200
+    assert classified.json()["sentiment"] == "positive"
+    assert classified.json()["changed"] is True
+
+    opted_out = client.post(f"/inbox/{unsubscribe_id}/classify")
+    assert opted_out.status_code == 200
+    assert opted_out.json()["sentiment"] == "unsubscribe"
+    assert opted_out.json()["lead_status"] == "suppressed"
+    with SessionCls() as db:
+        seq = db.execute(select(Sequence).where(Sequence.lead_id == lead_id)).scalar_one()
+        suppression = db.execute(
+            select(SuppressionEntry).where(
+                SuppressionEntry.value == "owner@aurorasalon.co.uk"
+            )
+        ).scalar_one_or_none()
+        assert seq.state == "stopped"
+        assert suppression is not None
+
+
+def test_unknown_inbox_reply_reclassification_preserves_unsubscribe_safety(tmp_path) -> None:
+    client, SessionCls = _make_client(tmp_path)
+    lead_id, _ = _seed_leads(SessionCls)
+    with SessionCls() as db:
+        lead = db.get(Lead, lead_id)
+        contact = db.execute(select(Contact).where(Contact.lead_id == lead_id)).scalar_one()
+        seq = db.execute(select(Sequence).where(Sequence.lead_id == lead_id)).scalar_one()
+        positive = Message(
+            sequence_id=seq.id,
+            lead_id=lead_id,
+            contact_id=contact.id,
+            direction="in",
+            channel="email",
+            step=0,
+            subject="Re: Website",
+            body="Yes, interested. Please send it over.",
+            status="received",
+            sentiment="unknown",
+            dry_run=False,
+        )
+        unsubscribe = Message(
+            sequence_id=seq.id,
+            lead_id=lead_id,
+            contact_id=contact.id,
+            direction="in",
+            channel="email",
+            step=0,
+            subject="Re: Website",
+            body="Please unsubscribe me.",
+            status="received",
+            sentiment="unknown",
+            dry_run=False,
+        )
+        db.add_all([positive, unsubscribe])
+        db.commit()
+        positive_id = positive.id
+        unsubscribe_id = unsubscribe.id
+        assert lead.status == "qualified"
+
+    classified = client.post(f"/inbox/{positive_id}/classify")
+    assert classified.status_code == 200
+    assert classified.json()["sentiment"] == "positive"
+    assert classified.json()["changed"] is True
+
+    opted_out = client.post(f"/inbox/{unsubscribe_id}/classify")
+    assert opted_out.status_code == 200
+    assert opted_out.json()["sentiment"] == "unsubscribe"
+    assert opted_out.json()["lead_status"] == "suppressed"
+    with SessionCls() as db:
+        seq = db.execute(select(Sequence).where(Sequence.lead_id == lead_id)).scalar_one()
+        suppression = db.execute(
+            select(SuppressionEntry).where(
+                SuppressionEntry.value == "owner@aurorasalon.co.uk"
+            )
+        ).scalar_one_or_none()
+        assert seq.state == "stopped"
+        assert suppression is not None
